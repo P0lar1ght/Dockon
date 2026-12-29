@@ -15,8 +15,8 @@ pub fn workspace_slug(cwd: &Path) -> String {
         }
         None => {
             let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-            let canonical =
-                real(&in_main_worktree(&real(cwd)).unwrap_or_else(|| cwd.to_path_buf()));
+            let cwd = real(cwd);
+            let canonical = in_main_worktree(&cwd).map_or(cwd, |main| real(&main));
             let dir_name = canonical
                 .file_name()
                 .and_then(|n| n.to_str())
