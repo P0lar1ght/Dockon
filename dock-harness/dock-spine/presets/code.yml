@@ -47,7 +47,9 @@ tools:
   - cordis_plugin
 # 按需工具：不进模型工具表，模型只在 search_tool 的描述里看到名字，用时经
 # search_tool / use_tool 调。写全名或以 * 结尾的前缀；resident_tools 优先。
-# 标准：低频，而且不是只读子代理离不开的（web_*、memory_*、send_message 留常驻）。
+# 标准：多数会话用不到的。用到的那次要多搜一步，多数会话都用的放进来反而更慢更贵。
+# 查资料是调查、审查的主业，它们自己的名单里网页工具常驻；send_message 被派出去时总是常驻
+# （AgentPresets::is_on_demand）。
 # 只列上面 tools 里有的：名单外的工具这里列了也叫不动。新建预设另补
 # scheduler_*（见 presets.rs 的 seed_on_demand）。
 on_demand_tools:
@@ -59,6 +61,12 @@ on_demand_tools:
   - interrupt_agent
   - workflow
   - handoff_to_user
+  - send_message
+  - web_search
+  - web_fetch
+  - x_search
+  - list_resources
+  - read_resource
   - cordis_*
 # 被派出去时带上技能目录。
 listings: true

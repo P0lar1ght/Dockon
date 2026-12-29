@@ -5,7 +5,7 @@
 ## `tool-task`
 
 - **ctx**：`"subagents"` + `"tools"`
-- **模型工具**：`task` `send_message`；`list_agents` `interrupt_agent`（内置预设的 `on_demand_tools` 里按需；预设不写就常驻）
+- **模型工具**：`task`；`send_message` `list_agents` `interrupt_agent`（内置预设的 `on_demand_tools` 里按需；预设不写就常驻；被派出去的 `send_message` 总是常驻）
 
 Grok `ChannelBackend` + coordinator actor；dock `ChildRunner` isolate `"sessions"`+`"turn"`+`"agentPresets"`。提供 named `"subagents"`。**只有一个 spawn 工具**：`task`。`subagent_type` = agent 的 id（`presets/<id>.yml`；模型侧参数 enum 是发起页那个 agent 能派的几个，旧名 `general-purpose` 当 `code`）。名册正文（角色 id、显示名、说明、写路径、`reload_roster` 用法）走 `agent/step-start` 的 `<system-reminder>`（槽位 `ORDER_STEP_START_ROSTER=13`），只在这一页叫得动 `task` 时发；工具 description 与 schema 保持静态（schema 只带 enum）。参数只有 prompt / description / subagent_type / context / run_in_background / resume_from / reload_roster / team；`cwd` / `isolation` / `model` 已删（dock 不实现，别再加回来当摆设）。子代理**每轮结束**都会 park idle 并把回合结束推到父级（`<system-reminder>`，本轮没给父级发过消息时带上回合正文）；前台 spawn 内联拿到结果时会消费掉自己那条通知。
 

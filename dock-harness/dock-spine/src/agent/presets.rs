@@ -1108,9 +1108,10 @@ impl AgentPresets {
     }
 
     /// 当前预设把 `name` 设成按需了吗（见 [`AgentPreset::on_demand_tools`]）。常驻
-    /// 优先；坏掉的预设不藏任何东西。`search_tool` / `use_tool` 永远不算按需。
+    /// 优先；坏掉的预设不藏任何东西。`search_tool` / `use_tool` 永远不算按需；被派出去的
+    /// 靠 `send_message` 汇报，对它也不算——主会话很少用，才写进名单。
     pub fn is_on_demand(&self, name: &str) -> bool {
-        if is_discovery_tool(name) {
+        if is_discovery_tool(name) || (self.depth > 0 && name == "send_message") {
             return false;
         }
         let inner = self.inner.lock().unwrap();
@@ -3251,7 +3252,7 @@ mod tests {
         std::fs::create_dir_all(code.join("agents")).unwrap();
         std::fs::write(
             code.join("agent.yml"),
-            "name: 编码\ntools:\n  - bash\n  - read_file\n",
+            "name: 编码\ntools:\n  - bash\n  - read_file\non_demand_tools: []\n",
         )
         .unwrap();
         std::fs::write(
@@ -4855,12 +4856,33 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let presets = AgentPresets::load_layers(home.path().to_path_buf(), None);
         assert!(presets.is_on_demand("workflow"));
-        assert!(!presets.is_on_demand("web_search"));
+        assert!(!presets.is_on_demand("todo_write"));
         assert!(!presets.is_on_demand("search_tool"));
         // `code` 不准调度，按需名单也不列。
         assert!(!presets.is_on_demand("scheduler_create"));
         presets.pin(MINIMAL_PRESET_ID).unwrap();
         assert!(!presets.is_on_demand("list_agents"));
+    }
+
+    /// 同一颗工具，谁用、在哪儿用，常驻的不一样：查资料是调查、审查的主业，网页工具常驻，派它们的
+    /// 把网页设成按需也一样；`send_message` 平时按需，被派出去的靠它汇报，常驻。
+    #[test]
+    fn what_is_resident_follows_who_uses_it_and_where() {
+        let home = tempfile::tempdir().unwrap();
+        let main = AgentPresets::load(home.path().to_path_buf());
+        assert!(main.is_on_demand("web_fetch") && main.is_on_demand("send_message"));
+        for id in ["code", "explore", "review"] {
+            let mut role = main.role(id).unwrap();
+            role.inherit_scope(&main.current());
+            let sent = AgentPresets::overlay(role).at_depth(1);
+            assert!(!sent.is_on_demand("send_message"), "{id}");
+            assert_eq!(sent.is_on_demand("web_fetch"), id == "code", "{id}");
+            assert!(sent.is_on_demand("read_resource"), "{id}");
+        }
+        for id in ["explore", "review", "master"] {
+            main.pin(id).unwrap();
+            assert!(!main.is_on_demand("web_search"), "{id}");
+        }
     }
 
     /// 旧的用户层覆盖（写于 `on_demand_tools` 出现之前）沿用内置名单，写 `[]` 才是
