@@ -32,3 +32,9 @@ tools:
   - use_tool
   - list_resources
   - read_resource
+# 自己写一份，不跟派它的走：查资料是它的主业，网页工具要常驻。
+on_demand_tools:
+  - lsp
+  - send_message
+  - list_resources
+  - read_resource

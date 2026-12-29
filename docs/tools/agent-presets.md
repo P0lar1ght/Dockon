@@ -125,9 +125,16 @@
   - `search_tool` / `use_tool` 不能写进来（`search_*`、`use_*` 这种会盖住它们的前缀也不行）。
   - 这一页的工具表上没有 `use_tool`（只读档子代理、`minimal`、`/btw`）时名单不生效：藏起来就等于拿走。
   - 坏掉的预设不藏任何东西。
-- 内置：`code` 写了低频工具（workflow / kill_task / list_agents / interrupt_agent /
-  monitor / update_goal / lsp / cordis_*）。
-- 判断标准：低频，而且不是只读子代理离不开的（`web_*`、`memory_*`、`send_message` 留常驻）。
+- 内置：
+  - `code`：workflow / kill_task / monitor / lsp / update_goal / list_agents / interrupt_agent / handoff_to_user / send_message /
+    web_search / web_fetch / x_search / list_resources / read_resource / cordis_*。
+  - `explore` `review` 自己写一份（lsp / send_message / list_resources / read_resource），不跟派它的走：查资料是主业，网页工具常驻。
+  - `master` 同 `code`，但网页工具常驻，另有 scheduler_*。
+- 判断标准：**多数会话用不到的**才放进来。用到的那次要多搜一步（整段上下文再过一遍），多数会话都用的放进来更慢更贵。
+  列计划、派活、问用户、技能这几颗用得不算多也留常驻：藏起来模型就想不起来。
+- `send_message` 看位置：主会话很少用，按需；被派出去的靠它汇报，总是常驻（`AgentPresets::is_on_demand`）。
+- 请求头冻结之后（分出来的子代理、中途换预设），常驻不常驻以真发出去的那张工具表为准（`Tools::hidden_on`）。
+- 能同时跑的，经 `use_tool` 调也能同时跑（`capability::parallel_safe` 看里面那颗）。
 - 核对：`cargo test -p dock-spine --test round -- search_tool_names_every_builtin_on_demand_tool`。
 
 ### 常驻工具（`resident_tools`）

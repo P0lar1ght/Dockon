@@ -123,8 +123,9 @@
 - `search_tool`、`use_tool` 不能设成按需。
 - 两边都命中时常驻优先。
 - 只写 `tools` 里有的工具：允许名单外的写进按需名单也叫不动，白占地方。
-- 低频的设按需：`workflow`、`lsp`、`monitor`、`kill_task`、`scheduler_*`。
-- 只读的用的 `web_*`、`memory_*`、`send_message` 留常驻（它们没有 `use_tool`）。
+- 多数会话用不到的才设按需（用到那次要多搜一步）：`workflow`、`lsp`、`monitor`、`kill_task`、`scheduler_*`、
+  `list_resources`、`read_resource`；不以查资料为主的，`web_*` 也可以。
+- 没给 `use_tool` 的，按需名单不生效。`send_message` 写进来也行：被派出去时它总是常驻。
 - 让某个 MCP 服务的工具常驻：`resident_tools: [mcp_<服务名>__*]`。
 
 ### 技能

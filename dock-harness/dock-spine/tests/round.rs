@@ -607,13 +607,12 @@ async fn install_app_registers_capability_tools_and_mcp_fail_open() {
         !model.iter().any(|n| n.starts_with("mcp_")),
         "sampler must hide MCP extras: {model:?}"
     );
-    // 常驻的是高频工具，和按需拿不到的场景：只读子代理没有 `use_tool`，所以
-    // web_* 必须常驻；子代理回报父级靠 send_message；`skill` 由技能目录
-    // reminder 点名、几乎每次都用。低频工具只在 `search_tool` 的描述里留名字，
-    // 用时按精确名搜一次拿 schema（见 `search_tool_names_every_builtin_on_demand_tool`）。
+    // 常驻的是多数会话都用的，和藏起来模型就想不起来的（列计划、派活、问用户、技能）。别的只在
+    // `search_tool` 的描述里留名字，用时按精确名搜一次拿 schema
+    // （见 `search_tool_names_every_builtin_on_demand_tool`）。
     // `memory_search` / `memory_get` are sampler-resident when memory is enabled
     // and absent from the table when disabled (default in this install test).
-    for listed in ["skill", "web_fetch", "web_search", "send_message"] {
+    for listed in ["skill", "task", "todo_write", "ask_user_question"] {
         assert!(
             model.iter().any(|n| n == listed),
             "sampler must expose the resident tool {listed}: {model:?}"
@@ -629,6 +628,11 @@ async fn install_app_registers_capability_tools_and_mcp_fail_open() {
         "kill_task",
         "list_agents",
         "interrupt_agent",
+        "send_message",
+        "web_search",
+        "web_fetch",
+        "list_resources",
+        "read_resource",
     ] {
         assert!(
             !model.iter().any(|n| n == hidden),

@@ -113,7 +113,19 @@ impl CapabilityMode {
 /// 命令也能并行）。
 /// 改动、别的命令、问用户、计划、子代理、浏览器都一颗一颗跑：前后有依赖（先改再读、同一个
 /// 标签页的先点再看），或者要人参与。认不出来的（MCP、动态包）按不能并行处理。
+///
+/// 按需工具经 `use_tool` 转一手，看里面那颗：不然几个网页同时抓，改成按需就变成一个一个抓。
 pub fn parallel_safe(tool: &str, arguments: &str) -> bool {
+    if tool == crate::tools::mcp::USE_TOOL_NAME {
+        let relayed = serde_json::from_str::<serde_json::Value>(arguments).unwrap_or_default();
+        let input = match &relayed["tool_input"] {
+            serde_json::Value::String(text) => text.clone(),
+            input => input.to_string(),
+        };
+        return relayed["tool_name"]
+            .as_str()
+            .is_some_and(|inner| inner != tool && parallel_safe(inner, &input));
+    }
     if tool.starts_with(crate::tools::browser::BROWSER_MCP_PREFIX) || tool.starts_with("browser_") {
         return false;
     }
@@ -316,6 +328,23 @@ mod tests {
         ] {
             assert!(!parallel_safe(no, "{}"), "{no} 不该并行");
         }
+        // 经 `use_tool` 转的看里面那颗；MCP 的、改东西的照旧不行。
+        let relayed = |inner: &str, input: &str| {
+            let call = format!(r#"{{"tool_name":"{inner}","tool_input":{input}}}"#);
+            parallel_safe("use_tool", &call)
+        };
+        assert!(relayed("web_fetch", r#"{"url":"https://a.example"}"#));
+        assert!(relayed("web_fetch", r#""{\"url\":\"https://a.example\"}""#));
+        assert!(relayed("bash", r#"{"command":"git status"}"#));
+        for (inner, input) in [
+            ("bash", r#"{"command":"cargo test"}"#),
+            ("mcp_other__read", "{}"),
+            ("send_message", "{}"),
+            ("use_tool", r#"{"tool_name":"web_fetch"}"#),
+        ] {
+            assert!(!relayed(inner, input), "{inner}");
+        }
+        assert!(!may_touch_files("use_tool", r#"{"tool_name":"web_fetch"}"#));
         // bash 看命令：只读的能并行，改东西的、放后台的不行。
         assert!(parallel_safe("bash", r#"{"command":"git status"}"#));
         assert!(parallel_safe("bash", r#"{"command":"rg -n TODO src"}"#));

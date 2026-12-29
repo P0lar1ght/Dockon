@@ -144,7 +144,7 @@ Search results for "rust 1.88" (source: Exa):
 ## `x_search`
 
 搜 X 上的帖子，只有 Grok 能做。**登录了 Grok 才登记进工具表，登出就收回**（听 `auth/changed`）；别的 Dock 进程里登录的，
-这边要重启才看得到。常驻，不进 `on_demand_tools`（只读子代理也要用）。内置预设的 `tools` 都写了它；自己写的预设要用得加上。
+这边要重启才看得到。`code` 里按需，`explore` `review` `master` 里常驻；拿不到 `use_tool` 的（只读档的子代理）照样直接看得到。内置预设的 `tools` 都写了它；自己写的预设要用得加上。
 
 | 参数 | 说明 |
 |---|---|

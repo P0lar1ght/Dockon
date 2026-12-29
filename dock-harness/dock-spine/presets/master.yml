@@ -46,7 +46,7 @@ tools:
   - use_tool
   - list_resources
   - read_resource
-# 按需工具（见 code/agent.yml 的说明）。project_task 是 Master 的本职，常驻。
+# 按需工具（见 code.yml 的说明）。project_task 是 Master 的本职，聊天常要查资料，都常驻。
 on_demand_tools:
   - kill_task
   - monitor
@@ -55,4 +55,7 @@ on_demand_tools:
   - interrupt_agent
   - workflow
   - handoff_to_user
+  - send_message
+  - list_resources
+  - read_resource
   - scheduler_*

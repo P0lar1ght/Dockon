@@ -427,7 +427,16 @@ impl Tools {
     /// 按需名单（预设 YAML 的 `on_demand_tools`，[`AgentPresets::is_on_demand`]）。预设的
     /// `resident_tools` 两类都能拉回工具表。这一页的工具表上没有 `use_tool` 时按需
     /// 名单不生效：只读子代理、`minimal` 拿不到派发口，藏起来就等于拿走。
+    ///
+    /// 请求头冻结了的（分出来的子代理、中途换了预设）以真发出去的那张工具表为准：按它现在的
+    /// 预设算是常驻、那张表里却没有的，说成「直接调」它就没处可调。
     pub fn hidden_on(&self, exec: &Context, name: &str) -> bool {
+        let head = exec.get::<Sessions>(SESSIONS).and_then(|s| s.fixed_head());
+        if let Some((_, table)) = head {
+            let listed = |name: &str| table.iter().any(|t| t.name == name);
+            return !listed(name)
+                && (self.is_hidden(name) || listed(crate::tools::mcp::USE_TOOL_NAME));
+        }
         let presets = exec.get::<AgentPresets>(AGENT_PRESETS);
         self.hidden_with(exec, presets.as_deref(), None, name)
     }
@@ -1927,6 +1936,26 @@ mod tests {
         let seen = sampler(&tools, &child);
         assert!(seen.contains(&"web_search".to_string()), "{seen:?}");
         assert!(!tools.hidden_on(&child, "web_search"));
+    }
+
+    /// 请求头冻结之后（分出来的子代理、中途换预设），常驻不常驻看真发出去的那张工具表：现在的预设
+    /// 说 `web_search` 常驻，表里没有，就得经 `use_tool`，不能回一句「直接调」。
+    #[test]
+    fn a_frozen_head_decides_what_is_resident() {
+        let ctx = Context::new();
+        let tools = on_demand_table(&ctx);
+        ctx.provide(AGENT_PRESETS, AgentPresets::overlay(preset_with(None, &[])))
+            .unwrap();
+        let sessions = Sessions::tab(ctx.clone(), 2);
+        let _held = ctx.provide(SESSIONS, sessions.clone()).unwrap();
+        assert!(!tools.hidden_on(&ctx, "web_search"));
+        let relay = crate::tools::mcp::USE_TOOL_NAME;
+        sessions.set_fixed_head(String::new(), vec![spec("workflow"), spec(relay)]);
+        assert!(tools.hidden_on(&ctx, "web_search"));
+        assert!(!tools.hidden_on(&ctx, "workflow"));
+        // 表里没有派发口：说它藏着也没处可找。
+        sessions.set_fixed_head(String::new(), vec![spec("workflow")]);
+        assert!(!tools.hidden_on(&ctx, "web_search"));
     }
 
     /// 发现口自己不能写进按需名单：藏了它就再也找不回别的工具。

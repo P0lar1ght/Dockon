@@ -1,7 +1,9 @@
 //! Copied from grok-build `xai-tool-types` task notices / completion footer.
 
 use crate::agent::presets::{AgentPreset, AgentPresets};
-use crate::names::AGENT_PRESETS;
+use crate::names::{AGENT_PRESETS, SESSIONS};
+use crate::session::log::Sessions;
+use crate::tools::mcp::USE_TOOL_NAME;
 
 /// Grok `wrap_reminder`. Parent mailbox drains into `LogEvent::SystemReminder`.
 ///
@@ -26,6 +28,10 @@ const SCRIPT_INSTRUCTION: &str =
 const SCRIPT_REPORT: &str =
     "过程里值得先让人看到的发现，可以用 send_message 发给起这条工作流的会话\
 （agent_id 为 {parent}），会显示在运行记录里；结果本身不用发。";
+
+/// 它的工具表里没有 `send_message` 时，直接告诉它怎么转：不用再搜一次。
+const RELAY_SEND_INSTRUCTION: &str = "send_message 不在你的工具表里，经 use_tool 调：\
+{\"tool_name\": \"send_message\", \"tool_input\": {\"agent_id\": …, \"message\": …}}。";
 
 /// 只读不是它自己的定义里写的，是派活时加上的：不说它不知道。
 const READ_ONLY_INSTRUCTION: &str = "这次只许读，不要改文件。bash 里只读的命令（ls、cat、rg、git log/diff/show 等，不带重定向）直接跑，\
@@ -67,6 +73,15 @@ pub(super) fn append_position_notes(
     {
         let parent = serde_json::to_string(parent).unwrap_or_else(|_| format!("\"{parent}\""));
         notes.push(how.replace("{parent}", &parent));
+        // 分出来的沿用派它那一页的工具表，那边 `send_message` 可能是按需的。
+        let head = child.get::<Sessions>(SESSIONS).and_then(|s| s.fixed_head());
+        let listed = |name: &str| {
+            head.as_ref()
+                .is_none_or(|(_, tools)| tools.iter().any(|t| t.name == name))
+        };
+        if !listed(super::control::SEND_TOOL_NAME) && listed(USE_TOOL_NAME) {
+            notes.push(RELAY_SEND_INSTRUCTION.to_string());
+        }
     }
     if !notes.is_empty() {
         prompt.push_str("\n\n---\n");
@@ -290,6 +305,32 @@ mod tests {
         assert!(prompt.contains(r#"agent_id 为 "main#2""#), "{prompt}");
         assert!(prompt.contains("send_message"), "{prompt}");
         assert!(!prompt.contains("report"), "{prompt}");
+        assert!(!prompt.contains("use_tool"), "在工具表里就直接调：{prompt}");
+    }
+
+    /// 分出来的沿用派它那一页的工具表：表里没有 `send_message` 就告诉它怎么转，有就不提。
+    #[test]
+    fn a_fork_without_send_message_is_told_how_to_reach_it() {
+        let ctx = cordis::Context::new();
+        let _presets = ctx
+            .provide(AGENT_PRESETS, AgentPresets::overlay(AgentPreset::new("x")))
+            .unwrap();
+        let sessions = Sessions::isolated_as(ctx.clone(), "kid");
+        let _held = ctx.provide(SESSIONS, sessions.clone()).unwrap();
+        let spec = |name: &str| dock_base::types::ToolSpec {
+            name: name.into(),
+            description: String::new(),
+            parameters_json: "{}".into(),
+        };
+        let told = |table: &[&str]| {
+            sessions.set_fixed_head(String::new(), table.iter().map(|n| spec(n)).collect());
+            let mut prompt = String::new();
+            append_position_notes(&mut prompt, &ctx, None, StartedBy::Agent("main"));
+            prompt.contains("经 use_tool 调")
+        };
+        assert!(told(&["bash", "use_tool"]));
+        assert!(!told(&["send_message", "use_tool"]));
+        assert!(!told(&["bash"]));
     }
 
     #[test]
