@@ -40,8 +40,8 @@
   这几项管的是带上什么，不是权限。只往下收窄的是只读和能力档位。
 - 跟位置有关的规矩由 Dock 加，不写进定义：
   - 第几层记在 agent 自己那份 `agentPresets` 上（`AgentPresets::depth`，主会话 0）。到了 `subagents.max_depth` 工具表里没有 `task`；
-    也没有 `interrupt_agent`；被派出去的没有 `workflow`、`ask_user_question`、`update_goal`、`handoff_to_user`——有话跟派它的说
-    （`AgentPresets::offers`，名单里写了也一样）。`self` 分出来的照抄父会话的工具表，看得见，调了被拒。
+    也没有 `interrupt_agent`；被派出去的没有 `workflow`（`AgentPresets::offers`：不摆出来，`search_tool` 也搜不到）。
+    `ask_user_question`、`update_goal`、`handoff_to_user` 只归主会话：名单里写了、硬调也拒，有话跟派它的说（`is_for_main_only`）。`self` 分出来的照抄父会话的工具表，看得见，调了被拒。
   - 结果怎么交、这次是不是只许读，接在第一条任务末尾（`format::append_position_notes`，见 [task](task.md)）。
 - **只读往下传**：只读的 agent 派出去的也只读（`role_preset`）。
 

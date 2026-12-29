@@ -432,25 +432,25 @@ impl AgentPresets {
         self.depth
     }
 
+    /// 对着用户那一头的事：直接问用户、管这场对话的目标、请用户接手。被派出去的做不了，名单里
+    /// 写了也一样，有话跟派它的说。摆不出来，搜不到，硬调也拒（`Tools::outside_allowlist`）。
+    pub fn is_for_main_only(&self, name: &str) -> bool {
+        const MAIN_ONLY: [&str; 3] = ["ask_user_question", "update_goal", "handoff_to_user"];
+        self.depth > 0 && MAIN_ONLY.contains(&name)
+    }
+
     /// 坐在这一层还用得上 `name` 吗。同一份定义既能对着用户、也能被派出去，跟位置有关的
-    /// 几颗不写在名单里减，在这儿收：
-    /// - 派子代理、打断子代理：到了嵌套上限就没有；
-    /// - 起工作流、直接问用户、管这场对话的目标、请用户接手：只有主会话有，被派出去的有话
-    ///   跟派它的说。
+    /// 几颗不写在名单里减，在这儿收：[`Self::is_for_main_only`] 的几颗；到了嵌套上限的派
+    /// 子代理、打断子代理；被派出去的起工作流。
     ///
-    /// 只管该不该摆出来；真调了由那颗工具自己处理。
+    /// 后几颗只管该不该摆出来，真调了由那颗工具自己说清为什么不行。
     pub fn offers(&self, name: &str) -> bool {
-        const MAIN_ONLY: [&str; 4] = [
-            crate::tools::workflow::WORKFLOW_TOOL_NAME,
-            "ask_user_question",
-            "update_goal",
-            "handoff_to_user",
-        ];
         let seated = match name {
             SPAWN_TOOL_NAME | "interrupt_agent" => {
                 self.scope(|p| self.depth < p.subagent_policy().max_depth())
             }
-            _ => self.depth == 0 || !MAIN_ONLY.contains(&name),
+            crate::tools::workflow::WORKFLOW_TOOL_NAME => self.depth == 0,
+            _ => !self.is_for_main_only(name),
         };
         seated && self.allows(name)
     }
@@ -4156,7 +4156,6 @@ mod tests {
             .collect();
         assert!(ids.contains(&"review"), "{ids:?}");
         assert!(ids.contains(&"explore"), "{ids:?}");
-        assert!(ids.contains(&"general-purpose"), "{ids:?}");
         assert!(ids.contains(&"general-purpose"), "{ids:?}");
         assert!(
             !spec.description.contains("review"),

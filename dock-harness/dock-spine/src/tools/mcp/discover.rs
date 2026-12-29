@@ -357,12 +357,21 @@ fn search_note(
 }
 
 /// 隐藏目录（MCP extras + 这一页的按需本地工具），检索与计数都以它为准。
-/// 名单外的不收：`use_tool` 执行时会挡掉，搜出来只会让模型白跑一轮。
+/// 名单外的、坐在这一层用不上的（[`crate::AgentPresets::offers`]）不收：调了会被挡掉，搜出来只会让
+/// 模型白跑一轮。
 fn hidden_index(tools: &Tools, exec: &cordis::Context) -> Vec<IndexedTool> {
+    let presets = exec.get::<crate::AgentPresets>(crate::names::AGENT_PRESETS);
+    // MCP、动态包不看预设的名单（`outside_allowlist` 管它们的边界）。
+    let seated = |name: &str| {
+        !presets
+            .as_ref()
+            .is_some_and(|p| p.allows(name) && !p.offers(name))
+    };
     tools
         .specs()
         .iter()
         .filter(|s| tools.hidden_on(exec, &s.name) && !tools.outside_allowlist(exec, &s.name))
+        .filter(|s| seated(&s.name))
         .map(|s| tool_index::index_tool(s, catalog_group(tools, &s.name)))
         .collect()
 }

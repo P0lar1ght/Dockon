@@ -9,7 +9,7 @@
 //! 为什么不删掉这颗工具、让模型走 `bash` 里的 `rg`（codex 那样）：dock 的权限
 //! 门、预设 allowlist 全是 **tool-level** 的（`acp.rs` 的
 //! `gated_builtin` 里有 `bash`、没有 `grep`）。`presets/roles/explore.yml`
-//! 和 `plan.yml` 明确列了 `grep`；`bash` 在只读场景里只放行只读命令，又要读整棵
+//! 和 `review.yml` 明确列了 `grep`；`bash` 在只读场景里只放行只读命令，又要读整棵
 //! 目录树（`target/` 也读），内建的 `grep` 快得多，也报得出没显示多少条。
 //!
 //! 输出预算走 `crate::tool_output`：按**匹配行**分页（不是字节），回报
