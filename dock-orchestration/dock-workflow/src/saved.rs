@@ -1,19 +1,29 @@
 //! 一次 run 里做完的调用，落盘后续跑直接用。
 //!
-//! 和 [`crate::Journal`]（Rhai 引擎用）的区别是**怎么认同一次调用**：Rhai 一条一条顺着跑，
-//! 按序号对得上；JS 里几条链并着走，谁先谁后每次都可能不同，序号对不上。这里按内容认：
-//! 「同样的请求，第几次发」。
+//! 几条链并着走，谁先谁后每次都可能不同，按序号对不上，所以按内容认：「同样的请求，第几次发」。
 //!
 //! 只存做成了的。没做成的记一个标记：续跑时它重新跑，而且它跑完之后再起的调用也都重新跑
 //! ——它们当初看到的可能是它失败留下的样子（比如没改成的文件）。
 
 use std::collections::HashMap;
-use std::io::Write as _;
-use std::path::PathBuf;
+use std::io::{Read as _, Write as _};
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
+use sha2::Digest as _;
 
-use crate::journal::{JournalError, MAX_JOURNAL_BYTES, read_bounded, request_hash};
+/// 一条 run 的记录最多这么大。写的时候就拦：写得下、读不回来的话，这条 run 就接不上了。
+const MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Debug, thiserror::Error)]
+pub enum SavedError {
+    #[error("读写记录出错：{0}")]
+    Io(#[from] std::io::Error),
+    #[error("记录第 {line} 行坏了：{error}")]
+    Parse { line: usize, error: String },
+    #[error("这条 run 的记录超过 {limit} 字节上限")]
+    Full { limit: u64 },
+}
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Line {
@@ -48,7 +58,7 @@ impl SavedCalls {
     }
 
     /// 读回上次存下的。最后一行没写完（正写着就断电了）丢掉，别的行坏了报错。
-    pub fn load(path: PathBuf) -> Result<Self, JournalError> {
+    pub fn load(path: PathBuf) -> Result<Self, SavedError> {
         let raw = match read_bounded(&path) {
             Ok(raw) => raw,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
@@ -60,7 +70,7 @@ impl SavedCalls {
             if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
-            let line: Line = serde_json::from_slice(line).map_err(|e| JournalError::Parse {
+            let line: Line = serde_json::from_slice(line).map_err(|e| SavedError::Parse {
                 line: index + 1,
                 error: e.to_string(),
             })?;
@@ -107,7 +117,7 @@ impl SavedCalls {
         key: String,
         kind: &str,
         outcome: Result<Value, String>,
-    ) -> Result<(), JournalError> {
+    ) -> Result<(), SavedError> {
         let (result, error) = match outcome {
             Ok(result) => (Some(result), None),
             Err(error) => (None, Some(error)),
@@ -124,13 +134,10 @@ impl SavedCalls {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64),
         })
-        .map_err(|e| JournalError::Io(std::io::Error::other(e)))?;
+        .map_err(|e| SavedError::Io(std::io::Error::other(e)))?;
         line.push('\n');
-        if self.bytes.saturating_add(line.len() as u64) > MAX_JOURNAL_BYTES {
-            return Err(JournalError::Full {
-                seq: self.calls.len() as u64,
-                limit: MAX_JOURNAL_BYTES,
-            });
+        if self.bytes.saturating_add(line.len() as u64) > MAX_BYTES {
+            return Err(SavedError::Full { limit: MAX_BYTES });
         }
         if let Some(path) = &self.path {
             if let Some(dir) = path.parent() {
@@ -146,6 +153,53 @@ impl SavedCalls {
         self.bytes += line.len() as u64;
         self.calls.insert(key, result);
         Ok(())
+    }
+}
+
+/// 只读普通文件，不跟符号链接，也不读超过上限的。
+fn read_bounded(path: &Path) -> std::io::Result<Vec<u8>> {
+    let refuse = |why: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, why.to_string());
+    if !std::fs::symlink_metadata(path)?.is_file() {
+        return Err(refuse("不是普通文件"));
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut content = Vec::new();
+    options
+        .open(path)?
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut content)?;
+    if content.len() as u64 > MAX_BYTES {
+        return Err(refuse("超过大小上限"));
+    }
+    Ok(content)
+}
+
+/// 一次请求的指纹。键的先后不影响。
+fn request_hash(kind: &str, payload: &Value) -> String {
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(kind.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(canonical(payload).to_string().as_bytes());
+    let digest = hasher.finalize();
+    digest.iter().take(16).map(|b| format!("{b:02x}")).collect()
+}
+
+fn canonical(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<_> = map.iter().collect();
+            entries.sort_unstable_by_key(|(key, _)| *key);
+            let entries = entries.into_iter();
+            Value::Object(entries.map(|(k, v)| (k.clone(), canonical(v))).collect())
+        }
+        Value::Array(items) => items.iter().map(canonical).collect(),
+        other => other.clone(),
     }
 }
 
@@ -237,7 +291,44 @@ mod tests {
         std::fs::write(&path, "not json\n").unwrap();
         assert!(matches!(
             SavedCalls::load(path),
-            Err(JournalError::Parse { line: 1, .. })
+            Err(SavedError::Parse { line: 1, .. })
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_or_an_oversized_file_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real.jsonl");
+        std::fs::write(&real, "").unwrap();
+        let link = dir.path().join("calls.jsonl");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(matches!(SavedCalls::load(link), Err(SavedError::Io(_))));
+        std::fs::File::options()
+            .write(true)
+            .open(&real)
+            .unwrap()
+            .set_len(MAX_BYTES + 1)
+            .unwrap();
+        assert!(matches!(SavedCalls::load(real), Err(SavedError::Io(_))));
+    }
+
+    #[test]
+    fn a_record_never_grows_past_what_can_be_read_back() {
+        let mut saved = SavedCalls::new(None);
+        saved.bytes = MAX_BYTES - 10;
+        let (key, _) = call(&mut saved, "a");
+        assert!(matches!(
+            saved.finish(key, "spawn_agent", Ok(json!("A"))),
+            Err(SavedError::Full { .. })
+        ));
+    }
+
+    #[test]
+    fn the_same_request_has_the_same_fingerprint_whatever_the_key_order() {
+        let one = serde_json::from_str(r#"{"a":1,"b":{"c":2,"d":3}}"#).unwrap();
+        let two = serde_json::from_str(r#"{"b":{"d":3,"c":2},"a":1}"#).unwrap();
+        assert_eq!(request_hash("k", &one), request_hash("k", &two));
+        assert_ne!(request_hash("k", &one), request_hash("other", &one));
     }
 }

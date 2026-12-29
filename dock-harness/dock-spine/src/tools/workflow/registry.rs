@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-use dock_workflow::{extract_meta, ScriptLang, WorkflowMeta};
+use dock_workflow::{extract_meta, MetaError, WorkflowMeta};
 
 pub(crate) const MAX_WORKFLOW_SOURCE_BYTES: u64 = 1024 * 1024;
 const MAX_WORKFLOW_NAME_BYTES: usize = 64;
@@ -18,20 +18,20 @@ pub(crate) struct BuiltinWorkflow {
 pub(crate) const BUILTIN_WORKFLOWS: &[BuiltinWorkflow] = &[
     BuiltinWorkflow {
         name: "deep-research",
-        script: include_str!("workflows/deep_research.rhai"),
+        script: include_str!("workflows/deep_research.js"),
         // 展示给用户和模型的路径，必须与上面 `include_str!` 真正编进去的那份一致
         // ——它是相对本文件解析的，所以真实位置带 `tools/`。
         path: concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/src/tools/workflow/workflows/deep_research.rhai"
+            "/src/tools/workflow/workflows/deep_research.js"
         ),
     },
     BuiltinWorkflow {
         name: "code-review",
-        script: include_str!("workflows/code_review.rhai"),
+        script: include_str!("workflows/code_review.js"),
         path: concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/src/tools/workflow/workflows/code_review.rhai"
+            "/src/tools/workflow/workflows/code_review.js"
         ),
     },
 ];
@@ -63,13 +63,8 @@ pub(crate) enum ResolveError {
     UntrustedPath { path: String, reason: String },
     #[error("workflow source exceeds {limit} bytes: {path}")]
     SourceTooLarge { path: String, limit: u64 },
-    #[error("invalid workflow filename '{0}': expected <safe-name>.js or <safe-name>.rhai")]
+    #[error("invalid workflow filename '{0}': expected <safe-name>.js")]
     InvalidFilename(String),
-    #[error("{filename} 里写的是{lang}：JS 脚本存成 .js（以 `export const meta = {{` 开头），Rhai 存成 .rhai")]
-    WrongExtension {
-        filename: String,
-        lang: &'static str,
-    },
     #[error("saved workflow filename '{filename}' must match meta.name '{name}'")]
     FilenameMismatch { filename: String, name: String },
     #[error("failed to read {path}: {error}")]
@@ -96,6 +91,8 @@ pub(crate) fn bundled_workflow_dir() -> PathBuf {
 pub(crate) struct WorkflowRegistry {
     entries: Vec<RegistryEntry>,
     duplicate_names: BTreeMap<String, &'static str>,
+    /// 目录里还留着的 `.rhai`：已经不支持，按名字起它时说清楚怎么办。
+    old_names: Vec<String>,
 }
 
 struct RegistryEntry {
@@ -143,7 +140,7 @@ impl WorkflowRegistry {
         let mut entries = Vec::new();
         let mut duplicate_names = BTreeMap::new();
 
-        // Bundled first so a GCS-shipped `deep-research.rhai` shadows include_str!.
+        // Bundled first so a GCS-shipped `deep-research.js` shadows include_str!.
         // Project/user still cannot override a compiled-in name (same as today).
         let mut bundled_entries = scan_directory(&bundled_workflow_dir(), "bundled");
         reject_same_scope_duplicates(&mut bundled_entries, "bundled", &mut duplicate_names);
@@ -159,7 +156,9 @@ impl WorkflowRegistry {
         }
         dirs.push((user_workflow_dir(), "user"));
 
+        let mut old_names = Vec::new();
         for (dir, source_label) in dirs {
+            old_names.extend(old_scripts(&dir));
             let mut scoped = scan_directory(&dir, source_label);
             reject_same_scope_duplicates(&mut scoped, source_label, &mut duplicate_names);
             merge_scope(&mut entries, scoped);
@@ -168,6 +167,7 @@ impl WorkflowRegistry {
         Self {
             entries,
             duplicate_names,
+            old_names,
         }
     }
 
@@ -186,7 +186,12 @@ impl WorkflowRegistry {
         self.entries
             .iter()
             .find(|entry| entry.meta.name == name)
-            .ok_or_else(|| ResolveError::UnknownName(name.to_string()))
+            .ok_or_else(|| {
+                if self.old_names.iter().any(|old| old == name) {
+                    return MetaError::Rhai.into();
+                }
+                ResolveError::UnknownName(name.to_string())
+            })
     }
 
     pub(crate) fn list(&self) -> Vec<WorkflowListing> {
@@ -246,6 +251,16 @@ fn reject_same_scope_duplicates(
     }
 }
 
+/// 目录里 `.rhai` 脚本的名字。
+fn old_scripts(dir: &Path) -> Vec<String> {
+    let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    files
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "rhai"))
+        .filter_map(|path| Some(path.file_stem()?.to_str()?.to_string()))
+        .collect()
+}
+
 fn scan_directory(dir: &Path, source_label: &'static str) -> Vec<RegistryEntry> {
     let Ok(dir_meta) = std::fs::symlink_metadata(dir) else {
         return Vec::new();
@@ -260,12 +275,7 @@ fn scan_directory(dir: &Path, source_label: &'static str) -> Vec<RegistryEntry> 
     let mut paths: Vec<PathBuf> = read_dir
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .filter(|path| {
-            matches!(
-                path.extension().and_then(|ext| ext.to_str()),
-                Some("js" | "rhai")
-            )
-        })
+        .filter(|path| path.extension().is_some_and(|ext| ext == "js"))
         .collect();
     paths.sort_by(|left, right| left.file_name().cmp(&right.file_name()));
 
@@ -389,16 +399,12 @@ fn parse_workflow(script: &str, path: Option<&Path>) -> Result<WorkflowMeta, Res
     let meta = extract_meta(script)?;
     validate_workflow_name(&meta.name)?;
     if let Some(path) = path {
-        validate_workflow_filename(path, &meta.name, ScriptLang::of(script))?;
+        validate_workflow_filename(path, &meta.name)?;
     }
     Ok(meta)
 }
 
-fn validate_workflow_filename(
-    path: &Path,
-    name: &str,
-    lang: ScriptLang,
-) -> Result<(), ResolveError> {
+fn validate_workflow_filename(path: &Path, name: &str) -> Result<(), ResolveError> {
     let stem = path
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -407,18 +413,8 @@ fn validate_workflow_filename(
         .file_name()
         .map(|filename| filename.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let extension = path.extension().and_then(|ext| ext.to_str());
-    if !matches!(extension, Some("js" | "rhai")) || !is_valid_workflow_name(stem) {
+    if path.extension().is_none_or(|ext| ext != "js") || !is_valid_workflow_name(stem) {
         return Err(ResolveError::InvalidFilename(filename));
-    }
-    if extension != Some(lang.extension()) {
-        return Err(ResolveError::WrongExtension {
-            filename,
-            lang: match lang {
-                ScriptLang::Js => " JS",
-                ScriptLang::Rhai => " Rhai",
-            },
-        });
     }
     if stem != name {
         return Err(ResolveError::FilenameMismatch {
@@ -530,7 +526,7 @@ pub(crate) fn save_project_workflow(
     let meta = parse_workflow(script, None)?;
     if meta.name != requested_name {
         return Err(ResolveError::FilenameMismatch {
-            filename: format!("{requested_name}.{}", ScriptLang::of(script).extension()),
+            filename: format!("{requested_name}.js"),
             name: meta.name,
         });
     }
@@ -546,10 +542,7 @@ pub(crate) fn save_project_workflow(
         path: dir.display().to_string(),
         error: error.to_string(),
     })?;
-    let canonical_target = canonical_dir.join(format!(
-        "{requested_name}.{}",
-        ScriptLang::of(script).extension()
-    ));
+    let canonical_target = canonical_dir.join(format!("{requested_name}.js"));
     atomic_create_new(&canonical_target, script.as_bytes()).map_err(|error| ResolveError::Io {
         path: canonical_target.display().to_string(),
         error: error.to_string(),
@@ -689,29 +682,39 @@ mod tests {
     use super::*;
 
     fn script(name: &str) -> String {
-        format!("let meta = #{{ name: \"{name}\", description: \"d\" }};\ncomplete(\"ok\");")
+        format!("export const meta = {{ name: '{name}', description: 'd' }}\nreturn 'ok'")
     }
 
+    /// 升级前写的 `.rhai`：不进目录，点名时说清楚不支持了、怎么改，不说「没有这个工作流」。
     #[test]
-    fn a_js_file_is_found_and_must_hold_js() {
+    fn an_old_rhai_file_is_not_listed_and_says_what_to_do() {
         let dir = tempfile::tempdir().unwrap();
-        let js = "export const meta = { name: 'audit', description: 'd' }\nreturn 1";
-        std::fs::write(dir.path().join("audit.js"), js).unwrap();
-        std::fs::write(dir.path().join("old.rhai"), script("old")).unwrap();
-        // 装错后缀的不进目录；按路径点名时说得出为什么。
-        std::fs::write(dir.path().join("wrong.js"), script("wrong")).unwrap();
-        let names: Vec<_> = scan_directory(dir.path(), "user")
+        let wf_dir = dir.path().join(".dock/workflows");
+        std::fs::create_dir_all(&wf_dir).unwrap();
+        std::fs::write(wf_dir.join("audit.js"), script("audit")).unwrap();
+        let old = "let meta = #{ name: \"old\", description: \"d\" };\ncomplete(1);";
+        std::fs::write(wf_dir.join("old.rhai"), old).unwrap();
+        let names: Vec<_> = scan_directory(&wf_dir, "project")
             .into_iter()
             .map(|entry| entry.meta.name)
             .collect();
-        assert_eq!(names, ["audit", "old"]);
-        let error = resolve_by_path(Path::new("wrong.js"), dir.path(), None)
-            .err()
-            .unwrap()
-            .to_string();
-        assert!(error.contains("Rhai") && error.contains(".rhai"), "{error}");
-        let saved = save_project_workflow(dir.path(), "audit", js).unwrap();
+        assert_eq!(names, ["audit"]);
+        let by_name = resolve_by_name("old", Some(dir.path())).err().unwrap();
+        let by_path = resolve_by_path(&wf_dir.join("old.rhai"), dir.path(), None);
+        for error in [by_name, by_path.err().unwrap()] {
+            assert!(error.to_string().contains("workflows-js.md"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_workflow_is_saved_under_its_own_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let saved = save_project_workflow(dir.path(), "audit", &script("audit")).unwrap();
         assert!(saved.ends_with(".dock/workflows/audit.js"), "{saved:?}");
+        assert!(matches!(
+            save_project_workflow(dir.path(), "other", &script("audit")),
+            Err(ResolveError::FilenameMismatch { .. })
+        ));
     }
 
     #[test]
@@ -736,8 +739,8 @@ mod tests {
         let wf_dir = dir.path().join(".dock").join("workflows");
         std::fs::create_dir_all(&cwd).unwrap();
         std::fs::create_dir_all(&wf_dir).unwrap();
-        std::fs::write(wf_dir.join("alpha.rhai"), script("alpha")).unwrap();
-        std::fs::write(wf_dir.join("wrong.rhai"), script("other")).unwrap();
+        std::fs::write(wf_dir.join("alpha.js"), script("alpha")).unwrap();
+        std::fs::write(wf_dir.join("wrong.js"), script("other")).unwrap();
 
         let registry = WorkflowRegistry::scan(Some(dir.path()));
         let project_names: Vec<_> = registry
@@ -752,7 +755,7 @@ mod tests {
             "alpha"
         );
         assert!(matches!(
-            resolve_by_path(&wf_dir.join("wrong.rhai"), dir.path(), None),
+            resolve_by_path(&wf_dir.join("wrong.js"), dir.path(), None),
             Err(ResolveError::FilenameMismatch { .. })
         ));
     }
@@ -776,7 +779,7 @@ mod tests {
         assert!(
             builtin
                 .path
-                .ends_with("src/tools/workflow/workflows/deep_research.rhai"),
+                .ends_with("src/tools/workflow/workflows/deep_research.js"),
             "{}",
             builtin.path
         );
@@ -786,7 +789,7 @@ mod tests {
             builtin.path
         );
         assert!(builtin.script.contains("没有提供调研问题"));
-        assert!(builtin.script.contains("label: \"撰稿员\""));
+        assert!(builtin.script.contains("label: '撰稿员'"));
         assert!(is_compiled_in_builtin("deep-research"));
     }
 }

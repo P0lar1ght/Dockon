@@ -1,4 +1,4 @@
-//! Grok `workflow` tool + flow-script engine (JS / Rhai), mounted as Cordis `"workflows"` + `"tools"`.
+//! Grok `workflow` tool + flow-script engine (JS), mounted as Cordis `"workflows"` + `"tools"`.
 
 mod args;
 mod command;
@@ -54,7 +54,7 @@ fn scan_catalog_at(cwd: &Path) -> Vec<WorkflowListing> {
     registry::list_workflows(Some(cwd))
 }
 
-/// One workflow's metadata plus its full Rhai script (builtin + disk), for the
+/// One workflow's metadata plus its full script (builtin + disk), for the
 /// `/context` drill-down.
 /// `dock check workflow` 的结果：同 `workflow` 工具 `validate_only: true` 那一份。
 #[derive(Clone, Debug)]
@@ -74,7 +74,7 @@ pub fn check_workflow_script(
     agent_budget: Option<u64>,
 ) -> Result<WorkflowCheck, String> {
     let budget = agent_budget.unwrap_or(host::DEFAULT_AGENT_BUDGET);
-    dock_workflow::validate_script_with_agent_budget(script, args, budget)
+    dock_workflow::validate_script(script, args, budget)
         .map(|r| WorkflowCheck {
             name: r.name,
             phases: r.phases,
@@ -83,13 +83,18 @@ pub fn check_workflow_script(
         .map_err(|e| e.to_string())
 }
 
-/// JS 流程脚本的流程图 `{ meta, nodes }`，样子同 `rhai/outline`；不是 JS 脚本回 `None`。
-/// 是对着假结果走一遍记下来的（不真起子代理）；给了 `args` 就照那次的参数走。
-pub fn js_workflow_outline(
+/// 是不是工作流脚本（第一条语句是 `export const meta`）。
+pub fn is_workflow_script(script: &str) -> bool {
+    dock_workflow::starts_with_meta(script)
+}
+
+/// 一份脚本的流程图 `{ meta, nodes }`：对着假结果走一遍记下来的（不真起子代理）；给了 `args`
+/// 就照那次的参数走。
+pub fn workflow_outline(
     script: &str,
     args: Option<&serde_json::Value>,
-) -> Option<Result<serde_json::Value, String>> {
-    dock_workflow::outline_js(script, args).map(|drawn| drawn.map_err(|e| e.to_string()))
+) -> Result<serde_json::Value, String> {
+    dock_workflow::outline(script, args).map_err(|e| e.to_string())
 }
 
 pub fn workflow_detail(name: &str) -> Option<(WorkflowInfo, String)> {
@@ -422,14 +427,13 @@ fn walk_json_strings(v: &serde_json::Value, out: &mut Vec<PathBuf>) {
     }
 }
 
-const DESC: &str = "启动工作流：一段脚本（JS，或老的 Rhai），把子代理编排成一次后台运行。\
+const DESC: &str = "启动工作流：一段 JS 脚本，把子代理编排成一次后台运行。\
 source 只能有一个：已注册 name、内联 script、script_path，或 resume（接着跑一条停下 / 失败 / \
 Dock 退出时没跑完的 run，做完的子代理直接用存下的结果）。\
 可选 args（绑到脚本 args）、agent_budget（子代理调用上限，默认 128，最大 1024）和 \
 token_budget（整条 run 的 token 上限，默认 1000 万；到了停下来问用户，不丢已做完的）。\
 调用立即返回；进度看 /workflow runs，完成后会自动汇报，不要轮询 job。\
-**动手写或改脚本之前先读 `dock-harness` 技能的 references/workflows-js.md**（新脚本都用 JS；\
-改已有的 .rhai 读 references/workflows.md）：脚本形状、能用的函数、保存位置和限制都在那儿。\
+**动手写或改脚本之前先读 `dock-harness` 技能的 references/workflows-js.md**：脚本形状、能用的函数、保存位置和限制都在那儿。\
 validate_only: true 只做冒烟检查（元数据、编译、一条 canned-host 路径），不证明每个分支或真实工具可用。\
 停一次在跑的 run 让用户走 /workflow stop <name>。";
 
@@ -626,7 +630,7 @@ mod tests {
         let research = rows.iter().find(|row| row.info.name == "deep-research");
         assert!(research.is_some(), "内置 deep-research 应该在目录里");
         assert!(
-            research.unwrap().script.contains("phase(\"拆问题\")"),
+            research.unwrap().script.contains("phase('拆问题')"),
             "目录要带上整段脚本"
         );
     }
@@ -677,7 +681,7 @@ mod tests {
     }
 
     fn script(name: &str, desc: &str) -> String {
-        format!("let meta = #{{ name: \"{name}\", description: \"{desc}\" }};\ncomplete(\"ok\");")
+        format!("export const meta = {{ name: '{name}', description: '{desc}' }}\nreturn 'ok'")
     }
 
     async fn mount_workflows(ctx: &Context) {
@@ -729,7 +733,7 @@ mod tests {
         let wf_dir = dir.path().join(".dock").join("workflows");
         std::fs::create_dir_all(&wf_dir).unwrap();
         std::fs::write(
-            wf_dir.join("review-pr.rhai"),
+            wf_dir.join("review-pr.js"),
             script("review-pr", "Review a PR."),
         )
         .unwrap();
@@ -751,7 +755,7 @@ mod tests {
         let wf_dir = dir.path().join(".dock").join("workflows");
         std::fs::create_dir_all(&wf_dir).unwrap();
         std::fs::write(
-            wf_dir.join("help.rhai"),
+            wf_dir.join("help.js"),
             script("help", "Must not shadow /help."),
         )
         .unwrap();
@@ -856,7 +860,7 @@ mod tests {
         );
         let wf_dir = dir.path().join(".dock").join("workflows");
         std::fs::create_dir_all(&wf_dir).unwrap();
-        let path = wf_dir.join("late-flow.rhai");
+        let path = wf_dir.join("late-flow.js");
         std::fs::write(&path, script("late-flow", "Discovered mid session.")).unwrap();
         let result = ToolResult {
             call_id: "w1".into(),
@@ -921,7 +925,7 @@ mod tests {
             let root = dir.path().join(name);
             let wf_dir = root.join(".dock").join("workflows");
             std::fs::create_dir_all(&wf_dir).unwrap();
-            let path = wf_dir.join(format!("{flow}.rhai"));
+            let path = wf_dir.join(format!("{flow}.js"));
             std::fs::write(&path, script(flow, "A project workflow.")).unwrap();
             (root, path)
         };

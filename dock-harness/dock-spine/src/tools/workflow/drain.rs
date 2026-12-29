@@ -8,8 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use dock_workflow::{
-    run_workflow, validate_script_with_agent_budget, History, ScriptLang, WorkflowOutcome,
-    WorkflowRunParams,
+    run_workflow, validate_script, SavedCalls, WorkflowOutcome, WorkflowRunParams,
 };
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -49,10 +48,10 @@ pub struct WorkflowRunSnap {
     pub builtin: bool,
     pub pause_message: Option<String>,
     pub result_summary: Option<String>,
-    /// `complete(#{ …, data: … })` 里的 `data`：给界面的结构化结果（比如 code-review 的批注），
+    /// 脚本 `return { …, data }` 里的 `data`：给界面的结构化结果（比如 code-review 的批注），
     /// 不摊进 `result_summary`——那份要进模型上下文。
     pub result_data: Option<Arc<serde_json::Value>>,
-    /// 从 `complete()` 的结果里认出来的几样，给界面分开摆。
+    /// 从脚本 `return` 的结果里认出来的几样，给界面分开摆。
     pub result_view: Option<WorkflowResultView>,
     pub agents_running: u32,
     /// 本次 run 的子代理调用上限（`workflow` 工具的 `agent_budget`）。
@@ -101,7 +100,7 @@ impl WorkflowPhaseRun {
     }
 }
 
-/// `complete(#{ … })` 里界面认得的几个键；都没有时界面退回整段 `result_summary`。
+/// 脚本 `return` 的对象里界面认得的几个键；都没有时界面退回整段 `result_summary`。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WorkflowResultView {
     /// `status`：`clean` / `partial` / `verified`…，脚本自己定。
@@ -525,7 +524,7 @@ fn scratch_dir(run_id: &str) -> std::path::PathBuf {
 struct Launch {
     record: RunRecord,
     lock: Option<RunLock>,
-    history: History,
+    saved: SavedCalls,
     /// 之前几趟一共用了多少 token。
     tokens_before: u64,
 }
@@ -558,7 +557,7 @@ fn fresh_launch(
     };
     let calls = session.map(|dir| record.calls_path(dir));
     Launch {
-        history: History::fresh(&record.script, calls),
+        saved: SavedCalls::new(calls),
         lock: session.and_then(|dir| record::lock(dir, &record.run_id)),
         tokens_before: 0,
         record,
@@ -581,7 +580,7 @@ async fn resume_launch(
     let lock = record::lock(session, &run_id).ok_or("它正在另一个 Dock 里跑")?;
     // 等上一趟收完、拿到锁再读：早读的可能还没写上怎么停的。
     let mut record = record::find(session, &run_id)?;
-    let history = History::load(&record.script, record.calls_path(session))
+    let saved = SavedCalls::load(record.calls_path(session))
         .map_err(|e| format!("读不了上次的记录：{e}"))?;
     let view = RunView::load(session, &record.run_id);
     let out_of_budget = matches!(record.outcome, Some(WorkflowOutcome::BudgetExceeded { .. }));
@@ -615,7 +614,7 @@ async fn resume_launch(
     Ok(Launch {
         record,
         lock: Some(lock),
-        history,
+        saved,
         tokens_before: view.tokens_used,
     })
 }
@@ -708,21 +707,19 @@ async fn handle_launch(
     };
 
     if input.validate_only {
-        // 冒烟同样要真跑脚本：引擎的 host 函数用 `blocking_recv` 等回执，在 tokio 工作线程上
-        // 一调就 panic，清理时再 panic 一次就是整个进程 abort。和正式运行一样放到阻塞线程。
+        // 冒烟同样要真跑脚本：引擎自己起一个运行时，在 tokio 工作线程上会 panic。和正式运行
+        // 一样放到阻塞线程。
         // 带上这次要用的 `agent_budget`（同 grok）：预算不够的脚本冒烟时就该报出来。
         let script = resolved.script.clone();
         let args = input.args.clone();
         let budget = input.agent_budget.unwrap_or(DEFAULT_AGENT_BUDGET);
-        let validated = tokio::task::spawn_blocking(move || {
-            validate_script_with_agent_budget(&script, args, budget)
-        })
-        .await
-        .unwrap_or_else(|e| {
-            Err(dock_workflow::ValidationError::Run(format!(
-                "workflow validate join: {e}"
-            )))
-        });
+        let validated = tokio::task::spawn_blocking(move || validate_script(&script, args, budget))
+            .await
+            .unwrap_or_else(|e| {
+                Err(dock_workflow::ValidationError::Run(format!(
+                    "workflow validate join: {e}"
+                )))
+            });
         match validated {
             Ok(report) => {
                 let _ = ack.send(WorkflowLaunchAck::Validated {
@@ -758,7 +755,7 @@ async fn run_launch(
     let Launch {
         mut record,
         lock,
-        history,
+        saved,
         tokens_before,
     } = launch;
     record.tool_call_id = tool_call_id.or(record.tool_call_id);
@@ -806,7 +803,6 @@ async fn run_launch(
         max_concurrent_agents: host::max_concurrent_agents(configured),
         scratch: record.scratch.clone(),
         model: record.model.clone(),
-        strict_model: ScriptLang::of(&record.script) == ScriptLang::Js,
     };
     // 收完 = 子代理都落了地，记录也写好了。守卫两头各拿一份：哪头崩了也算收完，不然接着跑
     // 要干等到超时。
@@ -824,7 +820,7 @@ async fn run_launch(
         run_workflow(WorkflowRunParams {
             script,
             args,
-            history,
+            saved,
             host_tx,
             cancel: engine_cancel,
             max_ops: WorkflowRunParams::DEFAULT_MAX_OPS,
@@ -1149,10 +1145,10 @@ fn failures_of(snap: &WorkflowRunSnap) -> Option<String> {
     ))
 }
 
-/// 把 `complete()` 的结果摊成人和模型都读得下去的文本。
+/// 把脚本 `return` 的结果摊成人和模型都读得下去的文本。
 ///
-/// 原样 `to_string()` 交出去的是一整行转义过的 JSON：`deep_research.rhai` 的
-/// `complete(#{ path: …, report: … })` 会变成 `{"path":"…","report":"# Research
+/// 原样 `to_string()` 交出去的是一整行转义过的 JSON：深度研究的
+/// `return { path, report, … }` 会变成 `{"path":"…","report":"# Research
 /// result\n\n**Status…"}` —— 报告正文里的换行全成了字面量 `\n`，滚动区那张收尾
 /// 卡和主线程收到的通知都只能看见这么一条长得吓人的单行。
 fn readable_result(value: &serde_json::Value) -> String {
@@ -1329,7 +1325,7 @@ mod tests {
 
     /// `complete()` 的结果要摊成读得下去的文本，不是一整行转义 JSON。
     ///
-    /// `deep_research.rhai` 收尾写的是 `complete(#{ path: …, report: … })`。
+    /// 深度研究收尾写的是 `return { path, report, … }`。
     /// 原样 `to_string()` 交出去，报告正文里的换行全成了字面量 `\n`，收尾卡和
     /// 主线程收到的通知都只剩一条长得吓人的单行。
     #[test]

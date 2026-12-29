@@ -6219,12 +6219,12 @@ async fn workflows_project_onto_the_thread_that_started_them() {
         .expect("thread/start 开出的那一页");
 
     let script = r#"
-let meta = #{ name: "page-probe", title: "探一下", description: "两个子代理", phases: [#{ title: "Look" }] };
-phase("Look");
-let a = agent("first", #{ label: "a", title: "先看  一遍" });
-let b = agent("second", #{ label: "b" });
-log("看了 2 处");
-complete(#{ report: "done", data: #{ kind: "probe", n: 2 } });
+export const meta = { name: 'page-probe', title: '探一下', description: '两个子代理', phases: [{ title: 'Look' }] }
+phase('Look')
+await agent('first', { label: 'a', title: '先看  一遍' })
+await agent('second', { label: 'b' })
+log('看了 2 处')
+return { report: 'done', data: { kind: 'probe', n: 2 } }
 "#;
     let tools = h.ctx.require::<Tools>(TOOLS).unwrap();
     let launched = tools
@@ -9551,12 +9551,12 @@ async fn workflow_catalog_returns_builtin_scripts_without_a_session() {
     assert!(
         research["script"]
             .as_str()
-            .is_some_and(|s| s.contains("phase(\"拆问题\")")),
+            .is_some_and(|s| s.contains("phase('拆问题')")),
         "{research}"
     );
 }
 
-/// `rhai/outline` 不执行脚本。函数体、非常量参数、闭包里的 register_tool 都在结果里。
+/// `rhai/outline` 看插件脚本不执行它，闭包里的 register_tool 也在结果里。
 #[tokio::test]
 async fn rhai_outline_walks_the_ast_without_a_session() {
     let root = harness_root().await;
@@ -9568,11 +9568,6 @@ async fn rhai_outline_walks_the_ast_without_a_session() {
             "rhai/outline",
             json!({
                 "script": r#"
-                    fn prepare(target) {
-                        phase("Prep");
-                        agent("look at " + target, #{ label: "scout:" + target });
-                    }
-                    if ready { prepare(name); } else { pause("verification", "missing"); }
                     host.register_tool(#{
                         name: "memo_get",
                         description: "读便签",
@@ -9587,10 +9582,7 @@ async fn rhai_outline_walks_the_ast_without_a_session() {
             }),
         )
         .await;
-    let nodes = outlined["result"]["nodes"].to_string();
-    assert!(nodes.contains("Prep"), "{outlined}");
-    assert!(nodes.contains("scout:"), "{outlined}");
-    assert!(nodes.contains("look at"), "{outlined}");
+    assert_eq!(outlined["result"]["nodes"], json!([]), "{outlined}");
     assert_eq!(
         outlined["result"]["tools"][0]["name"], "memo_get",
         "{outlined}"

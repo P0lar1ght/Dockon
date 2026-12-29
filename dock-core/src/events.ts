@@ -443,7 +443,7 @@ export interface WorkflowRun {
   resultView: WorkflowResultView | null;
   /** 失败 / 暂停的原因。 */
   error: string | null;
-  /** 脚本 `complete(#{ …, data })` 的 `data`：给界面的结构化结果（code-review 的批注见 `diff.ts`）。 */
+  /** 脚本 `return { …, data }` 的 `data`：给界面的结构化结果（code-review 的批注见 `diff.ts`）。 */
   resultData: Record<string, unknown> | null;
 }
 

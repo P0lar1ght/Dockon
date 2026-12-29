@@ -1,5 +1,5 @@
 // 流程图和插件「作用」只消费 rhai/outline（或 workflow/outline）的 JSON。
-// 解析在 Dock 里，用的是 Rhai 自己的语法树，出来的已经是 agent 流程：
+// 解析在 Dock 里（工作流是试走一遍记下的，插件是照语法树抽的），出来的已经是 agent 流程：
 // 阶段、子代理、并行、暂停、结束；只整理数据的分支 / 循环 / 辅助函数不在里面。这里不扫脚本文本。
 import { useEffect, useState } from "react";
 import { dock, RpcError } from "../../dock/client";
@@ -60,7 +60,7 @@ export interface AgentSpec {
   schema: SchemaField[];
   /** 并行任务是在哪几层循环里 push 进表的（外层在前，如 `for q in questions`）。 */
   over: string[];
-  /** 和 `over` 一一对应：那层循环的 `// @flow` 说明。 */
+  /** 和 `over` 一一对应的说明；只有 0.4.0 及以前的 Dock 给。 */
   overNotes: (string | null)[];
   line: number | null;
 }
@@ -81,7 +81,7 @@ export type FlowNode = (
   | { type: "group"; title: string; body: FlowNode[] }
 ) & {
   line: number | null;
-  /** 脚本里 `// @flow` 写的说明。 */
+  /** 什么时候走这一支（「没给参数」）。 */
   note: string | null;
 };
 
@@ -179,7 +179,7 @@ export function useRunOutline(threadId: string, runId: string): { outline: FlowO
 function outlineError(e: unknown): string {
   const message = errorText(e);
   if (e instanceof RpcError && message.includes("method not found")) {
-    return "这版 Dock 还不会读 Rhai 语法树。重新编译 Dock 后再开一次界面。";
+    return "这版 Dock 还不会读脚本。升级 Dock 后再开一次界面。";
   }
   return message || "读不了这份脚本";
 }

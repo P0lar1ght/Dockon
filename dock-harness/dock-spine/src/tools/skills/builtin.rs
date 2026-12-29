@@ -108,10 +108,6 @@ pub static BUILTIN_FILES: &[(&str, &str)] = &[
         include_str!("builtin/dock-harness/references/workflows-js.md"),
     ),
     (
-        "dock-harness/references/workflows.md",
-        include_str!("builtin/dock-harness/references/workflows.md"),
-    ),
-    (
         "dock-harness/scripts/check.sh",
         include_str!("builtin/dock-harness/scripts/check.sh"),
     ),

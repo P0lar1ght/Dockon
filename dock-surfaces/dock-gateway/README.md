@@ -841,7 +841,7 @@ run 记在会话目录里，Dock 重启后、会话关着时 `workflow/list` 也
 | 方法 / 推送 | 作用 |
 |---|---|
 | `workflow/catalog { cwd? }` | 能启动的脚本 `{ workflows: [{ name, description, whenToUse, source, path, script }] }`。不需要开会话；`cwd` 是绝对路径时带上该项目的 `.dock/workflows` |
-| `rhai/outline { script }` | 一份脚本的 `{ meta, nodes, tools }`，见下。Rhai 照语法树抽，不执行；JS 工作流对着假结果走一遍，不真起子代理。编译失败回 `invalid_params` |
+| `rhai/outline { script }` | 一份脚本的 `{ meta, nodes, tools }`，见下。工作流（`export const meta` 开头）对着假结果走一遍，不真起子代理；插件（Rhai）照语法树抽登记的工具，不执行。编译失败回 `invalid_params` |
 | `workflow/outline { threadId?, runId }` | 这条 run 启动时那份脚本的 `{ meta, nodes, tools }`（内联脚本、重名 run 也行） |
 | `workflow/list { threadId? }` | 这个线程起的 run `{ runs: [Run] }`，先起的在前 |
 | `workflow/stop { threadId?, runId }` | 停下在跑的 run（连同它派的子代理）；已结束的回 `stopped: false` |
@@ -849,20 +849,14 @@ run 记在会话目录里，Dock 重启后、会话关着时 `workflow/list` 也
 | 推送 `workflow/updated { run }` | run 出现了或变了（阶段、子代理行、日志、收尾）；只推不记，`seq` 为 0 |
 
 - `rhai/outline` 的结果：
-  - `meta`：脚本顶层 `let meta = #{ … }` 的 `name` / `title` / `description` / `whenToUse` / `examples` / `phases`，没有是 `null`；
-  - `nodes`：agent 流程，不是语法树原样。只留 `phase` / `agent` / `parallel` / `gate`（`pause`、`await_user`）/
-    `finish`（`complete`）/ `stop`（顶层 `return`、`throw`、`exit`）/ `file`（scratch 读写）；
-  - 含这些步骤的 `branch` / `switch` / `loop` / `try` / `group` 才留，`log` 只在留下的块里当旁注；
-  - `parallel` 的 `agents` 按变量连回任务表：`push` / `append` / `+=`、返回任务表的脚本函数、`.map(|x| #{ … })`；
-  - `over`：任务是在哪几层循环里加进表的（外层在前，只算任务表声明之后进的循环）；`overNotes` 和它一一对应，是那层循环的说明；
-  - `note`：脚本里 `// @flow` 写的说明（`branch` / `switch` / `loop` / `try` / `finish` / `gate` / `stop` 才有），没写是 `null`；
-  - `agent` / `agents[]` 带 `label`、`mode`、`model`、`effort`、`phase`、`role`（`agent_type`）、`prompt`、`schema`（`output_schema` 的字段，各带 `title`）、
-    `title`（在做什么，可能带占位）、`output`（`output_schema` 顶层的 `title`）；
-  - 选项是变量时后补的键（`opts.model = …`）也算；
-  - `switch` 的每一支带取值（`"bug"`）：语法树里只剩哈希，从原文那一支的 `=>` 左边读；
-  - 提示词和 label 是拼出来的：字面量照抄，运行时的值写成 `{表达式}`；每个节点带源码 `line`；
-  - 优化关掉；深度和大小上限同跑工作流、跑插件的引擎里更宽的那一档；`import` 当空模块，不读盘；
-  - `tools`：插件 `host.register_tool` 的登记。
+  - `meta`：工作流 `export const meta` 的 `name` / `title` / `description` / `whenToUse` / `examples` / `phases`，插件是 `null`；
+  - `nodes`：工作流要做的事，按先后：`phase` / `agent` / `parallel` / `gate`（`pause()`）/ `file`（草稿文件读写）/ `log` /
+    `finish`（`return`）/ `stop`（脚本自己抛错）；连着重复的收成 `loop`（`body`）；半路就结束的是 `branch`（`note` 说什么时候，`yes` 是怎么结束）；
+  - `agent` / `agents[]` 带 `label`、`title`（在做什么）、`mode`、`model`、`effort`、`phase`、`role`、`prompt`、`schema`（字段，各带 `title`）、
+    `output`（schema 顶层的 `title`）、`over`（每一项派一个时有）；
+  - `finish.status`：可能的几种结局；运行时才知道的值写成 `{字段名}`；节点带源码 `line`；
+  - `tools`：插件 `host.register_tool` 的登记，工作流是空的。
+  - 0.4.0 及以前的 Dock 照 Rhai 语法树抽，还有 `switch` / `try` / `group` 几种节点和 `overNotes`。
 - `Run` 的字段：
   - `runId`、`toolCallId`（起它的那次 `workflow` 调用）、`name`（显示名）、`title`（脚本 `meta.title`，没写是 `null`）、`builtin`；
   - `description`：这次要做什么（`args.objective` / `args.query`，没有就是脚本描述）；
@@ -880,7 +874,7 @@ run 记在会话目录里，Dock 重启后、会话关着时 `workflow/list` 也
   - `logs`：脚本 `log()` 最近 8 条（每条截到 500 字）；
   - `result?`（完成才有）/ `error?`（失败、暂停才有），截到 8000 字；
   - `resultView?: { status, path, summary, report }`：结果里认得的几个键，各自可为 `null`；一个都没有就不带；
-  - `resultData?`：脚本 `complete(#{ …, data })` 的 `data`，给界面的结构化结果（code-review 的批注见 `docs/tools/workflow.md`），不进 `result`；序列化超过 512KB 不带，改标 `resultDataOmitted: true`。
+  - `resultData?`：脚本 `return { …, data }` 的 `data`，给界面的结构化结果（code-review 的批注见 `docs/tools/workflow.md`），不进 `result`；序列化超过 512KB 不带，改标 `resultDataOmitted: true`。
 - 找不到、或不是这个线程起的 run 回 `not_found`。
 
 ### 每轮改动（能力 `turnChanges`，`handlers/turn_changes.rs`）

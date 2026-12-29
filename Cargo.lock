@@ -1672,7 +1672,6 @@ name = "dock-workflow"
 version = "0.4.0"
 dependencies = [
  "libc",
- "rhai",
  "rquickjs",
  "serde",
  "serde_json",

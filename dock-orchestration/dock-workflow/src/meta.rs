@@ -35,10 +35,13 @@ pub struct PhaseMeta {
 pub enum MetaError {
     #[error("script failed to parse: {0}")]
     Parse(String),
-    #[error(
-        "first statement must be `export const meta = {{ ... }}` (JS) or `let meta = #{{ ... }};` (Rhai)"
-    )]
+    #[error("第一条语句要是 `export const meta = {{ … }}`")]
     MetaNotFirst,
+    #[error(
+        "这是老的 Rhai 工作流，已经不支持了，要改写成 JS：读 dock-harness 技能的 \
+         references/workflows-js.md，照着改完存成同名的 .js"
+    )]
+    Rhai,
     #[error("meta is not a valid map: {0}")]
     InvalidShape(String),
     #[error("{0} must be a non-empty string")]
@@ -57,42 +60,28 @@ pub enum MetaError {
     TooManyExamples { max: usize, actual: usize },
 }
 
-const META_PROBE_MAX_OPS: u64 = 100_000;
-
-pub fn extract_meta(script: &str) -> Result<WorkflowMeta, MetaError> {
-    let meta = match crate::ScriptLang::of(script) {
-        crate::ScriptLang::Js => crate::js::extract_meta(script)?,
-        crate::ScriptLang::Rhai => extract_rhai_meta(script)?,
-    };
-    validate_meta(&meta)?;
-    Ok(meta)
+/// 老的 Rhai 工作流（`let meta = #{ … }` 开头）。
+fn is_rhai(script: &str) -> bool {
+    skip_comments(script).is_some_and(|rest| {
+        let rest = rest.strip_prefix("let ").or(rest.strip_prefix("const "));
+        rest.is_some_and(|rest| {
+            let after = rest.trim_start().strip_prefix("meta").map(str::trim_start);
+            after.is_some_and(|rest| rest.starts_with('='))
+        })
+    })
 }
 
-fn extract_rhai_meta(script: &str) -> Result<WorkflowMeta, MetaError> {
-    if !first_statement_is_meta(script) {
-        return Err(MetaError::MetaNotFirst);
+pub fn extract_meta(script: &str) -> Result<WorkflowMeta, MetaError> {
+    if !crate::js::starts_with_meta(script) {
+        return Err(if is_rhai(script) {
+            MetaError::Rhai
+        } else {
+            MetaError::MetaNotFirst
+        });
     }
-
-    let mut engine = rhai::Engine::new();
-    engine.set_max_operations(META_PROBE_MAX_OPS);
-    engine.set_max_expr_depths(128, 64);
-    engine.set_module_resolver(rhai::module_resolvers::DummyModuleResolver::new());
-    engine.disable_symbol("eval");
-
-    engine
-        .compile(script)
-        .map_err(|e| MetaError::Parse(crate::with_rhai_hint(e.to_string())))?;
-
-    let mut scope = rhai::Scope::new();
-    scope.push_dynamic("args", rhai::Dynamic::UNIT);
-
-    let _ = engine.eval_with_scope::<rhai::Dynamic>(&mut scope, script);
-
-    let meta_dyn = scope
-        .get_value::<rhai::Map>("meta")
-        .ok_or(MetaError::MetaNotFirst)?;
-
-    rhai::serde::from_dynamic(&meta_dyn.into()).map_err(|e| MetaError::InvalidShape(e.to_string()))
+    let meta = crate::js::extract_meta(script)?;
+    validate_meta(&meta)?;
+    Ok(meta)
 }
 
 fn validate_meta(meta: &WorkflowMeta) -> Result<(), MetaError> {
@@ -196,12 +185,7 @@ fn valid_workflow_name(name: &str) -> bool {
         && !bytes.windows(2).any(|pair| pair == b"--")
 }
 
-fn first_statement_is_meta(script: &str) -> bool {
-    skip_comments(script)
-        .is_some_and(|rest| rest.starts_with("let meta") || rest.starts_with("const meta"))
-}
-
-/// 从第一条语句开始的那一段（两种语言的注释写法一样）。注释没闭合是 `None`。
+/// 从第一条语句开始的那一段。注释没闭合是 `None`。
 pub(crate) fn skip_comments(script: &str) -> Option<&str> {
     let mut rest = script;
     loop {
@@ -225,12 +209,12 @@ mod tests {
         let meta = extract_meta(
             r#"
             // A workflow.
-            let meta = #{
+            export const meta = {
                 name: "demo",
                 description: "does things",
-                phases: [#{ title: "Scan" }, #{ title: "Fix", detail: "apply" }],
-            };
-            let x = agent("hi");
+                phases: [{ title: "Scan" }, { title: "Fix", detail: "apply" }],
+            }
+            const x = await agent("hi")
             "#,
         )
         .expect("valid meta");
@@ -243,17 +227,17 @@ mod tests {
     #[test]
     fn display_fields_are_optional_and_bounded() {
         let meta = extract_meta(
-            r#"let meta = #{ name: "n", title: "代码审查", description: "d", examples: ["/n a"] };"#,
+            r#"export const meta = { name: "n", title: "代码审查", description: "d", examples: ["/n a"] };"#,
         )
         .unwrap();
         assert_eq!(meta.title.as_deref(), Some("代码审查"));
         assert_eq!(meta.examples, ["/n a"]);
-        let bare = extract_meta(r#"let meta = #{ name: "n", description: "d" };"#).unwrap();
+        let bare = extract_meta(r#"export const meta = { name: "n", description: "d" };"#).unwrap();
         assert!(bare.title.is_none() && bare.examples.is_empty());
         let many = ["\"/n\""; MAX_WORKFLOW_EXAMPLES + 1].join(",");
         assert!(matches!(
             extract_meta(&format!(
-                r#"let meta = #{{ name: "n", description: "d", examples: [{many}] }};"#
+                r#"export const meta = {{ name: "n", description: "d", examples: [{many}] }};"#
             )),
             Err(MetaError::TooManyExamples { .. })
         ));
@@ -262,7 +246,7 @@ mod tests {
     #[test]
     fn rejects_missing_meta() {
         assert!(matches!(
-            extract_meta("let x = 1;"),
+            extract_meta("const x = 1"),
             Err(MetaError::MetaNotFirst)
         ));
     }
@@ -270,7 +254,7 @@ mod tests {
     #[test]
     fn rejects_meta_not_first() {
         assert!(matches!(
-            extract_meta(r#"let x = 1; let meta = #{ name: "n", description: "d" };"#),
+            extract_meta(r#"const x = 1; export const meta = { name: "n", description: "d" };"#),
             Err(MetaError::MetaNotFirst)
         ));
     }
@@ -278,7 +262,7 @@ mod tests {
     #[test]
     fn rejects_empty_name() {
         assert!(matches!(
-            extract_meta(r#"let meta = #{ name: "", description: "d" };"#),
+            extract_meta(r#"export const meta = { name: "", description: "d" };"#),
             Err(MetaError::MissingField("meta.name"))
         ));
     }
@@ -293,7 +277,7 @@ mod tests {
             "two--hyphens",
             "-1",
         ] {
-            let script = format!(r#"let meta = #{{ name: "{name}", description: "d" }};"#);
+            let script = format!(r#"export const meta = {{ name: "{name}", description: "d" }};"#);
             assert!(
                 matches!(extract_meta(&script), Err(MetaError::InvalidName)),
                 "accepted invalid name {name:?}"
@@ -304,24 +288,25 @@ mod tests {
     #[test]
     fn accepts_name_bounds() {
         let name = format!("1{}", "a".repeat(MAX_WORKFLOW_NAME_LEN - 1));
-        let script = format!(r#"let meta = #{{ name: "{name}", description: "d" }};"#);
+        let script = format!(r#"export const meta = {{ name: "{name}", description: "d" }};"#);
         assert_eq!(extract_meta(&script).unwrap().name, name);
     }
 
     #[test]
     fn rejects_oversized_meta_strings_and_phases() {
         let name = "a".repeat(MAX_WORKFLOW_NAME_LEN + 1);
-        let script = format!(r#"let meta = #{{ name: "{name}", description: "d" }};"#);
+        let script = format!(r#"export const meta = {{ name: "{name}", description: "d" }};"#);
         assert!(matches!(
             extract_meta(&script),
             Err(MetaError::StringTooLong { field, .. }) if field == "meta.name"
         ));
 
-        let phases = std::iter::repeat_n(r#"#{ title: "phase" }"#, MAX_WORKFLOW_PHASES + 1)
+        let phases = std::iter::repeat_n(r#"{ title: "phase" }"#, MAX_WORKFLOW_PHASES + 1)
             .collect::<Vec<_>>()
             .join(",");
-        let script =
-            format!(r#"let meta = #{{ name: "valid", description: "d", phases: [{phases}] }};"#);
+        let script = format!(
+            r#"export const meta = {{ name: "valid", description: "d", phases: [{phases}] }};"#
+        );
         assert!(matches!(
             extract_meta(&script),
             Err(MetaError::TooManyPhases { .. })
@@ -331,7 +316,7 @@ mod tests {
     #[test]
     fn rejects_empty_phase_title() {
         let error = extract_meta(
-            r#"let meta = #{ name: "valid", description: "d", phases: [#{ title: " " }] };"#,
+            r#"export const meta = { name: "valid", description: "d", phases: [{ title: " " }] };"#,
         );
         assert!(matches!(
             error,
@@ -342,7 +327,7 @@ mod tests {
     #[test]
     fn rejects_duplicate_phase_titles() {
         let error = extract_meta(
-            r#"let meta = #{ name: "valid", description: "d", phases: [#{ title: "Scan" }, #{ title: "Scan" }] };"#,
+            r#"export const meta = { name: "valid", description: "d", phases: [{ title: "Scan" }, { title: "Scan" }] };"#,
         );
         assert!(matches!(
             error,
@@ -353,12 +338,14 @@ mod tests {
     #[test]
     fn rejects_unknown_meta_fields() {
         assert!(matches!(
-            extract_meta(r#"let meta = #{ name: "valid", description: "d", typo: "ignored?" };"#,),
+            extract_meta(
+                r#"export const meta = { name: "valid", description: "d", typo: "ignored?" };"#,
+            ),
             Err(MetaError::InvalidShape(_))
         ));
         assert!(matches!(
             extract_meta(
-                r#"let meta = #{ name: "valid", description: "d", phases: [#{ title: "p", typo: true }] };"#,
+                r#"export const meta = { name: "valid", description: "d", phases: [{ title: "p", typo: true }] };"#,
             ),
             Err(MetaError::InvalidShape(_))
         ));
@@ -367,15 +354,28 @@ mod tests {
     #[test]
     fn rejects_syntax_errors() {
         assert!(matches!(
-            extract_meta(r#"let meta = #{ name: "n", description: "d" }; fn {"#),
+            extract_meta(r#"export const meta = { name: "n", description: "d" }; function {"#),
             Err(MetaError::Parse(_))
         ));
+    }
+
+    /// 以前写的 Rhai 工作流：说清楚不支持了、怎么办，不报一句看不懂的语法错。
+    #[test]
+    fn an_old_rhai_script_is_told_to_move_to_js() {
+        for script in [
+            "// 老脚本\nlet meta = #{ name: \"n\", description: \"d\" };\nagent(\"x\");",
+            "const meta = #{ name: \"n\", description: \"d\" };",
+        ] {
+            let error = extract_meta(script).unwrap_err();
+            assert!(matches!(error, MetaError::Rhai), "{error}");
+            assert!(error.to_string().contains("workflows-js.md"), "{error}");
+        }
     }
 
     #[test]
     fn comments_before_meta_are_fine() {
         let meta = extract_meta(
-            "/* header\ncomment */\n// line\nlet meta = #{ name: \"n\", description: \"d\" };",
+            "/* header\ncomment */\n// line\nexport const meta = { name: \"n\", description: \"d\" };",
         );
         assert!(meta.is_ok());
     }

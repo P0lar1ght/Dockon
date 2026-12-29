@@ -62,7 +62,7 @@
   - 流程图（components/workflow/，插件页 + 右侧面板 `flow:<runId>`）说「它会做什么」：节点来自 rhai/outline，GUI 只排版；
   - 运行卡（features/workflows/WorkflowCard.tsx）说「到哪了、得出了什么」：只用 run 的数据，分步在 dock-core 的 workflowSteps。
 - 流程图平时只出人话；条件原文、日志、行号放在「判断细节」里。没写说明的给通用说法（model.ts，有测试），不显示变量名。
-- 流程图缺语义（新的步骤、变量跟不回来）先改 dock-harness/dock-scripting 的 src/flow.rs，别在 GUI 里扫脚本文本。
+- 流程图缺语义（新的步骤）先改 dock-orchestration/dock-workflow 的 src/js/outline.rs，别在 GUI 里扫脚本文本。
 - 输入框命令：桌面端自己登记（`registerCommand`，基本的一套在 features/commands），做桌面端的动作。
   - 终端的命令（`slash/list` 里 `kind: command` 的）不列、不跑，也不当 API 用：缺方法就去网关加一个，别发 `/sandbox on` 这种文字。
   - 技能 / 工作流 / 插件的命令走 `store.runExtension`；回 `submitted` 就是开了一轮，新对话页要跟着进会话。
@@ -248,7 +248,7 @@
 - 编辑器根节点要撑满父级的定高（h-full + 父级 min-h-0 flex-1），滚动发生在 .cm-scroller。别让它按内容长高，整页 overflow 会把多出来的行裁掉。
 - `.rhai` 用 file-edit/rhai.ts 高亮。插件源码这一页的无头检查是 preview.html，`node scripts/e2e-plugin-editor.mjs`（两者都只在本地）。
 - 插件页里的 HTML 预览是沙箱 iframe（components/plugins/htmlPreview.tsx）：只 `allow-scripts`，注入 CSP。不接 `window.dock`，那是真正的 web 面板才有的桥。
-- 同一页左栏的工作流来自 `workflow/catalog`。流程图和插件「作用」只画 `rhai/outline` 的结果（Rhai 语法树，界面不扫脚本）。编译深度和跑工作流、跑插件的引擎取更宽的那一档。无头检查的流程图是内置 deep-research 编出来的节点（`builtin_workflows_outline` 写到 public/real-outline.json），工具卡那一页仍是写好的节点。
+- 同一页左栏的工作流来自 `workflow/catalog`。流程图和插件「作用」只画 `rhai/outline` 的结果（工作流是 Dock 试走一遍记下的，插件是照语法树抽的登记），界面不扫脚本。
 - vite dev 第一次用到新依赖会整页重载：无头测之前先预热一遍。
 - 无头测的 addInitScript 也在 iframe 里跑：碰 localStorage 前先判 window.top。
 - 浏览器 / 文件 / 桌面 / 画布（MCP App 面板）在右侧排成一排（App 的 panes），每种最多一个；开着时不画快捷面板。

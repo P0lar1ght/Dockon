@@ -41,35 +41,38 @@ pub fn catalog(params: Value) -> Result<Value, RpcError> {
     Ok(json!({ "workflows": workflows }))
 }
 
-/// 一份脚本的流程图。Rhai 照语法树抽；JS 对着假结果走一遍（不真起子代理），给了 `args` 就
-/// 照那次的参数走。
+/// 工作流脚本的流程图：对着假结果走一遍（不真起子代理）；给了 `args` 就照那次的参数走。
 fn outline_of(script: &str, args: Option<&Value>) -> Result<Value, String> {
-    let Some(drawn) = dock_spine::js_workflow_outline(script, args) else {
-        return dock_scripting::outline_script(script);
-    };
-    let mut outline = drawn?;
+    let mut outline = dock_spine::workflow_outline(script, args)?;
     outline["tools"] = json!([]);
     Ok(outline)
 }
 
-/// `rhai/outline { script }` → `{ meta, nodes, tools }`，见 [`outline_of`]。
+/// `rhai/outline { script }` → `{ meta, nodes, tools }`。工作流脚本给流程图；插件脚本给它登记
+/// 的工具（照语法树抽，不执行）。
 pub fn outline(params: Value) -> Result<Value, RpcError> {
     let script = params
         .get("script")
         .and_then(Value::as_str)
         .ok_or_else(|| RpcError::invalid_params("script 不能为空"))?;
-    outline_of(script, None).map_err(RpcError::invalid_params)
+    let outline = if dock_spine::is_workflow_script(script) {
+        outline_of(script, None)
+    } else {
+        dock_scripting::plugin_tools(script)
+            .map(|tools| json!({ "meta": null, "nodes": [], "tools": tools }))
+    };
+    outline.map_err(RpcError::invalid_params)
 }
 
-/// 脚本里缺的展示说明。`dock check workflow` 用它告诉写脚本的人补哪里。
+/// 工作流脚本里缺的展示说明。`dock check workflow` 用它告诉写脚本的人补哪里。只影响流程图和
+/// 运行卡好不好读，不影响运行。
 pub fn display_hints(script: &str) -> Vec<String> {
-    match dock_spine::js_workflow_outline(script, None) {
-        Some(outline) => outline.map(|o| js_hints(&o)).unwrap_or_default(),
-        None => dock_scripting::display_hints(script).unwrap_or_default(),
-    }
+    dock_spine::workflow_outline(script, None)
+        .map(|outline| hints_of(&outline))
+        .unwrap_or_default()
 }
 
-fn js_hints(outline: &Value) -> Vec<String> {
+fn hints_of(outline: &Value) -> Vec<String> {
     let blank = |v: &Value| v.as_str().is_none_or(|s| s.trim().is_empty());
     let meta = &outline["meta"];
     let phases = meta["phases"].as_array().cloned().unwrap_or_default();
@@ -87,30 +90,49 @@ fn js_hints(outline: &Value) -> Vec<String> {
             phase["title"].as_str().unwrap_or_default()
         ));
     }
-    let mut agents = Vec::new();
-    agents_in(&outline["nodes"], &mut agents);
-    let mut lines: Vec<u64> = agents
-        .iter()
-        .filter(|agent| blank(&agent["title"]))
-        .filter_map(|agent| agent["line"].as_u64())
-        .collect();
-    lines.sort_unstable();
-    lines.dedup();
-    for line in lines {
-        hints.push(format!(
-            "第 {line} 行派的子代理没写 title：说一句它在做什么"
-        ));
+    let (mut agents, mut entered) = (Vec::new(), Vec::new());
+    agents_in(&outline["nodes"], &mut agents, &mut entered);
+    for title in entered {
+        if !phases.iter().any(|p| p["title"] == *title) {
+            hints.push(format!(
+                "阶段「{title}」不在 meta.phases 里：补上，写一句 detail"
+            ));
+        }
+    }
+    for agent in agents {
+        let line = agent["line"].as_u64().unwrap_or_default();
+        let mut missing = |what: &str| {
+            let hint = format!("第 {line} 行派的子代理没写 {what}");
+            if !hints.contains(&hint) {
+                hints.push(hint);
+            }
+        };
+        if blank(&agent["label"]) {
+            missing("label：它是谁（「调研员-1」）");
+        }
+        if blank(&agent["title"]) {
+            missing("title：它在做什么");
+        }
+        if agent["schema"].as_array().is_some_and(|s| !s.is_empty()) && blank(&agent["output"]) {
+            missing("schema 顶层的 title：交回的是什么");
+        }
     }
     hints
 }
 
-/// 流程图里的每个子代理，循环里的也算。
-fn agents_in<'a>(nodes: &'a Value, found: &mut Vec<&'a Value>) {
+/// 流程图里的每个子代理和走到的每个阶段，循环里的也算。
+fn agents_in<'a>(nodes: &'a Value, found: &mut Vec<&'a Value>, phases: &mut Vec<&'a str>) {
     for node in nodes.as_array().into_iter().flatten() {
         match node["type"].as_str() {
             Some("agent") => found.push(&node["agent"]),
             Some("parallel") => found.extend(node["agents"].as_array().into_iter().flatten()),
-            Some("loop") => agents_in(&node["body"], found),
+            Some("loop") => agents_in(&node["body"], found, phases),
+            Some("phase") => {
+                let title = node["title"].as_str().unwrap_or_default();
+                if !phases.contains(&title) {
+                    phases.push(title);
+                }
+            }
             _ => {}
         }
     }
@@ -161,26 +183,101 @@ fn service(gateway: &GatewayHandle) -> Result<Arc<Workflows>, RpcError> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_js_script_is_drawn_and_told_what_it_did_not_explain() {
-        let script = "export const meta = { name: 'a', description: 'd', phases: [\n\
-                      { title: '读', detail: '读文件' }, { title: '审' }] }\n\
-                      phase('读')\nawait agent('x', { title: '读一遍' })\n\
-                      phase('审')\nfor (const _ of [1, 2]) await agent('y')";
-        let outline = outline(json!({ "script": script })).unwrap();
-        assert_eq!(outline["meta"]["phases"][0]["detail"], "读文件");
-        assert_eq!(outline["tools"], json!([]));
+    fn kinds(outline: &Value) -> Vec<&str> {
         let nodes = outline["nodes"].as_array().unwrap().iter();
-        let kinds: Vec<_> = nodes.map(|n| n["type"].as_str().unwrap()).collect();
-        assert_eq!(kinds, ["phase", "agent", "phase", "loop", "finish"]);
-        let hints = display_hints(script);
-        assert_eq!(hints.len(), 3, "{hints:?}");
-        assert!(hints[0].contains("title") && hints[1].contains("「审」"));
-        assert!(hints[2].contains("第 6 行"), "{hints:?}");
+        nodes.map(|n| n["type"].as_str().unwrap()).collect()
     }
 
     #[test]
-    fn a_broken_js_script_says_where() {
+    fn a_script_is_drawn_and_told_what_it_did_not_explain() {
+        let script = "export const meta = { name: 'a', description: 'd', phases: [\n\
+                      { title: '读', detail: '读文件' }, { title: '审' }] }\n\
+                      phase('读')\nawait agent('x', { label: '甲', title: '读一遍' })\n\
+                      phase('审')\nfor (const _ of [1, 2]) await agent('y')\n\
+                      phase('写')\nconst schema = { type: 'object', properties: { n: {} } }\n\
+                      await agent('z', { label: '丙', title: '写', schema })";
+        let outline = outline(json!({ "script": script })).unwrap();
+        assert_eq!(outline["meta"]["phases"][0]["detail"], "读文件");
+        assert_eq!(outline["tools"], json!([]));
+        assert_eq!(
+            kinds(&outline),
+            ["phase", "agent", "phase", "loop", "phase", "agent", "finish"]
+        );
+        let hints = display_hints(script);
+        let has = |line: &str, word: &str| {
+            let found = hints.iter().any(|h| h.contains(line) && h.contains(word));
+            assert!(found, "没提到 {line} / {word}：{hints:#?}");
+        };
+        has("meta", "title");
+        has("「审」", "detail");
+        has("「写」", "不在 meta.phases");
+        has("第 6 行", "label");
+        has("第 6 行", "title");
+        has("第 9 行", "schema");
+        assert_eq!(hints.len(), 6, "{hints:#?}");
+    }
+
+    /// 内置的两份和手册里的例子都是样板：图画得完整，说明一条不缺。
+    #[test]
+    fn the_scripts_people_copy_from_are_fully_explained() {
+        let guide = include_str!(
+            "../../../../dock-harness/dock-spine/src/tools/skills/builtin/dock-harness/references/workflows-js.md"
+        );
+        let examples: Vec<String> = guide
+            .split("```js\n")
+            .skip(1)
+            .filter_map(|rest| rest.split("```").next())
+            .filter(|code| dock_spine::is_workflow_script(code))
+            .map(str::to_string)
+            .collect();
+        assert_eq!(examples.len(), 2);
+        let builtin = dock_spine::workflow_catalog(None).into_iter();
+        let builtin = builtin.filter(|entry| entry.info.source == "builtin");
+        for script in builtin.map(|entry| entry.script).chain(examples) {
+            assert_eq!(display_hints(&script), [""; 0], "{script}");
+        }
+    }
+
+    #[test]
+    fn the_builtin_workflows_are_drawn_to_the_end() {
+        let draw = |name: &str| {
+            let all = dock_spine::workflow_catalog(None);
+            let entry = all.into_iter().find(|entry| entry.info.name == name);
+            outline(json!({ "script": entry.unwrap().script })).unwrap()
+        };
+        let labels = |outline: &Value| -> Vec<String> {
+            let (mut agents, mut phases) = (Vec::new(), Vec::new());
+            agents_in(&outline["nodes"], &mut agents, &mut phases);
+            let labels = agents.iter().map(|a| a["label"].as_str().unwrap());
+            labels.map(str::to_string).collect()
+        };
+        let exits = |outline: &Value| -> Vec<String> {
+            let nodes = outline["nodes"].as_array().unwrap().iter();
+            let notes = nodes.filter_map(|n| n["note"].as_str());
+            notes.map(str::to_string).collect()
+        };
+        let research = draw("deep-research");
+        assert_eq!(
+            labels(&research),
+            ["规划员", "调研员-{序号}", "核实员-1", "撰稿员"]
+        );
+        let review = draw("code-review");
+        assert_eq!(labels(&review), ["审查员", "核实员"]);
+        assert_eq!(
+            exits(&research),
+            ["没给参数", "交回的是空的", "「来源支持它」为否"]
+        );
+        assert_eq!(exits(&review), ["「没有改动」为是"]);
+        let endings = |outline: &Value| {
+            let nodes = outline["nodes"].as_array().unwrap();
+            nodes.last().unwrap()["status"].clone()
+        };
+        assert_eq!(endings(&research), json!(["verified"]));
+        assert_eq!(endings(&review), json!(["partial", "issues", "clean"]));
+    }
+
+    #[test]
+    fn a_broken_script_says_where() {
         let script = "export const meta = { name: 'a', description: 'd' }\nconst = 1";
         let error = outline(json!({ "script": script })).unwrap_err();
         assert!(error.message.contains("第 2 行"), "{}", error.message);

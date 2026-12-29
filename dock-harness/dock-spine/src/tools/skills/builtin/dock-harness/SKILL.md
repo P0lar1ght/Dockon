@@ -26,7 +26,7 @@ metadata:
 | Dock 怎么实现的、某个行为从哪来、为什么系统提示 / 提醒长这样 | `references/architecture.md` |
 | 新建 / 改 Agent 预设、子代理名册、分组、共享状态 | `references/presets.md` |
 | 子代理怎么派、怎么来回说话、组员互发、能力档位 | `references/subagents.md` |
-| 多个子代理按阶段编排成一条可重跑的流程 | `references/workflows-js.md`（改已有的 `.rhai` 看 `workflows.md`） |
+| 多个子代理按阶段编排成一条可重跑的流程 | `references/workflows-js.md` |
 | 「以后每次 / 不许 / 必须」的硬规矩、新工具 / 斜杠 / 面板 / 状态栏 | `references/plugins.md`（再按它的表读 `references/plugins/*.md`） |
 | 一套可复用的做事说明 | `references/skills.md` |
 
@@ -65,7 +65,7 @@ metadata:
      `--pre-execute <工具> '<JSON>'` 看钩子对一次调用的裁决（不执行）。过了再 `cordis_plugin reload`
      装进用户的会话（没有这颗工具就请用户开新会话或切「创造」预设，见 `references/plugins.md`）。
    - 工作流：同 `workflow` 工具的 `validate_only`，`--args '<JSON>'` 选路径；换几组参数多跑几次。
-     另外列出流程图、运行卡缺的展示说明（`title`、`// @flow` 等），补到一条不剩。
+     另外列出流程图、运行卡缺的展示说明（`title`、阶段的 `detail` 等），补到一条不剩。
    - 预设：加载规则 + 常见写错（拼错的键、不存在的工具名、按需工具不在名单里、子代理没法回报……）。
    检查没过就按报错改**同一个文件**再查，别另起炉灶。
 6. **汇报**：写了哪些文件（绝对路径）、检查和验证做到哪一步、**没验证到什么**、用户接下来怎么用
@@ -90,7 +90,7 @@ metadata:
 - id 规则：预设 / 工作流 / 技能目录 `[a-z0-9][a-z0-9-]*`；插件 2–32 位、小写字母开头；
   子代理 id 是 ascii slug 或 1–16 个汉字。
 - 插件用 Rhai，工作流用 JS，别混。Rhai 里 map 是 `#{ }`、空值是 `()`、`try` 只能当语句、`s.trim()` 原地改并返回 `()`。
-  插件看 `references/plugins/rhai-pitfalls.md`，老的 `.rhai` 工作流看 `references/workflows.md`「方言」。
+  插件看 `references/plugins/rhai-pitfalls.md`。
 - 停掉、失败的工作流能接着跑，做完的子代理不重跑；用户没说就别自己接。子代理不继承你的上下文，prompt 要自足。
 - 内置预设（`code` `minimal` `cordis` `warden`）不改安装包：写 `~/.dock/presets/<id>/` 覆盖层，先问用户。
 - 「写进记忆」不等于规矩会被遵守；要保证就写插件钩子。

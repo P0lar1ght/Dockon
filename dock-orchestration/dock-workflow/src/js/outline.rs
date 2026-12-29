@@ -1,8 +1,10 @@
-//! JS 流程脚本的流程图：让脚本对着假宿主走一遍（`outline.js`），把它要做的事照先后记下来。
-//! 不真起 agent，不碰盘。节点的样子同 `dock-scripting` 从 Rhai 语法树抽的，界面用同一套画法。
+//! 流程脚本的流程图：让脚本对着假宿主走一遍（`outline.js`），把它要做的事照先后记下来。
+//! 不真起 agent，不碰盘。
 //!
-//! 走一遍只看得到一条路，所以换着条件多走几遍：交回的是空的、没给参数。最长的那遍是主线；
-//! 别的在主线半路就结束的，记成「什么时候 → 就此结束」。没走到的阶段照 `meta.phases` 补上。
+//! 走一遍只看得到一条路，所以换着条件多走几遍：没给参数、是非题换个答案、交回的清单是空的、
+//! 只交必填的几项。
+//! 走得最远的那遍是主线；别的在主线半路就结束的，记成「什么时候 → 就此结束」；走到底但结局不同
+//! 的，结局并到主线上。没走到的阶段照 `meta.phases` 补上。
 //!
 //! 跑起来才知道的值是 `{名字}`：界面拿它当占位。
 
@@ -17,45 +19,103 @@ use crate::validate::Stub;
 /// 提示词最多留这么多字。
 const MAX_PROMPT: usize = 12_000;
 
+/// 最多替几个是非题换答案。
+const MAX_QUESTIONS: usize = 6;
+
 /// 走一遍时给什么。
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Try<'a> {
     /// `None` = 要哪个参数都给占位。
     args: Option<&'a Value>,
-    /// 子代理交回的清单都是空的、是非都是「否」。
+    /// 清单都是空的。
     empty: bool,
+    /// 只交必填的几项。
+    sparse: bool,
+    /// 这几个是非题答「否」。
+    no: Vec<String>,
+}
+
+impl Try<'_> {
+    /// 这一题换个答案。
+    fn answering(&self, key: &str) -> Self {
+        let mut other = self.clone();
+        if self.no.iter().any(|no| no == key) {
+            other.no.retain(|no| no != key);
+        } else {
+            other.no.push(key.to_string());
+        }
+        other
+    }
 }
 
 /// 流程图的 `{ meta, nodes }`。给了 `args` 就照那次的参数走。
-pub(crate) fn outline(script: &str, args: Option<&Value>) -> Result<Value, MetaError> {
+pub fn outline(script: &str, args: Option<&Value>) -> Result<Value, MetaError> {
     let meta = extract_meta(script)?;
     let nothing = json!({});
-    let given = Try { args, empty: false };
-    let bare = Try {
-        args: Some(&nothing),
+    let mut given = Try {
+        args,
         empty: false,
+        sparse: false,
+        no: Vec::new(),
     };
-    let (with_args, without) = (walk(script, given), walk(script, bare));
-    let main_is_bare = without.steps() > with_args.steps();
-    let (main, other, basis) = if main_is_bare {
-        (without, with_args, bare)
-    } else {
-        (with_args, without, given)
-    };
-    let hollow = walk(
-        script,
-        Try {
-            empty: true,
-            ..basis
-        },
-    );
-    let mut nodes = main.nodes;
-    // 先放靠后的：插进去不挪动前面的位置。
-    let mut exits = vec![exit_of(&nodes, &hollow, "交回的是空的")];
-    if !main_is_bare && args.is_none() {
-        exits.push(exit_of(&nodes, &other, "没给参数"));
+    let mut main = walk(script, &given);
+    // 先找走得最远的那条路：不给参数有时反而走得通（有默认值），是非题也常是「否」才往下走。
+    let mut tries = vec![Try {
+        args: args.or(Some(&nothing)),
+        ..given.clone()
+    }];
+    let mut asked: Vec<(String, String)> = Vec::new();
+    while let Some(other) = tries.pop() {
+        let path = walk(script, &other);
+        if path.nodes.len() > main.nodes.len() {
+            (main, given) = (path, other);
+        }
+        let new = main.questions.iter().find(|q| !asked.contains(q));
+        if let Some(question) = new.filter(|_| asked.len() < MAX_QUESTIONS).cloned() {
+            tries.push(given.answering(&question.0));
+            asked.push(question);
+        }
     }
-    let mut exits: Vec<(usize, Value)> = exits.into_iter().flatten().collect();
+    // 再从这条路出发，每次只换一样，看会不会提前结束。
+    let mut others: Vec<(String, Path)> = Vec::new();
+    if given.args.is_none() {
+        let bare = Try {
+            args: Some(&nothing),
+            ..given.clone()
+        };
+        others.push(("没给参数".into(), walk(script, &bare)));
+    }
+    for (key, title) in &asked {
+        let answer = if given.no.contains(key) { "是" } else { "否" };
+        let path = walk(script, &given.answering(key));
+        others.push((format!("「{title}」为{answer}"), path));
+    }
+    let hollow = Try {
+        empty: true,
+        ..given.clone()
+    };
+    others.push(("交回的是空的".into(), walk(script, &hollow)));
+    let sparse = [given, hollow].map(|given| {
+        let sparse = true;
+        walk(script, &Try { sparse, ..given })
+    });
+
+    let mut nodes = main.nodes;
+    let mut exits: Vec<(usize, Value)> = Vec::new();
+    for (when, path) in &others {
+        match exit_of(&nodes, path, when) {
+            Some(exit) => exits.push(exit),
+            None => add_ending(&mut nodes, path),
+        }
+    }
+    // 可填可不填的几项都空着：只看结局有没有别的可能，说不清是「什么时候」，不画成分支。
+    for path in &sparse {
+        if exit_of(&nodes, path, "").is_none() {
+            add_ending(&mut nodes, path);
+        }
+    }
+    // 先放靠后的：插进去不挪动前面的位置。同一处的照试的先后。
+    exits.reverse();
     exits.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
     for (at, exit) in exits {
         nodes.insert(at, exit);
@@ -64,45 +124,63 @@ pub(crate) fn outline(script: &str, args: Option<&Value>) -> Result<Value, MetaE
     Ok(json!({ "meta": meta_json(&meta), "nodes": with_missing_phases(nodes, &meta) }))
 }
 
-/// 一条路走下来的步骤，最后一个多半是怎么结束的。
+/// 一条路走下来。
 #[derive(Default)]
 struct Path {
+    /// 最后一个多半是怎么结束的。
     nodes: Vec<Value>,
+    /// 路上问过的是非题：字段名和给人看的名字。
+    questions: Vec<(String, String)>,
 }
 
-impl Path {
-    fn steps(&self) -> usize {
-        self.nodes.len()
+fn walk(script: &str, given: &Try<'_>) -> Path {
+    // QuickJS 要的栈比调用方可能剩下的多，也别占着异步线程。
+    let walked = std::thread::scope(|scope| scope.spawn(|| trace(script, given)).join());
+    let Ok(Ok((steps, end))) = walked else {
+        return Path::default();
+    };
+    let mut questions = Vec::new();
+    for step in &steps {
+        questions_in(&step["opts"]["output_schema"], "", &mut questions);
+    }
+    Path {
+        questions,
+        nodes: nodes_of(steps, end),
     }
 }
 
-fn walk(script: &str, given: Try<'_>) -> Path {
-    // QuickJS 要的栈比调用方可能剩下的多，也别占着异步线程。
-    std::thread::scope(|scope| {
-        scope
-            .spawn(|| trace(script, given).map(|(steps, end)| nodes_of(steps, end)))
-            .join()
-            .ok()
-            .and_then(Result::ok)
-            .map(|nodes| Path { nodes })
-            .unwrap_or_default()
-    })
+/// 一份 schema 里的是非题。
+fn questions_in(schema: &Value, key: &str, found: &mut Vec<(String, String)>) {
+    if schema["type"] == "boolean" && !found.iter().any(|(known, _)| known == key) {
+        let title = schema["title"].as_str().unwrap_or(key);
+        found.push((key.to_string(), title.to_string()));
+    }
+    for (key, field) in schema["properties"].as_object().into_iter().flatten() {
+        questions_in(field, key, found);
+    }
+    if schema["items"].is_object() {
+        questions_in(&schema["items"], key, found);
+    }
 }
 
 /// 走一遍：记下的每一步，和最后怎么样（`return` 的值 / 抛的错；半路停了是 `None`）。
 #[allow(clippy::type_complexity)]
 fn trace(
     script: &str,
-    given: Try<'_>,
+    given: &Try<'_>,
 ) -> rquickjs::Result<(Vec<Value>, Option<Result<Value, String>>)> {
     let context = sync_context(META_MAX_OPS * 10)?;
     context.with(|ctx| {
         let stub = Stub {
             named: true,
             empty: given.empty,
+            sparse: given.sparse,
+            no: given.no.clone(),
+            ids: Vec::new(),
         };
-        let fill = Func::from(move |schema: String| {
+        let fill = Func::from(move |schema: String, prompt: String| {
             let schema = serde_json::from_str(&schema).unwrap_or_default();
+            let stub = stub.clone().with_ids(&prompt);
             stub.value(&schema, "结果").to_string()
         });
         let make: Function = ctx.eval_with_options(include_str!("outline.js"), options("o.js"))?;
@@ -357,32 +435,64 @@ fn type_of(schema: &Value) -> String {
 }
 
 /// `other` 走着主线的路、半路就结束了：在主线的哪儿插一条「`when` → 就此结束」。
+/// 结束前写的文件（多半是报告）跟着它走。
 fn exit_of(main: &[Value], other: &Path, when: &str) -> Option<(usize, Value)> {
-    let (end, walked) = other.nodes.split_last()?;
-    let ends = matches!(end["type"].as_str(), Some("finish" | "stop"));
+    let end = other.nodes.last()?;
+    if !matches!(end["type"].as_str(), Some("finish" | "stop")) {
+        return None;
+    }
     // 日志里常有个数（「0 条发现」），两条路上不一样不算走岔。
     let steps = |nodes: &[Value]| -> Vec<(usize, String)> {
         let kept = nodes.iter().enumerate().filter(|(_, n)| n["type"] != "log");
-        kept.map(|(at, n)| (at, no_numbers(&n.to_string())))
-            .collect()
+        kept.map(|(at, n)| (at, same_place(n))).collect()
     };
-    let (main, walked) = (steps(main), steps(walked));
-    let shared = main.iter().zip(&walked).take_while(|(a, b)| a.1 == b.1);
-    if !ends || shared.count() != walked.len() || main.len() <= walked.len() + 1 {
+    let (main_steps, walked) = (steps(main), steps(&other.nodes));
+    let pairs = main_steps.iter().zip(&walked);
+    let shared = pairs.take_while(|(a, b)| a.1 == b.1).count();
+    let own: Vec<&Value> = walked[shared..]
+        .iter()
+        .map(|(at, _)| &other.nodes[*at])
+        .collect();
+    let (_, before) = own.split_last()?;
+    if before.iter().any(|n| n["type"] != "file") || main_steps.len() <= shared + own.len() {
         return None;
     }
     let exit = json!({
-        "type": "branch", "line": end["line"], "cond": "", "note": when, "yes": [end], "no": [],
+        "type": "branch", "line": end["line"], "cond": "", "note": when, "yes": own, "no": [],
     });
-    Some((main[walked.len()].0, exit))
+    Some((main_steps[shared].0, exit))
 }
 
-/// 脚本里的同一句，不管这一轮说的是什么：第一轮的提示词常和后面几轮不一样。
+/// 换个条件也走到了底、结局不同：并进主线的结局。
+fn add_ending(main: &mut [Value], other: &Path) {
+    let Some(end) = other.nodes.last().filter(|n| n["type"] == "finish") else {
+        return;
+    };
+    let Some(last) = main.last_mut().filter(|n| n["type"] == "finish") else {
+        return;
+    };
+    for status in end["status"].as_array().into_iter().flatten() {
+        if let Some(known) = last["status"].as_array_mut()
+            && !known.contains(status)
+        {
+            known.push(status.clone());
+        }
+    }
+}
+
+/// 脚本里的同一句，不管这一次说的是什么、派了几个：第一轮的提示词常和后面几轮不一样，
+/// 清单只有一项时并行的也只剩一个。
 fn same_place(node: &Value) -> String {
-    let mut place = format!("{} {} {}", node["type"], node["line"], node["title"]);
+    let kind = node["type"].as_str().unwrap_or_default();
+    let kind = kind.replace("parallel", "agent");
+    let mut place = format!(
+        "{kind} {} {} {} {}",
+        node["line"], node["title"], node["note"], node["name"]
+    );
     let one = std::iter::once(&node["agent"]).filter(|agent| agent.is_object());
     for agent in one.chain(node["agents"].as_array().into_iter().flatten()) {
-        place += &no_numbers(&format!("{} {}", agent["line"], agent["label"]));
+        let label = agent["label"].as_str().unwrap_or_default();
+        place += &no_numbers(&label.replace("{序号}", ""));
     }
     for step in node["body"].as_array().into_iter().flatten() {
         place += &same_place(step);

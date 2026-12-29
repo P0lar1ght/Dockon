@@ -23,7 +23,7 @@
       record({ type: "agent", opts });
       if (over) return never();
       const output = opts.output_schema
-        ? JSON.parse(fill(JSON.stringify(opts.output_schema)))
+        ? JSON.parse(fill(JSON.stringify(opts.output_schema), opts.prompt))
         : `{${plain(opts.label ?? "上一步")}的回复}`;
       const reply = JSON.stringify({ result: { success: true, cancelled: false, output } });
       return new Promise((resolve) => waiting.push(() => resolve(reply)));
@@ -31,8 +31,8 @@
     call: (kind, json) => {
       const { name } = JSON.parse(json) ?? {};
       if (kind === "budget") {
-        const plenty = { total: 128, spent: 0, remaining: 128 };
-        return JSON.stringify({ ...plenty, tokens: { total: 1e7, spent: 0, remaining: 1e7 } });
+        const tokens = { total: 1e7, spent: 0, remaining: 1e7 };
+        return JSON.stringify({ total: 128, spent: 0, remaining: 128, tokens });
       }
       record({ type: "file", op: kind === "write_scratch_file" ? "write" : "read", name });
       return kind === "write_scratch_file" ? `{${plain(name)}的路径}` : `{${plain(name)}的内容}`;

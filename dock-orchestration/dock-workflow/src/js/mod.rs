@@ -1,5 +1,4 @@
-//! 流程脚本的 JS 引擎（QuickJS）。和 Rhai 引擎说同一套宿主话（[`WorkflowHostRequest`]），
-//! 宿主分不出一条 run 是哪种语言写的。
+//! 流程脚本的引擎（QuickJS）。脚本要做的事翻成 [`WorkflowHostRequest`]，由宿主去做。
 //!
 //! 脚本里能用的函数全在 `prelude.js`；这里只给它几个原语（起 agent、问宿主、发进度、暂停）。
 //! 脚本碰不到文件、命令、网络、时钟和随机数：正因为它只会指挥 agent，断了才能照着重走一遍、
@@ -18,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::host::{AgentOpts, AgentResult, HostError, WorkflowHostRequest};
 use crate::meta::{MetaError, WorkflowMeta};
-use crate::run::{PauseKind, WorkflowOutcome};
+use crate::run::{PauseKind, WorkflowOutcome, WorkflowRunParams};
 use crate::saved::SavedCalls;
 use crate::{MAX_HOST_CALLS, with_js_hint};
 
@@ -35,8 +34,8 @@ const META_MAX_OPS: u64 = 1_000_000;
 /// 被停掉时，最多等在跑的 agent 这么久：刚做完的那个，结果可能还在路上。
 const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// 第一条语句（跳过注释）是不是 `export const meta`。JS 流程脚本靠它和 Rhai 区分。
-pub(crate) fn is_js(script: &str) -> bool {
+/// 第一条语句（跳过注释）是不是 `export const meta`。
+pub fn starts_with_meta(script: &str) -> bool {
     let mut words = crate::meta::skip_comments(script)
         .unwrap_or_default()
         .split_whitespace();
@@ -63,9 +62,6 @@ struct Run {
     saved: RefCell<SavedCalls>,
     cancel: CancellationToken,
     calls: Cell<u64>,
-    /// 要名额、起跑时拿着：一起起的几个照脚本里的先后一个个来，不然谁先要到名额谁先起跑，
-    /// 界面上的先后就乱了。
-    starting: tokio::sync::Mutex<()>,
     /// 已经发出去、还没回来的 agent。
     live: Cell<usize>,
     /// 脚本自己不能接着跑下去的原因（暂停、额度用完……）。脚本 catch 不到。
@@ -98,26 +94,11 @@ impl Run {
         &self,
         build: impl FnOnce(oneshot::Sender<Result<T, HostError>>) -> WorkflowHostRequest,
     ) -> Result<T, HostError> {
-        let reply = self.send(build).await;
-        self.wait(reply).await
-    }
-
-    async fn send<T>(
-        &self,
-        build: impl FnOnce(oneshot::Sender<Result<T, HostError>>) -> WorkflowHostRequest,
-    ) -> oneshot::Receiver<Result<T, HostError>> {
         let (tx, rx) = oneshot::channel();
         if self.host.send(build(tx)).is_err() {
             return self.stop(self.lost("workflow host channel closed")).await;
         }
-        rx
-    }
-
-    async fn wait<T>(
-        &self,
-        reply: oneshot::Receiver<Result<T, HostError>>,
-    ) -> Result<T, HostError> {
-        match reply.await {
+        match rx.await {
             Ok(reply) => reply,
             Err(_) => self.stop(self.lost("workflow host dropped reply")).await,
         }
@@ -170,27 +151,10 @@ impl Run {
             return reply;
         }
 
-        let starting = self.starting.lock().await;
-        match self
-            .ask(|reply| WorkflowHostRequest::ReserveAgentCalls { count: 1, reply })
-            .await
-        {
-            Ok(()) => {}
-            Err(HostError::AgentCallQuotaExceeded { maximum, .. }) => {
-                return self
-                    .stop(WorkflowOutcome::BudgetExceeded {
-                        message: format!("子代理调用次数用完了（上限 {maximum}）"),
-                    })
-                    .await;
-            }
-            Err(e) => return self.host_error(e, None).await,
-        }
         self.live.set(self.live.get() + 1);
         let reply = self
-            .send(|reply| WorkflowHostRequest::SpawnAgent { opts, reply })
+            .ask(|reply| WorkflowHostRequest::SpawnAgent { opts, reply })
             .await;
-        drop(starting);
-        let reply = self.wait(reply).await;
         self.live.set(self.live.get() - 1);
         let answer = match reply {
             Ok(result) => {
@@ -215,19 +179,15 @@ impl Run {
     async fn host_error(&self, error: HostError, key: Option<String>) -> String {
         match error {
             HostError::Cancelled => self.stop(WorkflowOutcome::Cancelled).await,
-            HostError::BudgetExceeded => {
-                self.stop(WorkflowOutcome::BudgetExceeded {
-                    message: "token 用量到上限了".into(),
-                })
-                .await
+            HostError::BudgetExceeded(message) => {
+                self.stop(WorkflowOutcome::BudgetExceeded { message }).await
             }
-            HostError::Unsupported(reason) | HostError::Failed(reason) => {
+            HostError::Failed(reason) => {
                 if let Some(key) = key {
                     self.save(key, "spawn_agent", Err(reason.clone())).await;
                 }
                 failed(reason)
             }
-            quota @ HostError::AgentCallQuotaExceeded { .. } => failed(quota.to_string()),
         }
     }
 
@@ -262,7 +222,7 @@ impl Run {
                 self.ask(|reply| WorkflowHostRequest::ReadScratchFile { name, reply })
                     .await
             }
-            other => Err(HostError::Unsupported(format!("没有这个宿主调用：{other}"))),
+            other => Err(HostError::Failed(format!("没有这个宿主调用：{other}"))),
         };
         match answer {
             Ok(text) => {
@@ -296,16 +256,8 @@ fn failed(reason: String) -> String {
     serde_json::json!({ "error": reason }).to_string()
 }
 
-pub(crate) struct JsRun {
-    pub script: String,
-    pub args: serde_json::Value,
-    pub saved: SavedCalls,
-    pub host_tx: mpsc::UnboundedSender<WorkflowHostRequest>,
-    pub cancel: CancellationToken,
-    pub max_ops: u64,
-}
-
-pub(crate) fn run(params: JsRun) -> WorkflowOutcome {
+/// 跑一条，跑完才返回：调用方给一个阻塞线程。
+pub fn run_workflow(params: WorkflowRunParams) -> WorkflowOutcome {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
@@ -320,7 +272,7 @@ pub(crate) fn run(params: JsRun) -> WorkflowOutcome {
     runtime.block_on(drive(params))
 }
 
-async fn drive(params: JsRun) -> WorkflowOutcome {
+async fn drive(params: WorkflowRunParams) -> WorkflowOutcome {
     let engine = match Engine::new(params.max_ops, Some(params.cancel.clone())).await {
         Ok(engine) => engine,
         Err(e) => {
@@ -334,7 +286,6 @@ async fn drive(params: JsRun) -> WorkflowOutcome {
         saved: RefCell::new(params.saved),
         cancel: params.cancel.clone(),
         calls: Cell::new(0),
-        starting: Default::default(),
         live: Cell::new(0),
         end: RefCell::new(None),
         ended: Notify::new(),
@@ -467,20 +418,14 @@ fn install<'js>(ctx: &Ctx<'js>, run: &Rc<Run>, args: &str) -> rquickjs::Result<(
     host.set(
         "phase",
         Func::from(move |title: String| {
-            let _ = tx.send(WorkflowHostRequest::Phase {
-                title,
-                replayed: false,
-            });
+            let _ = tx.send(WorkflowHostRequest::Phase { title });
         }),
     )?;
     let tx = run.host.clone();
     host.set(
         "log",
         Func::from(move |message: String| {
-            let _ = tx.send(WorkflowHostRequest::Log {
-                message,
-                replayed: false,
-            });
+            let _ = tx.send(WorkflowHostRequest::Log { message });
         }),
     )?;
     let prelude: Function = ctx.eval_with_options(PRELUDE, options("dock-prelude.js"))?;

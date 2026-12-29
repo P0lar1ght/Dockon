@@ -7,7 +7,9 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::host::{AgentOpts, AgentResult, HostError, WorkflowHostRequest as Req};
-use crate::{History, MetaError, WorkflowOutcome, WorkflowRunParams, extract_meta, run_workflow};
+use crate::{
+    MetaError, SavedCalls, WorkflowOutcome, WorkflowRunParams, extract_meta, run_workflow,
+};
 
 const HEAD: &str = "export const meta = { name: 'demo', description: 'd' }\n";
 
@@ -75,18 +77,12 @@ fn run_with(
             while let Some(req) = rx.blocking_recv() {
                 let mut seen = seen.lock().unwrap();
                 match req {
-                    Req::ReserveAgentCalls { count, reply } => {
-                        let _ = reply.send(if used + count > setup.budget {
-                            Err(HostError::AgentCallQuotaExceeded {
-                                requested: count,
-                                maximum: setup.budget,
-                            })
-                        } else {
-                            used += count;
-                            Ok(())
-                        });
+                    Req::SpawnAgent { reply, .. } if used == setup.budget => {
+                        let over = format!("子代理调用次数用完了（上限 {used}）");
+                        let _ = reply.send(Err(HostError::BudgetExceeded(over)));
                     }
                     Req::SpawnAgent { opts, reply } => {
+                        used += 1;
                         seen.asked.push(opts.prompt.clone());
                         drop(seen);
                         answer(opts, reply);
@@ -103,14 +99,14 @@ fn run_with(
         })
     };
     let script = format!("{HEAD}{body}");
-    let history = match setup.history {
-        Some(path) => History::load(&script, path).unwrap(),
-        None => History::fresh(&script, None),
+    let saved = match setup.history {
+        Some(path) => SavedCalls::load(path).unwrap(),
+        None => SavedCalls::new(None),
     };
     let outcome = run_workflow(WorkflowRunParams {
         script,
         args: setup.args,
-        history,
+        saved,
         host_tx: tx,
         cancel: setup.cancel,
         max_ops: setup.max_ops,
@@ -660,10 +656,10 @@ fn a_dry_run_reports_a_real_budget() {
     let script = format!(
         "{HEAD}const before = await budget()\nawait agent('x')\nreturn [before, await budget()]"
     );
-    let report = crate::validate_script_with_agent_budget(&script, None, 5).unwrap();
+    let report = crate::validate_script(&script, None, 5).unwrap();
     for seen in [
-        r#""remaining":5,"reserved":0,"spent":0,"tokens""#,
-        r#""remaining":4,"reserved":0,"spent":1,"tokens""#,
+        r#""remaining":5,"spent":0,"tokens""#,
+        r#""remaining":4,"spent":1,"tokens""#,
         r#""total":5}"#,
     ] {
         assert!(
@@ -684,6 +680,7 @@ fn a_dry_run_makes_up_answers_that_fit_the_schema() {
              return {{ level: f.level, n: r.length }}"
         ),
         None,
+        8,
     )
     .unwrap();
     assert_eq!(
@@ -726,7 +723,7 @@ fn drawn(script: &str, args: Option<serde_json::Value>) -> Vec<String> {
             }
         }
     }
-    let outline = crate::outline_js(script, args.as_ref()).unwrap().unwrap();
+    let outline = crate::outline(script, args.as_ref()).unwrap();
     let mut out = Vec::new();
     lines(&outline["nodes"], &mut out, "");
     out
@@ -764,7 +761,7 @@ fn a_script_is_drawn_by_walking_it_once() {
             "结束 [\"issues\"]",
         ]
     );
-    let outline = crate::outline_js(REVIEW, None).unwrap().unwrap();
+    let outline = crate::outline(REVIEW, None).unwrap();
     let first = &outline["nodes"][2]["agents"][0];
     assert_eq!(first["prompt"], "看 {target} 的安全");
     assert_eq!(first["line"], 7, "点它能跳到源码那一行");
@@ -772,6 +769,40 @@ fn a_script_is_drawn_by_walking_it_once() {
     let checker = &outline["nodes"].as_array().unwrap().iter().rev();
     let checker = checker.clone().find(|n| n["type"] == "parallel").unwrap();
     assert_eq!(checker["agents"][0]["prompt"], "证伪 {file}");
+}
+
+/// 是非题和对编号的：两种答案都走到，画得出什么时候提前结束、可能有哪几种结局。
+#[test]
+fn yes_no_answers_and_ids_lead_the_walk_all_the_way() {
+    let script = "export const meta = { name: 'p', description: 'd', phases: [{ title: '查' }, { title: '写' }] }\n\
+        const yes = { type: 'boolean' }\n\
+        const object = (properties) => ({ type: 'object', properties })\n\
+        phase('查')\n\
+        const found = await agent('找', { label: '找', schema: object({ none: { ...yes, title: '没找到' } }) })\n\
+        if (found.none) return { status: 'clean' }\n\
+        const items = [{ id: 'x-0' }, { id: 'x-1' }]\n\
+        const verdict = object({ item_id: { type: 'string' }, ok: yes })\n\
+        const schema = object({ verdicts: { type: 'array', items: verdict } })\n\
+        const { verdicts } = await agent(JSON.stringify(items), { label: '核', schema })\n\
+        const good = items.filter((x) => verdicts.some((v) => v.item_id === x.id && v.ok))\n\
+        if (!good.length) { await writeScratch('r.md', ''); return { status: 'partial' } }\n\
+        phase('写')\n\
+        const last = await agent('写', { label: '写', schema: object({ sure: yes }) })\n\
+        return { status: last.sure ? 'verified' : 'doubtful' }";
+    assert_eq!(
+        drawn(script, None),
+        [
+            "# 查",
+            "找",
+            "「没找到」为是 → \"finish\"",
+            "核",
+            "「ok」为否 → \"file\"",
+            "交回的是空的 → \"file\"",
+            "# 写",
+            "写",
+            "结束 [\"verified\",\"doubtful\"]",
+        ]
+    );
 }
 
 #[test]

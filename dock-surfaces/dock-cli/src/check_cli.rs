@@ -15,7 +15,7 @@ use dock_spine::{ToolCall, Tools, TOOLS};
 
 pub const CHECK_USAGE: &str = "用法：
   dock check plugin <插件目录> [--call <工具名> [<JSON 参数>]] [--pre-execute <工具名> <JSON 参数>]...
-  dock check workflow <脚本.rhai> [--args <JSON>] [--budget <N>]
+  dock check workflow <脚本.js> [--args <JSON>] [--budget <N>]
   dock check preset <预设目录>";
 
 /// `--call` 等一颗工具最多这么久（插件工具可能发 HTTP、等确认）。
@@ -194,7 +194,7 @@ async fn check_workflow(
             if stub_args {
                 let _ = writeln!(
                     out,
-                    "  没给 --args：引擎塞的是占位参数（每个字段都有值），「缺参数」那条分支走不到；要测它用 --args 'null' 或 '{{}}'。"
+                    "  没给 --args：引擎塞的是占位参数（query、objective），「缺参数」那条分支走不到；要测它用 --args '{{}}'。"
                 );
             }
             if hints.is_empty() {
@@ -219,7 +219,7 @@ async fn check_workflow(
             let _ = writeln!(out, "✗ 工作流没通过：{e}");
             let _ = writeln!(
                 out,
-                "  按报错改脚本再跑这条命令。写法见 dock-harness 技能 references/workflows-js.md；老的 .rhai 看 references/workflows.md「方言」。"
+                "  按报错改脚本再跑这条命令。写法见 dock-harness 技能 references/workflows-js.md。"
             );
             1
         }
@@ -410,7 +410,7 @@ mod tests {
         assert_eq!(
             parse_check_args(&args(&[
                 "workflow",
-                "w.rhai",
+                "w.js",
                 "--args",
                 "{\"q\":1}",
                 "--budget",
@@ -418,13 +418,13 @@ mod tests {
             ]))
             .unwrap(),
             CheckCmd::Workflow {
-                file: "w.rhai".into(),
+                file: "w.js".into(),
                 args: Some(serde_json::json!({"q": 1})),
                 budget: Some(4)
             }
         );
-        assert!(parse_check_args(&args(&["workflow", "w.rhai", "--args", "{"])).is_err());
-        assert!(parse_check_args(&args(&["workflow", "w.rhai", "--budget", "0"])).is_err());
+        assert!(parse_check_args(&args(&["workflow", "w.js", "--args", "{"])).is_err());
+        assert!(parse_check_args(&args(&["workflow", "w.js", "--budget", "0"])).is_err());
         assert!(parse_check_args(&args(&["preset"])).is_err());
         assert!(parse_check_args(&args(&["preset", "d", "x"])).is_err());
         assert!(parse_check_args(&args(&["skill", "d"])).is_err());
@@ -584,18 +584,16 @@ mod tests {
         );
     }
 
-    /// 工作流：同 validate_only；缺参数那条要显式 `null` 才走得到，没给 `--args` 时提醒这一点。
+    /// 工作流：同 validate_only；缺参数那条要显式给 `{}` / `null` 才走得到，没给 `--args` 时提醒这一点。
     #[tokio::test]
     async fn workflow_check_smokes_one_path() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("wf.rhai");
+        let file = dir.path().join("wf.js");
         std::fs::write(
             &file,
-            r#"let meta = #{ name: "wf", description: "d" };
-let t = if args == () { () } else { args.target };
-if t == () { pause("verification", "缺 target"); }
-let r = agent("读 " + t, #{ label: "a" });
-complete(#{ ok: r.success });"#,
+            r#"export const meta = { name: 'wf', description: 'd' }
+if (!args?.query) await pause('缺 query', 'verification')
+return await agent('读 ' + args?.query, { label: 'a' })"#,
         )
         .unwrap();
         let (code, out) = run(CheckCmd::Workflow {
@@ -605,9 +603,9 @@ complete(#{ ok: r.success });"#,
         })
         .await;
         assert_eq!(code, 0, "{out}");
-        assert!(out.contains("缺 target"), "{out}");
+        assert!(out.contains("缺 query"), "{out}");
         assert!(out.contains("展示说明缺"), "{out}");
-        assert!(out.contains("子代理 a 没写 title"), "{out}");
+        assert!(out.contains("第 3 行派的子代理没写 title"), "{out}");
         let (_, out) = run(CheckCmd::Workflow {
             file: file.clone(),
             args: None,
@@ -615,7 +613,11 @@ complete(#{ ok: r.success });"#,
         })
         .await;
         assert!(out.contains("占位参数"), "{out}");
-        std::fs::write(&file, "let meta = #{ name: \"wf\" };\nlet shared = 1;\n").unwrap();
+        std::fs::write(
+            &file,
+            "export const meta = { name: 'wf', description: 'd' }\ncomplete(1)\n",
+        )
+        .unwrap();
         let (code, out) = run(CheckCmd::Workflow {
             file,
             args: None,
@@ -623,7 +625,7 @@ complete(#{ ok: r.success });"#,
         })
         .await;
         assert_eq!(code, 1, "{out}");
-        assert!(out.contains("reserved keyword"), "{out}");
+        assert!(out.contains("没有 complete()"), "{out}");
     }
 
     /// 预设：加载失败的是错误（回 1），能加载但多半写错的是提醒；工具名按真实工具表查。

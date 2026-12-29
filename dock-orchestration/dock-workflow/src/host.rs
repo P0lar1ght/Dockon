@@ -24,12 +24,6 @@ pub struct AgentOpts {
     #[serde(default)]
     pub capability_mode: Option<String>,
     #[serde(default)]
-    pub isolation_worktree: bool,
-    #[serde(default)]
-    pub fork_context: bool,
-    #[serde(default)]
-    pub resume_from: Option<String>,
-    #[serde(default)]
     pub output_schema: Option<serde_json::Value>,
     #[serde(default)]
     pub phase: Option<String>,
@@ -47,13 +41,12 @@ pub struct AgentResult {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct BudgetState {
-    pub total: Option<u64>,
+    /// 子代理调用次数。
+    pub total: u64,
     pub spent: u64,
-    pub reserved: u64,
-    pub remaining: Option<u64>,
-    /// 整条 run 的 token 用量（输入 + 输出，命中缓存的也算）。宿主不管用量时没有。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tokens: Option<TokenBudget>,
+    pub remaining: u64,
+    /// 整条 run 的 token 用量（输入 + 输出，命中缓存的也算）。
+    pub tokens: TokenBudget,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -65,15 +58,12 @@ pub struct TokenBudget {
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum HostError {
-    #[error("workflow agent-call quota exceeded: requested {requested}, maximum {maximum}")]
-    AgentCallQuotaExceeded { requested: u64, maximum: u64 },
-    #[error("workflow token budget exceeded")]
-    BudgetExceeded,
-    #[error("workflow cancelled")]
+    /// 次数或 token 到上限了，说清是哪样。
+    #[error("{0}")]
+    BudgetExceeded(String),
+    #[error("已停止")]
     Cancelled,
-    #[error("unsupported in this context: {0}")]
-    Unsupported(String),
-    #[error("host failure: {0}")]
+    #[error("{0}")]
     Failed(String),
 }
 
@@ -81,14 +71,7 @@ pub enum HostError {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum WorkflowHostRequest {
-    ReserveAgentCalls {
-        count: u64,
-        reply: oneshot::Sender<Result<(), HostError>>,
-    },
-    ReleaseAgentCalls {
-        count: u64,
-        reply: oneshot::Sender<Result<(), HostError>>,
-    },
+    /// 按收到的先后算名额、给它们排行；到上限的回 [`HostError::BudgetExceeded`]，不起。
     SpawnAgent {
         opts: AgentOpts,
         reply: oneshot::Sender<Result<AgentResult, HostError>>,
@@ -100,24 +83,12 @@ pub enum WorkflowHostRequest {
     },
     Phase {
         title: String,
-        replayed: bool,
     },
     Log {
         message: String,
-        replayed: bool,
-    },
-    Telemetry {
-        name: String,
-        fields: serde_json::Value,
-        replayed: bool,
     },
     BudgetQuery {
         reply: oneshot::Sender<Result<BudgetState, HostError>>,
-    },
-    RenderTemplate {
-        name: String,
-        vars: serde_json::Value,
-        reply: oneshot::Sender<Result<String, HostError>>,
     },
     WriteScratchFile {
         name: String,
@@ -128,27 +99,18 @@ pub enum WorkflowHostRequest {
         name: String,
         reply: oneshot::Sender<Result<String, HostError>>,
     },
-    GitDiffSince {
-        commit: String,
-        reply: oneshot::Sender<Result<String, HostError>>,
-    },
 }
 
 impl WorkflowHostRequest {
     pub fn kind(&self) -> &'static str {
         match self {
-            Self::ReserveAgentCalls { .. } => "reserve_agent_calls",
-            Self::ReleaseAgentCalls { .. } => "release_agent_calls",
             Self::SpawnAgent { .. } => "spawn_agent",
             Self::AgentReplayed { .. } => "agent_replayed",
             Self::Phase { .. } => "phase",
             Self::Log { .. } => "log",
-            Self::Telemetry { .. } => "telemetry",
             Self::BudgetQuery { .. } => "budget",
-            Self::RenderTemplate { .. } => "render_template",
             Self::WriteScratchFile { .. } => "write_scratch_file",
             Self::ReadScratchFile { .. } => "read_scratch_file",
-            Self::GitDiffSince { .. } => "git_diff_since",
         }
     }
 }

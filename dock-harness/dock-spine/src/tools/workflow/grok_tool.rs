@@ -15,12 +15,12 @@ pub enum WorkflowSource {
     },
     Script {
         #[schemars(
-            description = "Inline workflow script. JS starts with a pure-literal `export const meta = { name: ..., description: ... }`; legacy Rhai starts with `let meta = #{ name: ..., description: ... };`. Before authoring, read references/workflows-js.md of the `dock-harness` skill. Run the path-specific `validate_only` smoke check with representative args."
+            description = "Inline workflow script. It is JavaScript and starts with a pure-literal `export const meta = { name: ..., description: ... }`. Before authoring, read references/workflows-js.md of the `dock-harness` skill. Run the path-specific `validate_only` smoke check with representative args."
         )]
         script: String,
     },
     ScriptPath {
-        #[schemars(description = "Path to a .js or .rhai workflow script on disk.")]
+        #[schemars(description = "Path to a .js workflow script on disk.")]
         script_path: String,
     },
     Resume {

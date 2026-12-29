@@ -2,7 +2,7 @@
 
 工作流是一段 JS，用 `agent()` 指挥子代理，由 `workflow` 工具在后台跑。顺序、并行、重试、什么时候停，都由脚本决定；中间结果留在脚本的变量里，只有最后的结果回到对话。
 
-新写的都用 JS。改已有的 `.rhai`（内置的代码审查、深度研究还是它）看 `workflows.md`。跟用户说起时叫「工作流」。
+内置的 `/code-review`、`/deep-research` 也是这么写的，不能用同名的盖掉。老的 `.rhai` 工作流已经不支持：照这份改写成同名的 `.js`，别去修旧的。
 
 **先判断值不值得写**：两三个子代理、一次性的活，直接用 `task` 派。要很多个、要互相核对、要反复跑，才写工作流。
 
@@ -76,12 +76,12 @@ return {
 | `await agent(任务, 选项?)` | 派一个子代理。给了 `schema` 得到对象，没给得到一段文字。没做成抛 `AgentError`（`label`、`reason`、`cancelled`） |
 | `await parallel([…])` | 同时跑，全部有结果才往下。每项是 `{ prompt, …选项 }` 或 `() => agent(…)`。没做成的那项是 `null`，原因进日志 |
 | `await pipeline(列表, 第一步, 第二步, …)` | 每项各走各的，不等别人。每步收到 `(上一步的结果, 原来那项, 序号)`。没做成的那项是 `null` |
-| `phase(标题)` / `log(…)` | 换到下一步 / 给用户报一行进度（不进模型上下文） |
+| `phase(标题)` / `log(…)` | 换到下一步 / 给用户报一行进度（不进模型上下文）。标题要和 `meta.phases` 一字不差；一步里最后那条 `log` 是运行卡上这一步的结论 |
 | `args` | 启动时给的参数，没给是 `{}`。`/名字 一段话` 时是 `{ query, objective }` |
 | `await pause(要说的话)` | 停下来等用户；用户让接着跑时从这一句往下走 |
 | `await budget()` | `{ total, spent, remaining, tokens: { total, spent, remaining } }`：子代理调用次数，和整条 run 的 token |
 | `await writeScratch(名, 内容)` / `readScratch(名)` | 写 / 读这条 run 自己的草稿文件，前者返回绝对路径。报告写这儿 |
-| `return 结果` | 收尾。界面认 `status` `summary` `path` `report`；大块结构化数据放 `data`，只给界面，不进对话 |
+| `return 结果` | 收尾。界面认 `status` `summary` `path` `report`；大块结构化数据放 `data`，只给界面，不进对话。`status` 认得的词会翻成中文：`clean` 没问题、`issues` 有问题、`verified` 已核实、`partial` 部分完成、`failed` 失败、`ok` 完成；别的原样显示 |
 
 `agent()` 的选项：
 
@@ -90,12 +90,14 @@ return {
 | `label` / `title` | 它是谁 / 它在做什么。都给用户看，并行的要各写各的 |
 | `role` | 当前预设里的角色（`agents/<角色>.yml`），不写用 `general-purpose` |
 | `model` / `effort` | 用哪个模型（对话开头「可选模型」里的 id）/ 推理强度。`model` 写成一串 `['a', 'b']`：前一个被限流就换下一个接着做。不写用起 run 时给的 `model`，再没有用角色文件的，最后跟会话 |
-| `access` | `read-only` `read-write` `execute` `all`。只看不改的一律写 `read-only` |
+| `access` | `read-only` `read-write` `execute` `all`。读写和执行互不包含。只看不改的一律写 `read-only` |
 | `schema` | 要它交回的 JSON Schema。不合格会让它重交一次 |
 | `phase` | 归到哪一步，不写就是当前的 `phase()` |
 | `maxOutputTokens` | 输出上限 |
 
 写错选项名会直接报错。
+
+几个上限：`parallel` / `pipeline` 一次 1024 项；同时在跑的默认 32 个（核少的机器更少），多的排队；草稿文件名不能带 `/`，最多 64 个、单个 10MB；日志留最近 50 条。工作流里的子代理不能再起工作流。
 
 ## 界面上的流程图
 
@@ -122,12 +124,20 @@ return {
 - **漏了 `await`**：脚本先结束，子代理被收掉。会报错并说有几个没等。
 - **能用 `pipeline` 就别用两个 `parallel`**：两个 `parallel` 中间，快的都在等最慢的那个。只有后一步真的要看到前一步的全部结果（去重、排序）才隔开。
 - **子代理看不到这场对话**，也看不到别的子代理。任务写完整：目标、范围、要交什么。
+- **任务太短，子代理会交空卷**：只说一句「数一下 TODO」，它可能一个工具都不调就回空清单。写明先用什么工具看什么、什么样的空答案才算数。
 - **别信「没发现问题」**：在任务里要求先读真实代码；要紧的结论另派一个去证伪。
+- **没核成不等于核过了**：`parallel` 里没做成的是 `null`，写 `verdicts[i]?.real === true` 才算数，别把它从分母里悄悄去掉。
+- **范围规则要脚本来守**：跟子代理说「只看 src 下面」，它照样会报别处的。对交回来的结果再 `filter` 一遍，丢了几条 `log` 出来。
+- **自己加了上限要说**：只取前 20 条却不吭声，读起来像全看过了。
+- **清单用最笨的办法定**：能从 `args` 给、能写死的就别派子代理去「决定范围」，把它们花在判断上。
 - **循环要有头**：反复找的那种，记住见过的，连着两轮没有新的就停，再加一个最多几轮，并看一眼 `budget()`。每轮都有新的时它会一直跑：真跑过一条 9 分钟起了 35 个、用了 340 万 token 还没停。
 - **起 run 时按任务给 `token_budget`**：默认 1000 万是兜底，到了会停下来问用户，做完的不丢。上面那条平均一个子代理约 10 万，照个数估；不打算让它一直跑的，给小一点。
 
 ```js
-export const meta = { name: 'hunt', title: '反复找', description: '找到连着两轮没有新的为止' }
+export const meta = {
+  name: 'hunt', title: '反复找', description: '找到连着两轮没有新的为止',
+  phases: [{ title: '找', detail: '几个猎手各找各的，见过的不再报' }],
+}
 
 const SCHEMA = {
   title: '线索', type: 'object', required: ['bugs'],
@@ -135,6 +145,7 @@ const SCHEMA = {
 }
 const seen = new Set()
 let quiet = 0
+phase('找')
 for (let round = 1; quiet < 2 && round <= 6; round++) {
   if ((await budget()).remaining < 3) break
   const found = await parallel(['按模块', '按错误处理'].map((way) => ({

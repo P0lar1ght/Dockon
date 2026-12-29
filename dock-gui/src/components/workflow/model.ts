@@ -1,5 +1,5 @@
 // 工作流流程图的语义：把 Dock 给的节点（rhai/outline、workflow/outline）排成一步一步、换成人话。
-// 说明都来自脚本（`// @flow`、`title`、阶段的 `detail`），这里不碰脚本文本；没写的给通用说法。
+// 说明都来自脚本（`title`、阶段的 `detail`）和 Dock 给的 `note`，这里不碰脚本文本；没写的给通用说法。
 // 纯函数，测试在 test/workflow-model.test.ts。
 import type { AgentSpec, FlowNode, FlowOutline } from "../plugins/outline";
 
