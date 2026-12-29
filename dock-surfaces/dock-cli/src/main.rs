@@ -244,7 +244,7 @@ Usage:
   dock serve --remote [--bind <addr>] [options]
   dock device add <name> | list | revoke <name|id>
   dock schedule list | run <id> [--input <text>] | pause <id> | resume <id>
-  dock check plugin <dir> [--call <tool> [<json>]] | workflow <file.js> [--args <json>] | preset <dir>
+  dock check plugin <dir> [--call <tool> [<json>]] | workflow <file.js> [--args <json>] | preset <agent.yml>
   dock mcp browser
   dock mcp canvas
 
@@ -272,7 +272,7 @@ update: always --check only (never installs). Use dock upgrade to install.
 check: validate a plugin / workflow / Agent preset with Dock's own rules, without a
 session (offline tree: real tool table and plugin host, no MCP, no disk plugins).
 plugin compiles and runs apply like `cordis_plugin reload` (--call invokes one of its
-tools); workflow is the `validate_only` smoke run; preset lints agent.yml + agents/*.yml.
+tools); workflow is the `validate_only` smoke run; preset lints one agent file (<id>.yml).
 Exit 0 = pass, 1 = problems, 2 = usage.
 
 serve: run headless for a parent process (the desktop GUI). The gateway listens

@@ -1,9 +1,9 @@
-# Dock agent 预设。目录名即 id。
+# 文件名就是 id，写法见 code.yml。
 # Master：不绑项目的全局会话（日常聊天 + 总控合一）。不绑项目的会话只用它，项目里的会话不用它
-# （session/chat.rs 的 bound_preset）。子代理是三个基本角色（../roles/）。
+# （session/chat.rs 的 bound_preset）。能派谁见 code.yml 的 agents。
 name: Master
 description: 不绑项目的全局会话：聊天、想清楚，再统一管理和驱动各项目里的会话
-order: 5
+order: 6
 icon: layers
 persona: |
   当前是 Dock 的 Master：一段不绑定项目的全局会话。这里先和用户把事情想清楚，再统一管理、驱动各个项目里的会话。

@@ -70,7 +70,7 @@ pub fn open_id(header_id: &str) -> Option<&str> {
 pub struct CardLive<'a> {
     pub snap: Option<&'a SubagentSnap>,
     pub events: &'a [LogEvent],
-    /// Preset `agents/<type>.yml` display name (e.g. 岑).
+    /// The dispatched agent's display name (e.g. 岑).
     pub role: Option<String>,
 }
 

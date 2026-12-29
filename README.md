@@ -74,7 +74,7 @@
 
 - 模型目录是文件不是菜单：`config.toml` 描述端点、协议、上下文窗口、推理档、单价；密钥走 `env_key` 或 `secrets.json`，不落明文
 - 一个端点多条协议：`api_backends` 声明 `responses` / `chat_completions` / `messages`，`/protocol` 现场切换，不必为每条协议重复配一个模型
-- Agent 人设是 YAML 目录：`.dock/presets/<id>/agent.yml` 就是一个人格，包含它能用的工具白名单；`agents/<type>.yml` 定义子代理角色
+- 一个 YAML 文件就是一个 agent：`.dock/presets/<id>.yml` 写人设、工具白名单、能派谁；写好就能直接对话，也能被别的 agent 派出去
 - 规约分层：工作区根的 `AGENTS.md`、用户级 `~/.dock/AGENTS.md`、关于你的 `~/.dock/USER.md` —— 追加不覆盖，内容变了才重注
 - 快捷键、主题、权限档位、推理强度都能改：`/settings` 里改，或直接改配置
 - 跨会话记忆默认关；开了以后按全局 / 工作区分层存储，FTS + 可选向量混合检索

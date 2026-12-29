@@ -43,7 +43,7 @@ pub(crate) fn budget_chars(window_tokens: u64) -> usize {
 /// `workflow`). Two independent gates:
 ///
 /// 1. **Who is asking.** The main session wants a listing; a child isolate does
-///    only when its `agents/<type>.yml` sets `listings: true` — a narrow child
+///    only when its definition sets `listings: true` — a narrow child
 ///    rarely loads a skill, and every concurrent child would otherwise re-pay
 ///    for the catalog.
 /// 2. **Can they act on it.** The loader has to be callable from this

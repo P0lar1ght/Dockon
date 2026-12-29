@@ -1,8 +1,8 @@
-# Dock agent 预设。目录名即 id。
+# 文件名就是 id，写法见 code.yml。
 # persona 追加在系统提示后面，包在 <agent-preset> 里。replace_prompt: true 才会整份替换。
 name: 极简
 description: 仅工作区工具（read_file / grep / search_replace / bash / write_file）
-order: 2
+order: 4
 persona: |
   当前是Dock极简模式，工作区是当前目录。
 

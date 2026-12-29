@@ -10,7 +10,7 @@ metadata:
 
 你跑在 Dock 里。Dock 是一个本地 agent：内核是 Cordis 插件树，一切能力都是挂在树上的插件——
 工具、斜杠命令、系统提示的每一段、每一步前的提醒、权限门、子代理、工作流引擎都是。用户能扩展的
-四样东西也都是声明式的目录：**Agent 预设**（YAML）、**工作流**（JS 脚本）、**插件**（Rhai 脚本）、
+四样东西也都是声明式的文件：**Agent 预设**（YAML）、**工作流**（JS 脚本）、**插件**（Rhai 脚本）、
 **技能**（Markdown）。写对位置、写对格式，热加载就生效，不用改 Dock 的代码。
 
 本文件只做路由和共同规矩。细节在 `references/`，**用到哪份读哪份**，别一次全读。
@@ -57,7 +57,7 @@ metadata:
 3. **起草给用户看，点头才写盘**。贴完整草稿（预设全部 YAML、工作流整段脚本、插件 `source.rhai`），
    说清取舍，然后**停下来等用户回话**。用户回答了你的问题 ≠ 同意了草稿：问完问题之后还要贴一次
    草稿。用户要改就改草稿再贴；写盘的内容和确认的一字不差。（草稿可以先在 `/tmp` 里检查过再贴。）
-4. **用骨架起步**：`python3 $SKILL_DIR/scripts/scaffold.py <preset|role|workflow|plugin|skill> <id> --scope project|user`
+4. **用骨架起步**：`python3 $SKILL_DIR/scripts/scaffold.py <preset|workflow|plugin|skill> <id> --scope project|user`
    在约定位置生成能通过检查的最小版本；目标已存在就拒绝，不覆盖。再照草稿填内容。
 5. **写完自检，不要靠肉眼**：`sh $SKILL_DIR/scripts/check.sh <plugin|workflow|preset> <路径> [...]`。
    它调 Dock 自己的检查（`dock check`），规则和真加载时一样：
@@ -78,7 +78,7 @@ metadata:
 | 脚本 | 做什么 |
 | --- | --- |
 | `dock-env.sh` | 只读快照：工作区、`$DOCK_HOME`、各层预设 / 工作流 / 插件 / 技能、模型 id、MCP 服务名 |
-| `scaffold.py <kind> <id> [--scope project\|user] [--dir <项目根>]` | 生成骨架（预设 / 子代理 / 工作流 / 插件 / 技能），不覆盖已有 |
+| `scaffold.py <kind> <id> [--scope project\|user] [--dir <项目根>]` | 生成骨架（预设 / 工作流 / 插件 / 技能），不覆盖已有 |
 | `check.sh <plugin\|workflow\|preset> <路径> [...]` | 调 `$DOCK_BIN check …`（Dock 自己这个二进制），找不到就用 PATH 上的 `dock` |
 
 跑脚本走 `bash` 的权限门，和别的命令一样；用户拒了就别再要。
@@ -92,5 +92,5 @@ metadata:
 - 插件用 Rhai，工作流用 JS，别混。Rhai 里 map 是 `#{ }`、空值是 `()`、`try` 只能当语句、`s.trim()` 原地改并返回 `()`。
   插件看 `references/plugins/rhai-pitfalls.md`。
 - 停掉、失败的工作流能接着跑，做完的子代理不重跑；用户没说就别自己接。子代理不继承你的上下文，prompt 要自足。
-- 内置预设（`code` `minimal` `cordis` `master`）不改安装包：写 `~/.dock/presets/<id>/` 覆盖层，先问用户。
+- 内置预设（`code` `explore` `review` `minimal` `cordis` `master`）不改安装包：写 `~/.dock/presets/<id>.yml` 覆盖层，先问用户。
 - 「写进记忆」不等于规矩会被遵守；要保证就写插件钩子。

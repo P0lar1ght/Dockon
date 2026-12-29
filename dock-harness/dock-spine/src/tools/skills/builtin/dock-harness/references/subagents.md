@@ -10,9 +10,9 @@
   "run_in_background": true }
 ```
 
-- `subagent_type`：当前预设 `agents/<id>.yml` 的 id（工具 schema 里有 enum；名册正文在 `# 子代理名册` 提醒里）。
-- 内置的三个：`general-purpose` 通用（要动手的）、`explore` 调查（查代码、查网页，只要结论）、`review` 审查（换个人挑错，或逐条核对结论）。
-  角度（安全、性能……）写在 `prompt` 里，不用为它另建角色。
+- `subagent_type`：agent 的 id，就是它的文件名（工具 schema 里有 enum；名册正文在 `# 子代理名册` 提醒里）。
+- 平时用这三个：`code` 编码（要动手的）、`explore` 调查（查代码、查网页，只要结论）、`review` 审查（换个人挑错，或逐条核对结论）。
+  角度（安全、性能……）写在 `prompt` 里，不用为它另建一个。
 - `description`：3–5 个字的标签，「角色 场景」。用户在 `/tasks`、桌面端侧栏里看到的就是它。
 - `prompt`：**子代理看不到你这段对话**。写成自足的任务：目标、范围、已知线索、要交回什么、
   什么样的空结果才算有效。太短的 prompt 换来的是不调工具就交卷。
@@ -20,10 +20,10 @@
   你闲着就叫醒你）。**不要轮询**。只有下一步非等它结果不可时才 `false`。
 - 要并发就在同一次回复里一起发几个 `task`，不要串行空等。
 - `resume_from: "<agent_id>"`：把已回收的孩子复活，接着它原来的对话聊。
-- `reload_roster: true`：会话里刚写了新的 `agents/<id>.yml`，先这样刷新名册（不派活）。
+- `reload_roster: true`：会话里刚写了新的 `.dock/presets/<id>.yml`，先这样刷新名册（不派活）。
 - `team`：分组，见下。预设里声明过组的角色不用写，会自动入组。
 
-孩子默认不能再派孩子（预设 `subagents.max_depth` 能放开）。只读的 agent 派出去的也只读。孩子用派它那一页的权限门；只读角色（explore / review）的非只读命令一定要人点头，
+孩子默认不能再派孩子（预设 `subagents.max_depth` 能放开，派谁看它自己的 `agents`）。只读的 agent 派出去的也只读。孩子用派它那一页的权限门；只读角色（explore / review）的非只读命令一定要人点头，
 落在自动批准上直接拒。
 
 ## 来回说话：`send_message` / `list_agents` / `interrupt_agent`

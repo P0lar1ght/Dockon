@@ -92,7 +92,7 @@
 | `/browser` | 额外命令（薄驾驶舱）：内置浏览器 MCP 的状态，见下 |
 | `/computer` | 额外命令（薄驾驶舱，Cordis/TUI）：本机 **cua-driver** 状态机 —— `mcp-client 未挂载` / `未安装` / `缺授权` / `已禁用` / `未连上` / `已连接`，外加最近审批提示；**不**嵌真桌面。**引导键**：`i` 装 / 重装 driver（走官方 `https://cua.ai/driver/install.sh`），`p` 在 macOS 跑 `cua-driver permissions grant` 要辅助功能 + 屏幕录制，`Ctrl+R` 重新探测本机并重载 MCP 配置，`↑/↓` 滚动，`Esc` 关闭。`i` / `p` 都是**两步**：先进确认态列出要执行的每一步，`Enter` 才真的跑（`Esc` 只取消确认、不关窗）；进度一行行显示在驾驶舱里，装完自动重探 + MCP 重载，不用重启 dock。底栏 hint 随状态变（`i:install` / `i:reinstall` / `p:grant` 仅在可用时出现）。装好 driver 后**不用写 `config.toml`**：Dock 自己发现 `PATH` / `~/.local/bin` / macOS `.app`，并注入内置 `[mcp_servers.cua-driver]`；`DOCK_CUA_DRIVER=<绝对路径>` 指定、`=off` 关掉。桌面键鼠走 MCP 公名 `mcp_cua-driver__*`（`search_tool` / `use_tool`），**全部**与 bash 同级 permissions。细节见 [TOOLS.md](TOOLS.md)「Computer / CUA」与 [config.toml.example](config.toml.example)。勿与 Dock 浏览器 `mcp_browser__*` 混淆 |
 | `/cordis`（`plugins`） | Notice「Cordis 插件」：插件目录（项目 `.dock/plugins/<id>/` 覆盖用户 `~/.dock/plugins/<id>/`）与各自状态、最近的错误。Esc 关闭。改了文件让模型用 `cordis_plugin reload` 重载 |
-| `/preset`（`presets` `agent` `agents`） | 打开 Agent 预设名册。定义全是 YAML 目录：内置 < `~/.dock/presets/<id>/agent.yml` < 项目 `.dock/presets/<id>/agent.yml`（后写覆盖；仍可读旧 `<id>.yml`）。**加一个目录就是一个 Agent**，不必改代码。子代理写在 `agents/<type>.yml`（人设 + 工具允许名单）。**`n` 新建 / `d` 复制默认写当前工作区** `.dock/presets/<id>/`（有项目层时 origin 为项目）；改内置模式仍写 `~/.dock/presets/` 覆盖。新建人设默认写 `.dock/presets/<当前模式>/agents/`。`task` 工具 description 注入工作区相对路径 `.dock/presets` 与 `.dock/presets/<模式>/agents`（空名册也会注入，不用绝对 `{cwd}`）；只有用户明确要求保存到全局才写 `~/.dock/presets/`。省略 `tools` = 当前已注册全部工具；`[]` = 空；列表 = 允许名单（Dock 工具名）。`replace_prompt: true` 时 `persona` 整份替换系统提示。手写 `agents/<type>.yml` 后，`task` 校验、`/preset` 和下一采样步的 `task` enum / role hint 都会重读；本轮要立刻出现在 enum 里时用 `task`（`reload_roster: true`），不必新开会话。新建模式写完后用 `/preset` 应用该 id（`reload_roster` 不切模式）。名册列出子代理 id；`n` 新建、`d` 复制、`a` 应用、`x` 删除（内置不能删；删覆盖则恢复内置）。**会话已经对话过之后再换预设**，不重拼系统提示和工具表（那样前缀缓存全丢），而是冻结上一次发出的请求头、把新预设的人设和可用工具以 `Preset overlay` 提醒追加在历史后面；新预设工具集外的调用照样在执行时被挡；下次压缩时并回系统提示（见 docs/SUBAGENT-FORK.md 2.1）。名册与写路径**只**通过 `task` 工具的 description 发给模型，系统提示里不再另写一份。**预设按页**：每个常驻分页各持一份，开页时抄当前页的当前预设，之后一页切换不影响别的页。**Master 和目录绑定**：不绑项目的会话（`$DOCK_HOME/chats/*`）只用 `master`，项目里的会话不能应用 `master`（`a` / 打开编辑时报错） |
+| `/preset`（`presets` `agent` `agents`） | 打开 Agent 预设名册。一个 `.yml` 文件就是一个 agent：内置 < `~/.dock/presets/<id>.yml` < 项目 `.dock/presets/<id>.yml`，写法见下「Agent 预设 YAML」。列表里的都能直接对话，也都能被别的 agent 派出去。`n` 新建、`d` 复制（有项目层时写项目）、`a` 应用、`x` 删除（内置的删不掉；删覆盖就恢复内置）。改内置的写用户层，只存改动。画布里「角色」那一页是它能派谁：`n` 新建一个、`x` 不再派它（那个 agent 还在）。 **会话已经对话过之后再换预设**，不重拼系统提示和工具表（那样前缀缓存全丢），而是冻结上一次发出的请求头、把新预设的人设和可用工具以 `Preset overlay` 提醒追加在历史后面；新预设工具集外的调用照样在执行时被挡；下次压缩时并回系统提示（见 docs/SUBAGENT-FORK.md 2.1）。**预设按页**：每个常驻分页各持一份，开页时抄当前页的当前预设，之后一页切换不影响别的页。**Master 和目录绑定**：不绑项目的会话（`$DOCK_HOME/chats/*`）只用 `master`，项目里的会话不能应用 `master`（`a` / 打开编辑时报错） |
 | `/history` | 搜索提示词历史 |
 | `/copy [N] [file]` | 把上一条回复复制到剪贴板或文件 |
 | `/find` | 搜索对话 |
@@ -165,11 +165,19 @@
 
 ## Agent 预设 YAML
 
-层（后者覆盖前者）：crate 内置 `code` / `minimal` / `cordis` / `master`（`presets/<id>/agent.yml` + 可选 `agents/*.yml`）→ `~/.dock/presets/<id>/` → 项目 `.dock/presets/<id>/`。仍可读旧 `<id>.yml`；同名目录优先。**预设目录名**即模式 id（`[a-z0-9][a-z0-9-]*`）。也可以用内置模式的**显示名**做目录：项目 `.dock/presets/创造/agents/review.yml` 叠到 `cordis`，`编码/` 叠到 `code`。子代理文件名是 `subagent_type`（ascii 或汉字，如 `审查`）。**新建模式默认写当前工作区** `.dock/presets/<id>/agent.yml`（`/preset` `n`/`d` 有项目层时落到这里；`task` description 注入 `.dock/presets` 与 `.dock/presets/<模式>/agents`，不用绝对 `{cwd}`）。**新建人设默认写** `.dock/presets/<当前模式 id>/agents/`。`/preset` 切换后下一轮 `task` description 更新模式目录后缀；`/cd` 不再改写这些路径以免打掉 prompt cache。空名册（新建模式、`minimal`）仍注入写路径。只有用户明确要求保存到全局才写 `~/.dock/presets/`。写完人设后当前会话生效（`task` 校验立刻重读；本轮 enum 用 `task` 的 `reload_roster: true` 刷新）；新建模式写完后用 `/preset` 应用该 id。改 crate 内置 `presets/` 要重新编译。`/preset` 打开时也会重读。`warden`（守望）主代理只调度，子代理见 `agents/`。
+一个文件一个 agent，文件名就是 id（小写字母、数字、`-`，或 1–16 个汉字）。
+
+- 层：内置 < `~/.dock/presets/<id>.yml` < 项目 `.dock/presets/<id>.yml`。同一个 id 逐项叠，上层只写要改的。
+- 内置：`code`（编码）、`explore`（调查，只读）、`review`（审查，只读）、`minimal`（极简）、`cordis`（创造）、`master`（不绑项目的会话专用）。
+- 每个都能选来直接对话，也能被派：`task` 的 `subagent_type` 就是 id。`master` 不能被派。
+- 默认谁都能派谁；`agents: [explore, review]` = 只派这几个，`agents: []` = 不派。
+- 新建默认写当前项目；用户明确要求全局才写 `~/.dock/presets/`。
+- 会话里写完即刻生效；这一轮就要用，`task` 传 `reload_roster: true` 刷新。改 crate 里的 `presets/` 要重新编译。
+- 以前的目录写法（`<id>/agent.yml` + `<id>/agents/*.yml`）照样读，改到时自动搬成平铺的。见 [docs/tools/agent-presets.md](docs/tools/agent-presets.md)「旧目录」。
 
 ```yaml
-# <repo>/.dock/presets/review/agent.yml
-# 用户明确要求保存到全局时才写 ~/.dock/presets/review/agent.yml
+# <repo>/.dock/presets/reviewer.yml
+# 用户明确要求保存到全局时才写 ~/.dock/presets/reviewer.yml
 name: 评审
 description: 只读仓库
 # 省略 tools = 当前进程全部已注册工具；[] = 不用工具
@@ -180,10 +188,15 @@ persona: |
   只读代码，不要改文件、不要跑会改状态的命令。
 replace_prompt: false
 order: 10
-# read_only: true   # 只读角色：给了 bash 也只放行只读命令，别的一律问用户（内置的调查 explore、审查 review 就是这样）
+# agents: [explore]  # 只派这几个；不写 = 谁都能派
+# read_only: true   # 只读：给了 bash 也只放行只读命令，别的一律问用户（内置的调查 explore、审查 review 就是这样）
 ```
 
-子代理另放 `agents/<type>.yml`（人设 + 工具集），默认路径是项目 `.dock/presets/<当前模式 id>/agents/<type>.yml`。主代理用**唯一**的 spawn 工具 `task` 委派当前模式名册角色，`subagent_type` 为该文件名（不含 `.yml`）。发给模型的 `task` 参数带名册 `enum`（名册多出来的角色必须出现在这个 enum 里才能调）。本轮新写 `agents/<id>.yml` 后，用 `task` 的 `reload_roster: true` 刷新（不 spawn），下一采样步的 enum 才带新 id。新建模式写 `{cwd}/.dock/presets/<id>/agent.yml`（id 不能是汉字），然后 `/preset` 应用；`reload_roster` 只刷新当前模式名册。子代理默认不带技能 / 工作流 listing（`agents/<type>.yml` 的 `listings: true` 打开；打开还要求该角色的工具集里有 `skill` / `workflow`，否则那段仍不发）。`task` 只接受 prompt / description / subagent_type / run_in_background / resume_from / reload_roster——`cwd` / `isolation` / `model` 已从参数里删掉（dock 不实现）。每个子代理都是可续跑的：一轮跑完 park idle，父代理收到回合结束通知（本轮没给父级发过消息时带上该轮正文），不需要轮询。子代理不是作业：`kill_task` 只管后台命令。持续交流只有一颗 `send_message({agent_id, message})`，父子共用：父→直接子（在跑就在它下一步读到，idle 就开下一轮），子→启动它的会话（父级 id 写在子代理的初始任务里）；兄弟之间、别的分页发不了。`list_agents` 是状态源。`interrupt_agent` 停本轮；要整个撤掉在 `/tasks` 里按 `x`。用户 Stop / 新会话会取消本会话子代理。
+派活只有一颗 `task`，参数见 [docs/tools/task.md](docs/tools/task.md)：
+
+- 被派出去的默认不带技能 / 工作流目录；`listings: true` 打开，还要它的工具里有 `skill` / `workflow`。
+- 一轮跑完歇着，父代理收到回合结束通知，不用轮询。来回说话用 `send_message`，看状态用 `list_agents`，停这一轮用 `interrupt_agent`。
+- 整个撤掉在 `/tasks` 里按 `x`。Stop / 新会话会取消本会话派出去的。
 
 `tools` 里写 Dock 已挂上的名字（`bash` `read_file` `cordis_plugin` …），不是 DSH 包名。未挂上的名字在画布右侧显示「未挂载」。
 
@@ -204,7 +217,7 @@ order: 10
 | `/cordis` | Notice：插件目录与各自状态一览；有设置卡的插件另列一段「插件设置」（普通字段给当前值，密钥只说已设置 / 未设置）。`/cordis set <插件 id> <key> <值>` 改一项：值能按 JSON 解析就按 JSON（数字、`true` / `false`、`null` 清回默认），否则当文字；按插件的 schema 校验，不合法底栏闪原因；写密钥字段时这条输入不留在上箭头历史里 |
 | 插件工具卡视图 | 插件给某个工具登记了卡片视图（`"tool.views"`，Rhai `host.register_tool_view` 或 `register_tool` 的 `view`）：展开那张工具卡时头照旧，正文换成插件给的视图（`docs/PLUGIN-VIEWS.md`）；插件这次回 `()` 或已卸下就照旧画原始输出 |
 | 插件状态项 | `"status.items"`（Rhai `host.set_status`）与 `hud: true` 的插槽（正文第一行）画在快捷键条那一行**右侧**，只列这一页会话看到的：「● 文字」按色调上色，单项超宽截断，放不下的折成「+N」；快捷键条让出那几列。没挂状态项服务的装配退回老样子（`hud` 进快捷键条） |
-| `/preset` 画布 | 左侧完整目录（当前 `"tools"`，右侧工具简介）、右侧本预设工具集。身份区列出本模式 `agents/` id。Enter 左加右删。名册 `n`/`d` 新建或复制默认写项目 `.dock/presets/<id>/`；改内置会写到 `~/.dock/presets/<id>/agent.yml` 覆盖。Esc 从画布回名册 |
+| `/preset` 画布 | 左侧完整目录（当前 `"tools"`，右侧工具简介）、右侧本预设工具集。身份区写它能派谁。Enter 左加右删。名册 `n`/`d` 新建或复制默认写项目 `.dock/presets/<id>.yml`；改内置写 `~/.dock/presets/<id>.yml` 覆盖。Esc 从画布回名册 |
 | 覆盖层边框 | 右上角 `[✗]` 关窗（点它 / Esc）。**鼠标停上去提亮**（`text_primary` + 粗体，Grok close 按钮同款），移开复位灰色。浮动框（`/tasks` `/mcps` `/workflow` `/usage` `/help` `/resume` `/history` `/find` `/goal` `/settings` `/pair` 与 Notice 类）与全屏框（`/preset`、欢迎页会话 picker）共用同一支 chrome，全屏边框视图（子代理 / 后台任务）的 `[✗]` 同样跟随 |
 | 欢迎页 | 空会话是 **Grok hero box**：圆角方框、左边 braille logo、右边 `Dock` + 版本 + 一句说明 + 菜单（新会话 / 恢复 / 退出）。窄窗改成框内上下叠。点击菜单行仍走原来的快捷键。 |
 | prompt 底栏 | **右对齐**画在输入框底边：模型 · **当前推理协议** · **当前 Agent 预设名** · 权限（询问/智能授权/始终允许；Shift+Tab 按「询问 → 智能授权 → 始终允许」循环，设置浮层里也能选）；这一页开了 `/sandbox` 时权限后面加 `沙箱`。协议紧跟模型（该模型 `api_backends` 里声明的那条，`/protocol` 现场切；切模型会重新播种它）；没选模型（id 为空）时不写协议，那时兜底的 `dock` 不是一个端点。目标进行中或暂停加 `目标`。生成中输入框有字：`Enter:queue`（这一轮结束后单独成一轮）/ `Ctrl+Enter:steer`（**插话**：在下一个步骤边界并进正在跑的这一轮，采样和工具都不打断，前台 bash 超过 2 秒转后台让路；模型要收尾时还没送达就再采一步）。空输入且生成中、没有排队：`Esc:cancel`。空输入且有排队：排队条钉在输入框上方（`#1` 正文 `[发送]`）；`Enter:send now` **停止并发送**最早一条（停掉这一轮马上发），点 `[发送]` 发那一行；`Esc:edit` 把最新一条收回输入框改。**Esc 取消且本轮还没有模型/工具输出**时完整收回刚发送的正文和图片；约 1s 内再按 Esc 不会清空收回的草稿（Grok 双击 Esc 宽限）。有目标、输入框空、且没在生成时快捷键条加 `g:goal`。**输入框空、没排队、没在生成、且上一轮没有模型输出**时加 `Esc:undo`（见 `/undo`）。子代理发来消息续跑父会话时也算 working，期间发的消息会排队，不会被丢掉。停止（Esc / 停止并发送）时：采样切在半截的，正文留下、没执行过的工具调用丢掉；正在跑的工具给 1 秒自己收尾（bash 杀进程、带回已产出的输出），结果以「已中断。」开头并写明运行了多久、可能已部分执行；这一批里还没轮到的调用补「已中断。」，避免下一条采样 400；这一轮已有输出时末尾再记一条停止提示，模型下一条消息时知道上一轮是被有意停下的 |

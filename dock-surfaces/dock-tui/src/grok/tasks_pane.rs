@@ -180,7 +180,7 @@ impl TaskEntry {
     }
 
     /// Copied from Grok `TaskEntry::from_subagent`, adapted to [`SubagentSnap`].
-    /// `role` is the current mode's `agents/<type>.yml` display name (e.g. 岑).
+    /// `role` is the dispatched agent's display name (e.g. 岑).
     pub fn from_subagent(info: &SubagentSnap, role: Option<&str>) -> Self {
         let theme = Theme::current();
         let type_label = {

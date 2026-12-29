@@ -20,9 +20,9 @@ pub use agent::agents::{agents, Agent, Agents};
 pub use agent::collab::{SharedState, TeamDef};
 pub use agent::loop_plugin::agent_loop;
 pub use agent::presets::{
-    agent_presets, blocked_tool_message, is_shipped, lint_preset_dir, shipped_roles, AgentPreset,
-    AgentPresets, PresetEdit, PresetLint, PresetOrigin, CORDIS_PRESET_ID, DEFAULT_PRESET_ID,
-    MASTER_PRESET_ID, MINIMAL_PRESET_ID,
+    agent_presets, blocked_tool_message, is_shipped, lint_preset, AgentPreset, AgentPresets,
+    PresetEdit, PresetLint, PresetOrigin, CORDIS_PRESET_ID, DEFAULT_PRESET_ID, MASTER_PRESET_ID,
+    MINIMAL_PRESET_ID,
 };
 pub use agent::runtime::{
     preview_first_request, BoxFuture, Driver, FirstRequest, GrokStep, LoopHandle,

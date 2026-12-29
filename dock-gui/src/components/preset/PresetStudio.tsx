@@ -38,7 +38,7 @@ import { store } from "../../dock/store";
 import { AgentEditor, AgentsSection, BasicSection, PromptSection, ToolsSection, type Errors } from "./sections";
 import { MAX_STARTER_CHARS, MAX_STARTERS, McpSection, PluginsSection, ReviewSection, SkillsSection, StartersSection, type ReviewTarget } from "./scopes";
 import { ToolModeSwitch, ToolPicker } from "./ToolPicker";
-import { charDelta, collabProblems, copyId, dropRole, renameRole, toolCountLabel } from "./util";
+import { charDelta, collabProblems, copyId, dropRole, presetPath, renameRole, toolCountLabel } from "./util";
 import { CollabDiagram, CollabEditor, FirstSamplePreview } from "./collab";
 import { SectionHeader } from "./ui";
 import { ICON_LIBRARY, presetIcon } from "../presetIcon";
@@ -134,13 +134,17 @@ const BLANK: PresetDraft = {
   agents: [],
 };
 
-/** 从零新建：照 Dock 的规矩抄一份默认预设的按需名单，界面上的「常驻 / 按需」才是真的。读不到就交给 Dock 补。 */
+/**
+ * 从零新建：照 Dock 的规矩抄一份默认预设的按需名单，界面上的「常驻 / 按需」才是真的；能派谁也照它
+ * 列出来（默认谁都能派）。读不到就交给 Dock 补。
+ */
 async function blankDraft(): Promise<PresetDraft> {
-  const seed = await store
-    .getPreset("code")
-    .then((code) => [...new Set([...(code.onDemandTools ?? []), ...SEED_EXTRA_ON_DEMAND])])
-    .catch(() => null);
-  return { ...BLANK, onDemandTools: seed };
+  const code = await store.getPreset("code").catch(() => null);
+  return {
+    ...BLANK,
+    onDemandTools: code && [...new Set([...(code.onDemandTools ?? []), ...SEED_EXTRA_ON_DEMAND])],
+    agents: code && store.canFlatAgents() ? code.agents : [],
+  };
 }
 
 /** 新预设在编辑器里的「详情」：还没有 id、没有文件。 */
@@ -239,6 +243,8 @@ export function PresetStudio({
   const [restored, setRestored] = useState(false);
   const [base, setBase] = useState<string | null>(null);
   const [baseLoading, setBaseLoading] = useState(false);
+  // 新建时起点那份的名单；`open` = 起点是谁都能派。没动过、又是谁都能派的，创建时就不带名单。
+  const [start, setStart] = useState<{ agents: SubagentDraft[]; open: boolean } | null>(null);
   const [editing, setEditing] = useState<number | null>(null);
   const [picking, setPicking] = useState(false);
   // 子代理工具弹窗：名单空着时停在「自选」而不是「不用工具」（见 modeOf）。
@@ -268,6 +274,7 @@ export function PresetStudio({
       return;
     }
     const blank = await blankDraft();
+    setStart({ agents: blank.agents, open: true });
     setDetail(freshDetail(blank));
     setOriginal(blank);
     setDraft(blank);
@@ -339,7 +346,10 @@ export function PresetStudio({
     setBase(id);
     setBaseLoading(true);
     try {
-      const from = id ? toDraft(await store.getPreset(id)) : await blankDraft();
+      const picked = id ? await store.getPreset(id) : null;
+      const from = picked ? toDraft(picked) : await blankDraft();
+      const agents = from.agents.map((a) => ({ ...a, builtin: false, fresh: true }));
+      setStart({ agents, open: !picked?.delegates });
       setDraft((d) =>
         d
           ? {
@@ -348,7 +358,7 @@ export function PresetStudio({
               icon: d.icon !== BLANK.icon ? d.icon : (from.icon ?? d.icon),
               description: d.description.trim() ? d.description : from.description,
               order: null,
-              agents: from.agents.map((a) => ({ ...a, builtin: false, fresh: true })),
+              agents,
             }
           : d,
       );
@@ -372,11 +382,13 @@ export function PresetStudio({
     setSaving(true);
     try {
       if (creating) {
-        const id = await store.createPresetFrom(draft);
+        const roster = !start?.open || JSON.stringify(draft.agents) !== JSON.stringify(start.agents);
+        const id = await store.createPresetFrom(draft, { roster });
         leave(() => onSaved(id));
         return true;
       }
-      await store.updatePreset(detail.id, draft);
+      const roster = JSON.stringify(draft.agents) !== JSON.stringify(original?.agents);
+      await store.updatePreset(detail.id, draft, { roster });
       stashes.delete(key);
       await load();
       setAttempted(false);
@@ -432,7 +444,7 @@ export function PresetStudio({
   };
   const copyAgent = (i: number) => {
     const a = draft!.agents[i];
-    const id = copyId(a.id, draft!.agents.map((x) => x.id));
+    const id = copyId(a.id, [...draft!.agents, ...presets].map((x) => x.id));
     patch({ agents: [...draft!.agents, { ...a, id, name: a.name ? `${a.name} 副本` : "", builtin: false, fresh: true }] });
   };
   const removeAgent = (i: number) =>
@@ -596,7 +608,7 @@ export function PresetStudio({
         <div className="enter-fade flex h-10 shrink-0 items-center justify-between gap-4 border-b border-[#fef3c7] bg-[#fffbeb] px-5 text-[#92400e]">
           <span className="flex min-w-0 items-center gap-2 text-[12px] font-medium">
             <TriangleAlert size={14} className="shrink-0 text-[#d97706]" />
-            <span className="truncate">内置预设：保存后在 ~/.dock/presets/{detail.id}/ 写一份覆盖，不影响安装包，可随时恢复内置。</span>
+            <span className="truncate">内置预设：保存后在 {presetPath(detail.id)} 写一份覆盖，不影响安装包，可随时恢复内置。</span>
           </span>
           {detail.origin !== "shipped" && <RestoreBuiltin id={detail.id} onDone={() => leave(() => onDeleted(detail.id))} />}
         </div>
@@ -665,7 +677,7 @@ export function PresetStudio({
               <PluginsSection draft={draft} patch={patch} />
             ) : section === "agents" ? (
               <>
-                <AgentsSection draft={draft} errors={shown} onAdd={addAgent} onEdit={setEditing} onCopy={copyAgent} onRemove={removeAgent} />
+                <AgentsSection own={detail?.id ?? ""} draft={draft} errors={shown} onAdd={addAgent} onEdit={setEditing} onCopy={copyAgent} onRemove={removeAgent} />
                 {preview && <CollabEditor draft={draft} patch={patch} />}
               </>
             ) : section === "starters" ? (
@@ -751,7 +763,10 @@ export function PresetStudio({
           <div role="alertdialog" aria-label="删除这个预设？" className="glass-dialog pop-in flex w-[420px] flex-col gap-3 rounded-2xl border border-[#00000015] bg-white p-6 shadow-[0px_24px_64px_rgba(0,0,0,0.24)]">
             <span className="text-[16px] font-semibold text-ink">删除「{name}」？</span>
             <span className="text-[13px] leading-relaxed text-ink-3">
-              删掉 {detail.path?.replace(/^\/Users\/[^/]+/, "~").replace(/\/agent\.yml$/, "/") ?? `~/.dock/presets/${detail.id}/`} 整个目录（含子代理文件）。已经用它开过的会话不受影响。
+              {store.canFlatAgents()
+                ? `删掉 ${detail.path?.replace(/^\/Users\/[^/]+/, "~") ?? presetPath(detail.id)}，它能派的那些 agent 都还在。`
+                : `删掉 ${detail.path?.replace(/^\/Users\/[^/]+/, "~").replace(/\/agent\.yml$/, "/") ?? presetPath(detail.id)} 整个目录（含子代理文件）。`}
+              已经用它开过的会话不受影响。
             </span>
             <div className="mt-2 flex justify-end gap-2">
               <button type="button" onClick={() => setDeleting(false)} className={lightButton}>
@@ -994,7 +1009,7 @@ function Broken({ detail, onRebuilt }: { detail: PresetDetail; onRebuilt: () => 
     setError(null);
     try {
       // 用默认模板重建：只留名字（= id），其余空；工具不限。
-      await store.updatePreset(detail.id, { ...BLANK, name: detail.id, icon: null, residentTools: [], onDemandTools: null });
+      await store.updatePreset(detail.id, { ...BLANK, name: detail.id, icon: null, residentTools: [], onDemandTools: null }, { roster: false });
       await onRebuilt();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

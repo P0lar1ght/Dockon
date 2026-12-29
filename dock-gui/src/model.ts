@@ -64,7 +64,7 @@ export interface PresetOption {
   label: string;
   description: string;
   origin: "shipped" | "user" | "project";
-  /** agent.yml 里记的图标名（自定义预设）；内置的没有，按 id 用语义图标。 */
+  /** 文件里记的图标名；没有就按 id 用语义图标。 */
   icon?: string | null;
   /** 内置预设的 id；`origin` 不是 shipped 时是用户改过的覆盖层，删掉 = 恢复内置。 */
   builtin?: boolean;
@@ -93,7 +93,7 @@ export interface SubagentDraft {
   keepAlive?: boolean;
   /** 文件写坏了：错在哪（派不出去）。原样带回去 = 没动它，Dock 留着原文件；一编辑就算重写。 */
   error?: string | null;
-  /** 内置预设自带的角色：删不掉、id 不能改。 */
+  /** 内置的 agent：id 不能改；老 Dock 还不能从名单里去掉。 */
   builtin: boolean;
   /** 这次编辑里新建的（id 还能改）。 */
   fresh?: boolean;
@@ -129,7 +129,7 @@ export interface PresetDraft {
   agents: SubagentDraft[];
 }
 
-/** 预设里的一组子代理（`agent.yml` 的 `teams`）。 */
+/** 预设里的一组子代理（文件里的 `teams`）。 */
 export interface TeamDraft {
   name: string;
   /** 角色 id；一个角色只能在一组。 */
@@ -139,7 +139,7 @@ export interface TeamDraft {
   note?: string;
 }
 
-/** 一份共享状态（`agent.yml` 的 `shared_state`）：`path` 和 `memory` 二选一。 */
+/** 一份共享状态（文件里的 `shared_state`）：`path` 和 `memory` 二选一。 */
 export interface SharedStateDraft {
   /** 工作区里的相对路径；目录以 `/` 结尾。 */
   path?: string | null;
@@ -169,7 +169,9 @@ export interface PresetDetail extends PresetDraft {
   builtin: boolean;
   available: boolean;
   error: string | null;
-  /** 落盘的 agent.yml；内置没改过为 null。 */
+  /** 能派谁；`null` = 谁都能派。旧 Dock 不带。 */
+  delegates?: string[] | null;
+  /** 它的文件；内置没改过为 null。 */
   path: string | null;
 }
 

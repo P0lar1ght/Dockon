@@ -1,11 +1,17 @@
 // 预设编辑器的样式串和小函数。单独放：组件文件只导出组件，Fast Refresh 才不整页重挂。
 
+import { store } from "../../dock/store";
 import type { PresetDraft, SharedStateDraft, TeamDraft } from "../../model";
 
 export const input =
   "motion-colors h-9 w-full rounded-lg border border-[#d1d1d6] bg-white px-3 text-[13px] text-ink shadow-[0px_1px_0px_rgba(0,0,0,0.05)] outline-none select-text placeholder:text-ink-5 focus:border-accent";
 export const inputError = "border-[#ff3b30] bg-[#fff5f5] focus:border-[#ff3b30]";
 export const inputLocked = "border-line-strong bg-[#f2f2f7] text-ink-3";
+
+/** 用户层的 `id` 写在哪儿：一个文件一个 agent；老 Dock 是一个目录。 */
+export function presetPath(id: string): string {
+  return `~/.dock/presets/${id}${store.canFlatAgents() ? ".yml" : "/"}`;
+}
 
 /** 按字符数算「+N / -N 字符」。 */
 export function charDelta(before: string, after: string): string {

@@ -224,7 +224,7 @@ pub struct WorkflowSpawn {
     pub page: cordis::Context,
 }
 
-/// 这个角色是不是常驻（`agents/<id>.yml` 的 `keep_alive: true`）？常驻角色空闲下来
+/// 这个角色是不是常驻（定义里 `keep_alive: true`）？常驻角色空闲下来
 /// 也不参与回收清扫 —— 观察者要整场会话保持可继续。
 ///
 /// 用 `current()` 而不是 `subagent()`：后者每次都 `resync()`（重读用户层与项目层、
@@ -232,7 +232,7 @@ pub struct WorkflowSpawn {
 /// `task`（`reload_roster: true`）刷新。
 pub(super) fn keep_alive_of(ctx: &cordis::Context, subagent_type: &str) -> bool {
     ctx.get::<crate::agent::presets::AgentPresets>(crate::names::AGENT_PRESETS)
-        .and_then(|p| p.current().agents.get(subagent_type).cloned())
+        .and_then(|p| p.role(subagent_type))
         .is_some_and(|def| def.keep_alive.unwrap_or(false))
 }
 

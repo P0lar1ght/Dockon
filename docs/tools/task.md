@@ -7,9 +7,9 @@
 - **ctx**：`"subagents"` + `"tools"`
 - **模型工具**：`task` `send_message`；`list_agents` `interrupt_agent`（内置预设的 `on_demand_tools` 里按需；预设不写就常驻）
 
-Grok `ChannelBackend` + coordinator actor；dock `ChildRunner` isolate `"sessions"`+`"turn"`+`"agentPresets"`。提供 named `"subagents"`。**只有一个 spawn 工具**：`task`。`subagent_type` = 当前模式 `agents/<id>.yml` 角色 id（模型侧参数 enum 即这份名册）。名册正文（角色 id、显示名、说明、写路径、`reload_roster` 用法）走 `agent/step-start` 的 `<system-reminder>`（槽位 `ORDER_STEP_START_ROSTER=13`），只在这一页叫得动 `task` 时发；工具 description 与 schema 保持静态（schema 只带 enum）。参数只有 prompt / description / subagent_type / context / run_in_background / resume_from / reload_roster / team；`cwd` / `isolation` / `model` 已删（dock 不实现，别再加回来当摆设）。子代理**每轮结束**都会 park idle 并把回合结束推到父级（`<system-reminder>`，本轮没给父级发过消息时带上回合正文）；前台 spawn 内联拿到结果时会消费掉自己那条通知。
+Grok `ChannelBackend` + coordinator actor；dock `ChildRunner` isolate `"sessions"`+`"turn"`+`"agentPresets"`。提供 named `"subagents"`。**只有一个 spawn 工具**：`task`。`subagent_type` = agent 的 id（`presets/<id>.yml`；模型侧参数 enum 是发起页那个 agent 能派的几个，旧名 `general-purpose` 当 `code`）。名册正文（角色 id、显示名、说明、写路径、`reload_roster` 用法）走 `agent/step-start` 的 `<system-reminder>`（槽位 `ORDER_STEP_START_ROSTER=13`），只在这一页叫得动 `task` 时发；工具 description 与 schema 保持静态（schema 只带 enum）。参数只有 prompt / description / subagent_type / context / run_in_background / resume_from / reload_roster / team；`cwd` / `isolation` / `model` 已删（dock 不实现，别再加回来当摆设）。子代理**每轮结束**都会 park idle 并把回合结束推到父级（`<system-reminder>`，本轮没给父级发过消息时带上回合正文）；前台 spawn 内联拿到结果时会消费掉自己那条通知。
 
-**出生方式（fork，docs/SUBAGENT-FORK.md 第 2 节）**：`subagent_type` 的 enum 第一项是 `self`（分出自己：沿用这一页的预设、系统提示、工具表、模型），名册空着也有；`context` 是 `fork`（带上这一页到此刻的整段对话）或 `empty`（空白起步，只有 `prompt`），不写时 `self` 是 fork、角色是 empty（就是原来的派发）。
+**出生方式（fork，docs/SUBAGENT-FORK.md 第 2 节）**：`subagent_type` 的 enum 第一项是 `self`（分出自己：沿用这一页的预设、系统提示、工具表、模型），能派的名单空着也有；`context` 是 `fork`（带上这一页到此刻的整段对话）或 `empty`（空白起步，只有 `prompt`），不写时 `self` 是 fork、角色是 empty（就是原来的派发）。
 - **前缀不动**：`self` 或角色 + fork 时，派活那一刻从发起调用的那一页拍下它**最近一次请求实际发出**的系统提示、工具表和历史（`Sessions::fork_head`，后台排队稍后才跑也不变）；子代理一生都用这份系统提示和工具表（`Sessions::set_fixed_head`，不再自己拼），fork 时历史就是那次请求带的那几条，后面才是分支任务——请求前缀和父会话逐字节一致，上游前缀缓存才命中。前缀锁住（`Sessions::lock_prefix`）后前导提醒只追加在尾部，不往抄来的前缀中间插。
 - **预设叠加**（角色 + `context: fork`）：系统提示和工具表照抄父会话，角色的人设与可用工具以 `Role overlay` 系统提醒追加在历史后面；角色工具集外的工具 schema 里看得见，执行时由角色那份预设挡掉（`Tools::outside_allowlist`），硬约束不靠模型自觉。
 - **独立会话**（`detach: true`，只对 `self`）：先过权限门（`request_strict`，自动批准不算数）让用户点头，再分出一个平级的新会话（`tools/task/detach.rs` 的 `spawn_independent`）：fork 带这一页最近一次请求的历史并冻结那次的系统提示和工具表（首轮前缀和这一页逐字节一致）、empty 空白起步，用这一页此刻的预设和工作目录，来源记成模型分的、没有 owner，第一条消息说明不用交回再接任务。不交回结果，用户在它的页面里接着推进。
@@ -21,13 +21,13 @@ Grok `ChannelBackend` + coordinator actor；dock `ChildRunner` isolate `"session
 
 **子代理不是作业**：`kill_task` 只看后台命令，列不出、处置不了子代理。子代理只走 `send_message` / `list_agents` / `interrupt_agent`，结果靠回合结束通知送达，不轮询。整个撤掉一个子代理是用户的事（TUI `/tasks` 里 `x`，走 `Subagents::kill`），或随会话 Stop / 结束。
 
-**回收**：普通角色跑完一轮 park idle，**空闲满 15 分钟**就被回收——`list_agents` 不再列它，`send_message` 报 `is done; message was not delivered`，但对话还在盘上，`task`（`resume_from: "<agent_id>"`）能把它复活接着聊。要整场会话都留着的角色，在 `agents/<id>.yml` 写 `keep_alive: true`（见 [agent-presets](agent-presets.md)「常驻角色」）。常驻孩子不回收，所以**同一页最多 8 个**：超出的按普通孩子算。
+**回收**：普通角色跑完一轮 park idle，**空闲满 15 分钟**就被回收——`list_agents` 不再列它，`send_message` 报 `is done; message was not delivered`，但对话还在盘上，`task`（`resume_from: "<agent_id>"`）能把它复活接着聊。要整场会话都留着的角色，在它的定义里写 `keep_alive: true`（见 [agent-presets](agent-presets.md)「常驻角色」）。常驻孩子不回收，所以**同一页最多 8 个**：超出的按普通孩子算。
 
 **校验用发起调用的那一页**：名册校验跑在协调器的后台 task 里，task-local 的执行 ctx 到不了那儿，所以校验请求带着**发起调用的那一页**的 ctx 过去——第 2 页切了模式，角色表就是第 2 页那份（`agent/presets.rs` 的 `AgentPresets` 每页一份），不是根上那份。
 
 **`send_message({agent_id, message})` 方向中立**：父子拿同一份定义（`report` 已并入）。服务层按调用方会话身份（`Tools::execute_on` 递下来的 exec ctx）授权**相邻的一条边**：父（`main` / `main#2`）只能发给自己启动的直接子，子只能发给启动它的会话（槽位上记的 `parent`）；同组组员之间那一条另算（见下「组员互发」）；别的兄弟、别的分页、自己一律拒绝。没有优先级参数：目标在跑就在它下一步边界读到（`drain_parent_mailbox` 在子代理的每一步开头取走队列，包成 `Agent <parent> sent a message:`），idle 就开下一轮。子→父的消息进父信箱；workflow 的孩子进 run 自己的队列（见 [workflow](workflow.md)）。`interrupt_agent` 只停调用方自己的孩子；`list_agents` 列自己的孩子，组员还会列出同组兄弟（见下「组员互发」）。父信箱按会话分账（见下「父信箱按页」）。旧参数名 `subagent_id` 继续收。TUI 框底输入 / 网关 `subagent/send` 是用户在说话，不走相邻授权，用 urgent：孩子在跑就作为**插话**进它自己会话的收件箱（`Sessions::push_steer`），在下一个步骤边界并进这一轮，不取消、不另起一轮，前台 bash 转后台让路（同主会话的插话）；这一轮收尾后才到的，作为下一轮的开头。idle 就开下一轮。
 
-`send_message` 在能力档位里归元工具（所有档位放行）：只读子代理也得能回话。受限子代理派不出孙代理；兄弟之间只有同组才能互发，而组员叫醒的那一轮按两边能力档位的交集跑（见下），所以放开仍然安全。用户自己写的 `agents/<type>.yml` 里还列着 `report` 的，按 `send_message` 的别名放行。
+`send_message` 在能力档位里归元工具（所有档位放行）：只读子代理也得能回话。受限子代理派不出孙代理；兄弟之间只有同组才能互发，而组员叫醒的那一轮按两边能力档位的交集跑（见下），所以放开仍然安全。用户自己写的定义里还列着 `report` 的，按 `send_message` 的别名放行。
 
 **组员互发**（参考 Codex v2 的 `send_message` / `followup_task` 与 Claude Code agent teams 的信箱）：
 - **分组显式声明**：`task` 时给 `team`（最长 40 字），同一父级、同一组的孩子之间才能 `send_message`。不按「同一个父级」推断。组名写进 `subagent.json`（`team`，没分组不写），复活时接回原组。

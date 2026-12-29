@@ -374,7 +374,7 @@ pub async fn promote(caller: &Context, agent_id: &str) -> Result<Context, String
     if subagent_type != super::types::SELF_AGENT {
         let role = caller
             .get::<AgentPresets>(AGENT_PRESETS)
-            .and_then(|p| p.current().agents.get(&subagent_type).cloned())
+            .and_then(|p| p.role(&subagent_type))
             .map(|def| super::runner::role_preset(&def, caller));
         if let Some(role) = role {
             new.append(dock_base::types::LogEvent::SystemReminder(

@@ -574,7 +574,7 @@ pub fn tool_workflow() -> Plugin {
 
 /// Copied from Grok `WorkflowTool::run` (handle → oneshot ack → render).
 async fn run_workflow_tool(ctx: &cordis::Context, call: ToolCall) -> ToolResult {
-    // 子代理不许再起工作流。宽口径角色（`general-purpose`）的工具集里就有
+    // 子代理不许再起工作流。宽口径的（编码）的工具集里就有
     // `workflow`，而 workflow 的子代理默认就是这个角色——不挡的话每一层都能拿
     // 到一份全新的 `agent_budget` 与一个全新的并发池，run 级预算正好管不住。
     let depth = crate::tools::registry::exec_ctx()
@@ -639,7 +639,7 @@ mod tests {
 
     /// 子代理不许再起工作流。
     ///
-    /// 宽口径角色（`general-purpose`）的工具集里就有 `workflow`，而 workflow 的
+    /// 宽口径的（编码）的工具集里就有 `workflow`，而 workflow 的
     /// 子代理默认就是这个角色；不挡的话每一层拿一份全新的 `agent_budget` 和一个
     /// 全新的并发池，run 级预算管不住。
     #[tokio::test]
@@ -1072,7 +1072,7 @@ mod tests {
         );
     }
 
-    /// 子代理默认不带目录；`agents/<type>.yml` 开了 `listings: true` 才带。
+    /// 子代理默认不带目录；定义里开了 `listings: true` 才带。
     #[tokio::test]
     async fn child_catalog_is_opt_in() {
         let dir = tempfile::tempdir().unwrap();

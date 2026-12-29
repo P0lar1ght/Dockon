@@ -28,7 +28,7 @@ import { pluginList, skillList, type DiskPlugin, type SkillRow } from "../../doc
 import { presetIcon, ICON_LIBRARY } from "../presetIcon";
 import { DetailToggle, ToolInfoRow } from "./ToolDetail";
 import { SectionHeader, Segmented, Switch } from "./ui";
-import { input, listMatches, scopeLabel, tierOf, toolCountLabel } from "./util";
+import { input, listMatches, presetPath, scopeLabel, tierOf, toolCountLabel } from "./util";
 
 type Patch = (p: Partial<PresetDraft>) => void;
 
@@ -564,7 +564,7 @@ export function ReviewSection({
         title={creating ? "检查并创建" : "概览"}
         subtitle={
           creating
-            ? "一页看完整份配置。点「创建预设」才写盘：写进 ~/.dock/presets/<自动编号>/，子代理各一个文件"
+            ? `一页看完整份配置。点「创建预设」才写盘：写进 ${presetPath("<自动编号>")}，新建的子代理各一个文件`
             : "整份配置一页看完；点每行右边去改那一步"
         }
       />
