@@ -57,7 +57,7 @@ metadata:
 3. **起草给用户看，点头才写盘**。贴完整草稿（预设全部 YAML、工作流整段脚本、插件 `source.rhai`），
    说清取舍，然后**停下来等用户回话**。用户回答了你的问题 ≠ 同意了草稿：问完问题之后还要贴一次
    草稿。用户要改就改草稿再贴；写盘的内容和确认的一字不差。（草稿可以先在 `/tmp` 里检查过再贴。）
-4. **用骨架起步**：`python3 $SKILL_DIR/scripts/scaffold.py <preset|role|workflow|plugin|skill> <id> --scope project|user`
+4. **用骨架起步**：`python3 $SKILL_DIR/scripts/scaffold.py <preset|workflow|plugin|skill> <id> --scope project|user`
    在约定位置生成能通过检查的最小版本；目标已存在就拒绝，不覆盖。再照草稿填内容。
 5. **写完自检，不要靠肉眼**：`sh $SKILL_DIR/scripts/check.sh <plugin|workflow|preset> <路径> [...]`。
    它调 Dock 自己的检查（`dock check`），规则和真加载时一样：

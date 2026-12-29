@@ -2253,10 +2253,13 @@ fn lay_old_dir(
 /// 旧目录 `<preset>/` 里的角色 `role` 现在可以叫什么，按顺序试：本名、加上预设名、再不行（太长、
 /// 掺了汉字、也被占了）用两者算出来的短码。同一个角色每次算出来都一样，几层才对得上。
 fn names_for<'a>(preset: &'a str, role: &'a str) -> impl Iterator<Item = String> + 'a {
-    let coded = (0u32..64).map(move |n| {
-        let head: String = preset.chars().take(23).collect();
-        format!("{head}-{:08x}", short_hash(&format!("{preset}/{role}/{n}")))
-    });
+    // 短码的字头要能和 `-` 拼：预设名是汉字的，拼出来不合法。
+    let head: String = match valid_id(preset) {
+        true => preset.chars().take(23).collect(),
+        false => "agent".into(),
+    };
+    let coded = (0u32..64)
+        .map(move |n| format!("{head}-{:08x}", short_hash(&format!("{preset}/{role}/{n}"))));
     [role.to_string(), format!("{preset}-{role}")]
         .into_iter()
         .chain(coded)
@@ -4641,6 +4644,19 @@ mod tests {
         assert!(!at("general-purpose.yml").exists());
         assert_eq!(seen(&load()), before);
         assert_eq!(load().current_id(), "beta", "`roster.yml` 没被盖掉");
+    }
+
+    /// 不管预设和角色叫什么，总有名字可换：没得换的角色会被悄悄跳过。
+    #[test]
+    fn every_role_has_a_name_to_fall_back_on() {
+        let long = "a-name-that-takes-all-32-letters";
+        for preset in ["beta", "看守", long] {
+            for role in ["explore", "扫描", "roster", long] {
+                let names: Vec<String> = names_for(preset, role).collect();
+                assert!(names.len() >= 64, "{preset}/{role}：{names:?}");
+                assert!(names.iter().all(|n| check_id(n).is_ok()), "{names:?}");
+            }
+        }
     }
 
     /// 搬到一半不行：旧目录原样留着，写好的几份撤掉，别人的文件不动。
