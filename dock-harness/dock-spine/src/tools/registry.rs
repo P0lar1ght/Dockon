@@ -60,12 +60,19 @@ fn capability_denies(exec: &Context, name: &str) -> bool {
     }
 }
 
-/// 这一页叫不动 `name` 时回给模型的话。名单里有、只是只读收掉了的写文件工具，说清是只读，
-/// 不让它去改预设的工具集。
+/// 这几件事只归主会话，见 [`AgentPresets::is_for_main_only`]。
+const MAIN_ONLY: &str =
+    "这件事只有主会话能做：你是被派出去的，不能直接问用户、改这场对话的目标或请用户接手。\
+要问的、要交代的，用 send_message 跟派你的代理说；没有 send_message 就写进最后一条回复。";
+
+/// 这一页叫不动 `name` 时回给模型的话。名单里有、只是坐的位置不对，或只读收掉了的，说清是
+/// 哪一种，不让它去改预设的工具集。
 fn blocked_message(exec: &Context, name: &str) -> &'static str {
-    let listed = exec
-        .get::<AgentPresets>(AGENT_PRESETS)
-        .is_none_or(|p| p.allows(name));
+    let presets = exec.get::<AgentPresets>(AGENT_PRESETS);
+    if presets.as_ref().is_some_and(|p| p.is_for_main_only(name)) {
+        return MAIN_ONLY;
+    }
+    let listed = presets.is_none_or(|p| p.allows(name));
     if listed && crate::tools::read_only::edit_tool_offered(exec, name) == Some(false) {
         return crate::tools::read_only::EDIT_DENIED;
     }
@@ -510,7 +517,7 @@ impl Tools {
         let Some(presets) = exec.get::<AgentPresets>(AGENT_PRESETS) else {
             return false;
         };
-        if self.outside_scope(&presets, name) {
+        if self.outside_scope(&presets, name) || presets.is_for_main_only(name) {
             return true;
         }
         !self.bypasses_allowlist(name)

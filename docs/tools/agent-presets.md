@@ -9,9 +9,24 @@
 
 人设追加进系统提示时包在 `<agent-preset>` 里，不再写 `# Agent 预设：名字`。`minimal` 的 `replace_prompt` 关闭，base 仍在。
 
-组装 Agent：YAML 定义人设 + 工具允许名单，运行时只过滤 live `"tools"`。**正在运行的动态包**用 `Tools::register_dynamic` 登记的 extra 工具、以及 **已开启的 MCP 工具**（`register_mcp`，公名 `mcp_{server}__{tool}`，经 `use_tool` 调度）会穿过允许名单。层：crate `presets/<id>/agent.yml` + `agents/*.yml` < `~/.dock/presets` < 项目 `.dock/presets`。仍可读旧 `<id>.yml`（目录优先）。加一个目录就是一个 Agent。内置 `code` / `minimal` / `cordis` / `master`（Master）。`code`/`cordis` 的 `agents/` 名册是 `general-purpose` / `explore` / `plan`（项目层可加，如 `.dock/presets/创造/agents/review.yml` 叠到 `cordis`）。发给模型的 `task` 把 `subagent_type` 收成当前名册 enum。名册本身（角色 id + 显示名 + **角色说明** + 写路径 + `reload_roster` 用法）走历史 `<system-reminder>`（`agent/step-start` 槽位 `ORDER_STEP_START_ROSTER=13`，`task` 这一页叫得动才发），工具 description 保持静态。**系统提示不再有名册段**（`ORDER_ROSTER` 已撤掉）。省略 `tools` = 全部已注册工具。`agent.yml` 可选 `icon`（客户端图标名，lucide 名如 `rocket`；TUI 不用）。新建模式默认写**当前工作区** `.dock/presets/<id>/agent.yml`（`/preset` n/d 有项目层时落到这里；名册 reminder 注入 `.dock/presets` 与 `.dock/presets/<模式>/agents`，不用绝对 `{cwd}`；id 必须 `[a-z0-9][a-z0-9-]*`，汉字目录只叠内置）。新建子代理默认写 `.dock/presets/<当前模式 id>/agents/<type>.yml`。空名册仍注入这两处路径。只有用户明确要求保存到全局才写 `~/.dock/presets/`。写完人设后 `task` 校验立刻重读；本轮刚写完时用 `task`（`reload_roster: true`）刷新 enum。新建模式写完后用 `/preset` 应用该 id。改 crate `presets/` 要重新编译
+组装 Agent：YAML 定义人设 + 工具允许名单，运行时只过滤 live `"tools"`。**正在运行的动态包**用 `Tools::register_dynamic` 登记的 extra 工具、以及 **已开启的 MCP 工具**（`register_mcp`，公名 `mcp_{server}__{tool}`，经 `use_tool` 调度）会穿过允许名单。层：crate `presets/<id>/agent.yml` + `agents/*.yml` < `~/.dock/presets` < 项目 `.dock/presets`。仍可读旧 `<id>.yml`（目录优先）。加一个目录就是一个 Agent。内置 `code` / `minimal` / `cordis` / `master`（Master）。`code` / `cordis` / `master` 的子代理是同样三个基本角色（见下；项目层可加，如 `.dock/presets/创造/agents/review.yml` 叠到 `cordis`）。发给模型的 `task` 把 `subagent_type` 收成当前名册 enum。名册本身（角色 id + 显示名 + **角色说明** + 写路径 + `reload_roster` 用法）走历史 `<system-reminder>`（`agent/step-start` 槽位 `ORDER_STEP_START_ROSTER=13`，`task` 这一页叫得动才发），工具 description 保持静态。**系统提示不再有名册段**（`ORDER_ROSTER` 已撤掉）。省略 `tools` = 全部已注册工具。`agent.yml` 可选 `icon`（客户端图标名，lucide 名如 `rocket`；TUI 不用）。新建模式默认写**当前工作区** `.dock/presets/<id>/agent.yml`（`/preset` n/d 有项目层时落到这里；名册 reminder 注入 `.dock/presets` 与 `.dock/presets/<模式>/agents`，不用绝对 `{cwd}`；id 必须 `[a-z0-9][a-z0-9-]*`，汉字目录只叠内置）。新建子代理默认写 `.dock/presets/<当前模式 id>/agents/<type>.yml`。空名册仍注入这两处路径。只有用户明确要求保存到全局才写 `~/.dock/presets/`。写完人设后 `task` 校验立刻重读；本轮刚写完时用 `task`（`reload_roster: true`）刷新 enum。新建模式写完后用 `/preset` 应用该 id。改 crate `presets/` 要重新编译
 
-**`master`（Master）**：不绑项目的全局会话（日常聊天 + 总控合一），和目录绑定（`session/chat.rs` 的 `bound_preset`）：`$DOCK_HOME/chats/*` 下新开的会话一律 Master（网关 `thread/start { chat: true }` 点名了别的也照 Master 开），只能用 Master；项目里的会话不能用 Master，从 Master 那一页继承来的（派活、定时任务新开）换回默认 `code`；恢复旧会话照它记下的预设。`project_task` 常驻，子代理名册沿用 `code` 的三个角色。
+**`master`（Master）**：不绑项目的全局会话（日常聊天 + 总控合一），和目录绑定（`session/chat.rs` 的 `bound_preset`）：`$DOCK_HOME/chats/*` 下新开的会话一律 Master（网关 `thread/start { chat: true }` 点名了别的也照 Master 开），只能用 Master；项目里的会话不能用 Master，从 Master 那一页继承来的（派活、定时任务新开）换回默认 `code`；恢复旧会话照它记下的预设。`project_task` 常驻，子代理是三个基本角色。
+
+### 基本角色
+
+内置预设共用三份（`presets/roles/*.yml`，`presets.rs` 的 `BASE_ROLES`）：
+
+| id | 名字 | 站哪边 | 能动什么 |
+| --- | --- | --- | --- |
+| `general-purpose` | 通用 | 把事做成 | 唯一能改项目的 |
+| `explore` | 调查 | 把一个问题查清，代码和网页都查 | 只读 |
+| `review` | 审查 | 专门挑错：找问题、核对别人的结论 | 只读 |
+
+- 按「能动什么」和「站在哪一边」分角色，不按主题。安全、性能这类角度写在任务里；先查再审这类步骤写成工作流；某件事怎么做写成技能。
+- 「通用」和「编码」是同一个 agent：人设、工具一字不差（用例盯着）。平时对话的是它，派出去干活的也是它。
+- 「审查」站在对面这件事写死在定义里：派它的往往就是被检查的一方，临时写的检查要求容易偏向自己。
+- 没有「计划」：计划要和用户商量，由主会话自己做。
 
 ### 一种定义
 
@@ -25,7 +40,8 @@
   这几项管的是带上什么，不是权限。只往下收窄的是只读和能力档位。
 - 跟位置有关的规矩由 Dock 加，不写进定义：
   - 第几层记在 agent 自己那份 `agentPresets` 上（`AgentPresets::depth`，主会话 0）。到了 `subagents.max_depth` 工具表里没有 `task`；
-    被派出去的没有 `workflow`（`AgentPresets::offers`）。`self` 分出来的照抄父会话的工具表，看得见，调了被拒。
+    也没有 `interrupt_agent`；被派出去的没有 `workflow`（`AgentPresets::offers`：不摆出来，`search_tool` 也搜不到）。
+    `ask_user_question`、`update_goal`、`handoff_to_user` 只归主会话：名单里写了、硬调也拒，有话跟派它的说（`is_for_main_only`）。`self` 分出来的照抄父会话的工具表，看得见，调了被拒。
   - 结果怎么交、这次是不是只许读，接在第一条任务末尾（`format::append_position_notes`，见 [task](task.md)）。
 - **只读往下传**：只读的 agent 派出去的也只读（`role_preset`）。
 

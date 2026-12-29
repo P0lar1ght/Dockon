@@ -74,7 +74,7 @@
 **权限门**（询问 overlay）：`bash`（只读命令除外，任何档位都不问，见 [workspace](docs/tools/workspace.md)） `search_replace` `write_file` `scheduler_create`（带 `watch` 时单独记作 `scheduler_create:watch`，监听项目外的文件时记作 `scheduler_create:files`） `kill_task` `monitor` `cordis_plugin`（按插件及其钩子 / HTTP host 记「始终允许」） `project_task`（按项目记，键 `project_task:<项目目录>`） `mcp_browser__browser_js` `mcp_browser__browser_file_upload`，以及全部 `mcp_cua-driver__*`。 这一页开了 `/sandbox` 时见 [SANDBOX](docs/SANDBOX.md)。
 
 **计划模式已删**（2026-12）：没有计划门、计划文件和 `enter_plan_mode` / `exit_plan_mode`。
-想先看方案就直接跟模型说，或者派只读的 `plan` 子代理。
+想先看方案就直接跟模型说。
 子代理找回所在那一页（画布、定时任务、MCP App 落盘位置）改走按页挂的 `"page"`（`session::page`）。
 
 ---

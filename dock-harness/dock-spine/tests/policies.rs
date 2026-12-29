@@ -67,7 +67,7 @@ async fn the_base_names_no_tools_and_carries_the_working_floor() {
     assert!(base.contains("难撤销或对外的动作先确认"));
     assert!(base.contains("一次批准不延伸到下一次"));
     for rule in [
-        "先看仓库再下结论",
+        "先看实际情况再下结论",
         // 模型得知道界面能画图，不然只会给路径。
         "![说明](路径)",
         "删除或覆盖之前先看目标",

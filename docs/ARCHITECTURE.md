@@ -35,7 +35,7 @@ dock-harness/                Harness：agent 循环 + 提示词 / 上下文工�
     src/tools/               registry（那张唯一的 "tools" 表）+ 全部工具插件
     src/host/                宿主 live-look 的表：settings、permissions（+ approval：智能授权的规则与判断模型）、slash、tui_slots、user_edits；
                              宿主之间的契约：session_port、tabs（分页）、gateway_port（配对）
-    presets/                 内置 Agent 预设 YAML（code / minimal / cordis / master）
+    presets/                 内置 Agent 预设 YAML（code / minimal / cordis / master）和共用的基本角色（roles/）
     tests/                   round.rs（install_app_registers）、dynamic.rs、subagents.rs
   dock-scripting/            Rhai 插件脚本分析（语法树 → 登记的工具），不执行脚本；网关的 rhai/outline 用
   dock-lsp/                  LSP 客户端引擎（按项目根的 language server、文档、诊断）；spine 的 tools/lsp.rs 接成 `lsp` 工具

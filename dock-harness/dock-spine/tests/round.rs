@@ -453,6 +453,66 @@ async fn a_preset_without_an_on_demand_list_keeps_its_subagent_tools_resident() 
     }
 }
 
+/// 只归主会话的事，被派出去的真做不了：不光工具表里没有，搜不到，硬调（直接调、经
+/// `use_tool` 转）也被拒，并告诉它跟派它的说。主会话照常。
+///
+/// 回归：以前只从工具表里藏掉，`search_tool` 照样搜得出，调了照样弹窗、改目标。
+#[tokio::test]
+async fn a_delegated_agent_cannot_reach_what_only_the_main_session_gets() {
+    isolated_home();
+    let root = Context::new();
+    dock_spine::install_app(&root).await.unwrap();
+    let presets = root
+        .require::<dock_spine::AgentPresets>(dock_spine::AGENT_PRESETS)
+        .unwrap();
+    presets.pin("code").unwrap();
+    let worker = presets.get("code").unwrap().agents["general-purpose"].clone();
+    let seat = |depth: u32| {
+        let ctx = root.isolate(dock_spine::AGENT_PRESETS);
+        let mut def = worker.clone();
+        def.on_demand_tools = presets.current().on_demand_tools;
+        let seated = dock_spine::AgentPresets::overlay(def).at_depth(depth);
+        let held = ctx.provide(dock_spine::AGENT_PRESETS, seated).unwrap();
+        (ctx, held)
+    };
+    let (main, _main) = seat(0);
+    let (sent, _sent) = seat(1);
+    let tools = root.require::<dock_spine::Tools>(TOOLS).unwrap();
+    let call = |ctx: &Context, name: &str, arguments: serde_json::Value| {
+        let (tools, ctx) = (tools.clone(), ctx.clone());
+        let call = dock_spine::ToolCall {
+            id: "c".into(),
+            name: name.into(),
+            arguments: arguments.to_string(),
+        };
+        async move { tools.execute_on(&ctx, call).await }
+    };
+    for name in [
+        "update_goal",
+        "handoff_to_user",
+        "workflow",
+        "interrupt_agent",
+    ] {
+        let query = serde_json::json!({ "query": name });
+        let seen = call(&main, "search_tool", query.clone()).await.content;
+        assert!(seen.contains(name), "主会话搜得到 {name}：{seen}");
+        let seen = call(&sent, "search_tool", query).await.content;
+        let quoted = format!("\"{name}\"");
+        assert!(!seen.contains(&quoted), "被派出去的搜得到 {name}：{seen}");
+    }
+    for name in ["ask_user_question", "update_goal", "handoff_to_user"] {
+        let direct = call(&sent, name, serde_json::json!({})).await;
+        assert!(direct.is_error, "{name}: {}", direct.content);
+        assert!(direct.content.contains("只有主会话"), "{}", direct.content);
+        // `ask_user_question` 是常驻的，本来就不能经 `use_tool` 转，那边先挡。
+        if name != "ask_user_question" {
+            let args = serde_json::json!({ "tool_name": name, "tool_input": {} });
+            let relayed = call(&sent, "use_tool", args).await.content;
+            assert!(relayed.contains("只有主会话"), "{relayed}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn install_app_registers_capability_tools_and_mcp_fail_open() {
     // 隔离 home：真实 `~/.dock` 里若有 `roster.yml`，默认 code preset 上的
@@ -648,7 +708,7 @@ async fn install_app_registers_capability_tools_and_mcp_fail_open() {
         "cordis 写法不进系统提示: {assembled}"
     );
     assert!(assembled.contains("<agent-preset>"), "{assembled}");
-    assert!(assembled.contains("当前是Dock编码模式"), "{assembled}");
+    assert!(assembled.contains("把交给你的事做完整"), "{assembled}");
     assert!(!assembled.contains("# Agent 预设"), "{assembled}");
     assert!(!assembled.contains("update_goal(objective"), "{assembled}");
     assert!(root.get::<dock_spine::Ask>(dock_spine::ASK).is_some());

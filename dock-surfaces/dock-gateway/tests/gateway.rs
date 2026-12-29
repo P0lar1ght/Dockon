@@ -6632,7 +6632,7 @@ async fn subagents_project_onto_the_thread_that_started_them() {
     let idle = notes.last().unwrap()["params"]["agent"].clone();
     assert_eq!(idle["toolCallId"], "call-1");
     assert_eq!(idle["description"], "看一眼");
-    assert_eq!(idle["role"], "探索");
+    assert_eq!(idle["role"], "调查");
     assert_eq!(idle["threadId"], Value::Null, "agent 里不该混进线程字段");
     let agent_id = idle["agentId"].as_str().unwrap().to_string();
     assert!(
@@ -6933,7 +6933,7 @@ async fn subagents_of_a_closed_thread_are_read_from_disk() {
     // 归档：父会话不再是开着的页，只在名册里。
     sessions.archive_current();
     assert_ne!(sessions.live_session_id(), parent_id);
-    // 根上换成没有 explore 角色的预设：关着的线程要按它自己落盘时的预设叫角色（「探索」），
+    // 根上换成没有 explore 角色的预设：关着的线程要按它自己落盘时的预设叫角色（「调查」），
     // 不是跟着根上现在的预设走（那样会退成原始的 `explore`）。用 `pin` 不用 `apply`：
     // `apply` 会写共用 `$DOCK_HOME` 的 roster.yml，并行的别的用例会读到它。
     h.ctx
@@ -6958,12 +6958,12 @@ async fn subagents_of_a_closed_thread_are_read_from_disk() {
         .await;
     let agents = agents["result"]["agents"].as_array().unwrap().clone();
     assert_eq!(agents.len(), 1, "{agents:?}");
-    assert_eq!(agents[0]["role"], "探索", "{agents:?}");
+    assert_eq!(agents[0]["role"], "调查", "{agents:?}");
     assert_eq!(agents[0]["agentId"], agent_id.as_str());
     assert_eq!(agents[0]["persisted"], true);
     // 盘上停在 idle、人已不在这一页：报 completed。
     assert_eq!(agents[0]["status"], "completed");
-    assert_eq!(agents[0]["role"], "探索");
+    assert_eq!(agents[0]["role"], "调查");
 
     let replayed = rpc
         .call(
