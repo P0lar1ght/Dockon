@@ -261,7 +261,15 @@ async fn a_project_file_starts_nothing_until_the_user_agrees() {
     assert_eq!(p.fake.writes.load(Ordering::Relaxed), 0, "没起");
 
     let perms = p.root.require::<Permissions>(PERMISSIONS).unwrap();
-    let asked = perms.front().expect("问了");
+    // 询问是后台发出的（这一轮不等它），机器忙时会晚一点到。
+    let from = Instant::now();
+    let asked = loop {
+        if let Some(asked) = perms.front() {
+            break asked;
+        }
+        assert!(from.elapsed() < Duration::from_secs(10), "没问");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
     assert!(
         asked.summary.contains("语言服务器 fake"),
         "{}",
