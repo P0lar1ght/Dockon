@@ -1,6 +1,6 @@
 # Dock agent 预设。目录名即 id。
 # Master：不绑项目的全局会话（日常聊天 + 总控合一）。不绑项目的会话只用它，项目里的会话不用它
-# （session/chat.rs 的 bound_preset）。子代理名册沿用 code 的三个角色（presets.rs）。
+# （session/chat.rs 的 bound_preset）。子代理是三个基本角色（../roles/）。
 name: Master
 description: 不绑项目的全局会话：聊天、想清楚，再统一管理和驱动各项目里的会话
 order: 5

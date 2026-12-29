@@ -64,7 +64,7 @@ Grok `ChannelBackend` + coordinator actor；dock `ChildRunner` isolate `"session
 - 审批档位默认跟这一页走；`Permissions::set_agent_mode(agent_id, Some(mode))` 可以单独设，盖过页的
   （网关 `subagent/approval/set`，GUI 子代理面板输入框上的「审批」胶囊）。只在内存里。
 - `PermissionPrompt::agent_id` 记是哪个子代理发的：展示用，也用来查它单独设的档位。
-- 只读角色（explore / plan）的非只读 bash：「始终允许」不算；落在自动批准上（单独设的或跟页的）
+- 只读角色（explore / review）的非只读 bash：「始终允许」不算；落在自动批准上（单独设的或跟页的）
   直接拒、不弹，别的情况一定要人点头。
 - 把一个子代理切到自动批准时，它已经排着的请求一并处理掉（普通的放行、只读的拒绝）。
 

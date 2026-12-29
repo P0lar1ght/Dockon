@@ -1288,23 +1288,19 @@ async fn reload_roster_picks_up_new_yml() {
         })
         .await;
     assert!(
-        before.content.contains("explore") && !before.content.contains("- review"),
+        before.content.contains("explore") && !before.content.contains("- scout"),
         "{}",
         before.content
     );
     assert!(
-        !subagent_type_enum(&tools).iter().any(|id| id == "review"),
+        !subagent_type_enum(&tools).iter().any(|id| id == "scout"),
         "{:?}",
         subagent_type_enum(&tools)
     );
 
     std::fs::create_dir_all(h._home.path().join("code").join("agents")).unwrap();
     std::fs::write(
-        h._home
-            .path()
-            .join("code")
-            .join("agents")
-            .join("review.yml"),
+        h._home.path().join("code").join("agents").join("scout.yml"),
         "name: 评审\ndescription: 审 diff\ntools:\n  - read_file\n",
     )
     .unwrap();
@@ -1317,12 +1313,12 @@ async fn reload_roster_picks_up_new_yml() {
         })
         .await;
     assert!(
-        after.content.contains("review") && after.content.contains("评审"),
+        after.content.contains("scout") && after.content.contains("评审"),
         "{}",
         after.content
     );
     let ids = subagent_type_enum(&tools);
-    assert!(ids.iter().any(|id| id == "review"), "{ids:?}");
+    assert!(ids.iter().any(|id| id == "scout"), "{ids:?}");
     assert!(ids.iter().any(|id| id == "explore"), "{ids:?}");
 }
 

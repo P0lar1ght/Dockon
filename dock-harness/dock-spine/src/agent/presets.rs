@@ -48,37 +48,27 @@ struct ShippedMode {
     agents: &'static [(&'static str, &'static str)],
 }
 
+/// 基本角色，几个内置预设共用。按「能动什么」和「站在哪一边」分，不按主题分：
+/// 通用把事做成，调查把事查清（只读），审查专门挑错（只读）。
+const BASE_ROLES: &[(&str, &str)] = &[
+    (
+        "general-purpose",
+        include_str!("../../presets/roles/general-purpose.yml"),
+    ),
+    ("explore", include_str!("../../presets/roles/explore.yml")),
+    ("review", include_str!("../../presets/roles/review.yml")),
+];
+
 const SHIPPED: &[ShippedMode] = &[
     ShippedMode {
         id: DEFAULT_PRESET_ID,
         agent: include_str!("../../presets/code/agent.yml"),
-        agents: &[
-            (
-                "general-purpose",
-                include_str!("../../presets/code/agents/general-purpose.yml"),
-            ),
-            (
-                "explore",
-                include_str!("../../presets/code/agents/explore.yml"),
-            ),
-            ("plan", include_str!("../../presets/code/agents/plan.yml")),
-        ],
+        agents: BASE_ROLES,
     },
     ShippedMode {
         id: MASTER_PRESET_ID,
         agent: include_str!("../../presets/master/agent.yml"),
-        // 子代理沿用编码模式的三个角色：同一份文件，不另维护。
-        agents: &[
-            (
-                "general-purpose",
-                include_str!("../../presets/code/agents/general-purpose.yml"),
-            ),
-            (
-                "explore",
-                include_str!("../../presets/code/agents/explore.yml"),
-            ),
-            ("plan", include_str!("../../presets/code/agents/plan.yml")),
-        ],
+        agents: BASE_ROLES,
     },
     ShippedMode {
         id: MINIMAL_PRESET_ID,
@@ -88,17 +78,7 @@ const SHIPPED: &[ShippedMode] = &[
     ShippedMode {
         id: CORDIS_PRESET_ID,
         agent: include_str!("../../presets/cordis/agent.yml"),
-        agents: &[
-            (
-                "general-purpose",
-                include_str!("../../presets/cordis/agents/general-purpose.yml"),
-            ),
-            (
-                "explore",
-                include_str!("../../presets/cordis/agents/explore.yml"),
-            ),
-            ("plan", include_str!("../../presets/cordis/agents/plan.yml")),
-        ],
+        agents: BASE_ROLES,
     },
 ];
 
@@ -452,16 +432,27 @@ impl AgentPresets {
         self.depth
     }
 
-    /// 坐在这一层还用得上 `name` 吗：到了嵌套上限就派不出子代理，被派出去的起不了工作流。
-    /// 只管该不该摆出来；真调了由那颗工具自己说清为什么不行。
+    /// 坐在这一层还用得上 `name` 吗。同一份定义既能对着用户、也能被派出去，跟位置有关的
+    /// 几颗不写在名单里减，在这儿收：
+    /// - 派子代理、打断子代理：到了嵌套上限就没有；
+    /// - 起工作流、直接问用户、管这场对话的目标、请用户接手：只有主会话有，被派出去的有话
+    ///   跟派它的说。
+    ///
+    /// 只管该不该摆出来；真调了由那颗工具自己处理。
     pub fn offers(&self, name: &str) -> bool {
-        match name {
-            SPAWN_TOOL_NAME => {
-                self.scope(|p| self.depth < p.subagent_policy().max_depth()) && self.allows(name)
+        const MAIN_ONLY: [&str; 4] = [
+            crate::tools::workflow::WORKFLOW_TOOL_NAME,
+            "ask_user_question",
+            "update_goal",
+            "handoff_to_user",
+        ];
+        let seated = match name {
+            SPAWN_TOOL_NAME | "interrupt_agent" => {
+                self.scope(|p| self.depth < p.subagent_policy().max_depth())
             }
-            crate::tools::workflow::WORKFLOW_TOOL_NAME => self.depth == 0 && self.allows(name),
-            _ => self.allows(name),
-        }
+            _ => self.depth == 0 || !MAIN_ONLY.contains(&name),
+        };
+        seated && self.allows(name)
     }
 
     /// 给新分页的一份：同样的层（内置 / 用户 / 项目）、同样的当前预设，之后两页
@@ -2893,7 +2884,7 @@ mod tests {
                 assert!(p.agents.is_empty(), "{}", mode.id);
             } else {
                 assert!(p.agents.contains_key("explore"), "{}", mode.id);
-                assert!(p.agents.contains_key("plan"), "{}", mode.id);
+                assert!(p.agents.contains_key("review"), "{}", mode.id);
                 assert!(p.agents.contains_key("general-purpose"), "{}", mode.id);
                 let explore = p.agents.get("explore").unwrap();
                 assert!(!explore
@@ -2905,9 +2896,9 @@ mod tests {
                 // 只读角色带 bash，靠 `read_only` 把关（只读命令直接跑，别的问用户）。
                 assert!(explore.tools.as_ref().unwrap().iter().any(|n| n == "bash"));
                 assert!(explore.read_only, "{}: explore 必须是只读角色", mode.id);
-                let plan = p.agents.get("plan").unwrap();
-                assert!(plan.tools.as_ref().unwrap().iter().any(|n| n == "bash"));
-                assert!(plan.read_only, "{}: plan 必须是只读角色", mode.id);
+                let review = p.agents.get("review").unwrap();
+                assert!(review.tools.as_ref().unwrap().iter().any(|n| n == "bash"));
+                assert!(review.read_only, "{}: review 必须是只读角色", mode.id);
                 assert!(explore
                     .tools
                     .as_ref()
@@ -2925,6 +2916,57 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// 平时对话的「编码」和派出去干活的「通用」是同一个 agent：人设、工具一字不差。
+    /// 调查、审查只读，手里没有能改项目的工具。
+    #[test]
+    fn the_worker_is_the_same_agent_you_talk_to() {
+        let code = parse_shipped(DEFAULT_PRESET_ID).unwrap();
+        let worker = &code.agents["general-purpose"];
+        assert_eq!(worker.persona, code.persona);
+        assert_eq!(worker.tools, code.tools);
+        for role in ["explore", "review"] {
+            let role = &code.agents[role];
+            assert!(role.read_only, "{}", role.id);
+            let tools = role.tools.as_ref().unwrap();
+            for tool in ["write_file", "search_replace", "monitor", "task"] {
+                assert!(!tools.iter().any(|t| t == tool), "{}: {tool}", role.id);
+            }
+        }
+    }
+
+    /// 同一份名单，坐在不同位置拿到的不一样：被派出去的不能直接问用户、管这场对话的目标、
+    /// 请用户接手、起工作流；到了嵌套上限也派不了、没有子代理可打断。别的照给。
+    #[test]
+    fn what_only_the_main_session_gets_is_taken_away_by_position() {
+        let worker = parse_shipped(DEFAULT_PRESET_ID).unwrap().agents["general-purpose"].clone();
+        let main = AgentPresets::overlay(worker.clone());
+        let sent = AgentPresets::overlay(worker.clone()).at_depth(1);
+        for tool in [
+            "ask_user_question",
+            "update_goal",
+            "handoff_to_user",
+            "workflow",
+            "task",
+            "interrupt_agent",
+        ] {
+            assert!(main.offers(tool), "{tool}");
+            assert!(!sent.offers(tool), "{tool}");
+        }
+        for tool in ["write_file", "bash", "skill", "send_message", "todo_write"] {
+            assert!(sent.offers(tool), "{tool}");
+        }
+        let deeper = AgentPreset {
+            subagents: Some(SubagentPolicy {
+                max_depth: Some(2),
+                checkin: None,
+            }),
+            ..worker
+        };
+        let sent = AgentPresets::overlay(deeper).at_depth(1);
+        assert!(sent.offers("task") && sent.offers("interrupt_agent"));
+        assert!(!sent.offers("ask_user_question"));
     }
 
     /// `pin` 只切这一份，不写 `roster.yml`：重新加载还是原来的默认。
@@ -3270,7 +3312,7 @@ mod tests {
         presets.delete(DEFAULT_PRESET_ID).unwrap();
         let restored = presets.get(DEFAULT_PRESET_ID).unwrap();
         assert_eq!(restored.origin, PresetOrigin::Shipped);
-        assert!(restored.persona.contains("Dock编码模式"));
+        assert!(restored.persona.contains("把交给你的事做完整"));
         assert!(!dir.path().join("code").join(AGENT_FILE).is_file());
     }
 
@@ -3397,11 +3439,11 @@ mod tests {
         presets.merge_persona(&mut assembled);
         assert_eq!(assembled.matches(PERSONA_OPEN).count(), 1);
         assert!(assembled.contains("</agent-preset>"));
-        assert!(assembled.contains("Dock编码模式"));
+        assert!(assembled.contains("把交给你的事做完整"));
         // 名册与写路径归 `task` 的 reminder，不再在系统提示里重写一遍。
         assert!(!assembled.contains("send_message"), "{assembled}");
         assert!(!assembled.contains("reload_roster"), "{assembled}");
-        assert_eq!(presets.role_label("explore").as_deref(), Some("探索"));
+        assert_eq!(presets.role_label("explore").as_deref(), Some("调查"));
         let hint = presets.subagent_role_hint();
         assert!(hint.contains("explore"), "{hint}");
         assert!(hint.contains("general-purpose"), "{hint}");
@@ -3415,7 +3457,7 @@ mod tests {
             "role hint must not embed an absolute cwd: {hint}"
         );
         // 角色说明现在也进 hint（原先只有 roster 段有）。
-        assert!(hint.contains("只读探索代码库"), "{hint}");
+        assert!(hint.contains("要读很多、只要结论的派它"), "{hint}");
     }
 
     #[test]
@@ -4114,7 +4156,7 @@ mod tests {
             .collect();
         assert!(ids.contains(&"review"), "{ids:?}");
         assert!(ids.contains(&"explore"), "{ids:?}");
-        assert!(ids.contains(&"plan"), "{ids:?}");
+        assert!(ids.contains(&"general-purpose"), "{ids:?}");
         assert!(ids.contains(&"general-purpose"), "{ids:?}");
         assert!(
             !spec.description.contains("review"),
@@ -4533,11 +4575,11 @@ mod tests {
             ("角色不带目录", |e| {
                 role(e, "general-purpose").listings = false
             }),
-            ("角色全部工具", |e| role(e, "plan").tools = None),
-            ("角色清空人设", |e| role(e, "plan").persona.clear()),
+            ("角色全部工具", |e| role(e, "review").tools = None),
+            ("角色清空人设", |e| role(e, "review").persona.clear()),
             ("角色常驻加模型", |e| {
-                role(e, "plan").keep_alive = Some(true);
-                role(e, "plan").model = Some("m".into());
+                role(e, "review").keep_alive = Some(true);
+                role(e, "review").model = Some("m".into());
             }),
             ("加一个角色", |e| {
                 e.agents.push(("审查".into(), AgentPreset::new("审查")));
@@ -4623,7 +4665,7 @@ mod tests {
         assert_eq!(code.tools, None, "没写就是全部工具");
         assert!(code.on_demand_tools.is_some(), "后来才有的沿用内置");
         assert!(!code.agents["explore"].read_only, "没写就是不只读");
-        assert!(code.agents["plan"].read_only, "没有文件的角色是内置的");
+        assert!(code.agents["review"].read_only, "没有文件的角色是内置的");
 
         presets.update("code", edit_of(&code)).unwrap();
         let raw = std::fs::read_to_string(dir.join(AGENT_FILE)).unwrap();

@@ -1,4 +1,4 @@
-# Dock agent 预设。目录名即 id。子代理在 agents/<type>.yml。
+# Dock agent 预设。目录名即 id。子代理是三个基本角色（../roles/）。
 name: 创造
 description: 扩展 Dock 本身：写插件（工具 / 斜杠 / 面板 / 钩子）、搭场景预设
 order: 3

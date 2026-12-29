@@ -83,7 +83,7 @@ export interface SubagentDraft {
   tools: string[] | null;
   replacePrompt: boolean;
   listings: boolean;
-  /** 只读角色（explore / plan）：给了 bash 也只放行只读命令，别的问用户，自动批准也不算。 */
+  /** 只读角色（explore / review）：给了 bash 也只放行只读命令，别的问用户，自动批准也不算。 */
   readOnly?: boolean;
   /** 常驻工具（全名或 `前缀*`）：本来按需的工具直接进它的工具表。不传 = 保持原样。 */
   residentTools?: string[];
