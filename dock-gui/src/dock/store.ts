@@ -1486,10 +1486,18 @@ export class DockStore {
   /** 一个预设的整份定义（编辑器用）。 */
   getPreset = async (id: string) => (await this.client.call<{ preset: PresetDetail }>("preset/get", { id })).preset;
 
-  /** 整份写回；内置预设写成用户层覆盖。校验不过抛 Dock 给的原因。 */
-  updatePreset = async (id: string, preset: PresetDraft) => {
-    const agents = preset.agents.map(({ builtin: _b, fresh: _f, ...a }) => a);
-    await this.client.call("preset/update", { id, preset: { ...preset, agents } });
+  /** 一个文件一个 agent（Dock `flatAgents`）：名单里的都是独立的 agent，去掉谁只是不再派它，名单能不传。 */
+  canFlatAgents = () => !!this.client.capabilities.flatAgents;
+
+  /**
+   * 整份写回；内置预设写成用户层覆盖。校验不过抛 Dock 给的原因。`roster: false` = 没动过能派谁，
+   * 不带名单——不然这期间新加的 agent 会被旧名单挡在外面。老 Dock 不带 = 删光，照旧总带。
+   */
+  updatePreset = async (id: string, preset: PresetDraft, { roster = true } = {}) => {
+    const { agents, ...rest } = preset;
+    const sent = agents.map(({ builtin: _b, fresh: _f, ...a }) => a);
+    const body = roster || !this.canFlatAgents() ? { ...rest, agents: sent } : rest;
+    await this.client.call("preset/update", { id, preset: body });
     await this.refreshPresets();
   };
 

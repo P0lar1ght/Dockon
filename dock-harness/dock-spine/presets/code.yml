@@ -1,8 +1,11 @@
-# 基本角色：把一件事做到底，唯一能改项目的。编码、创造、Master 共用这一份。
-# 人设、工具和编码（code/agent.yml）一样：平时对话的和派出去干活的是同一个 agent。有用例盯着两边一致。
+# 一个文件一个 agent，文件名就是 id。每个都能选来直接对话，也能被别的 agent 派出去。
+# tools 省略 = 当前进程全部已注册工具；[] = 空；列表 = 允许名单（Dock `"tools"` 名）。
+# agents 省略 = 谁都能派；列表 = 只能派这几个。
 # 派不派得动、问不问得了用户这类跟位置有关的，Dock 自己收（AgentPresets::offers），名单里不用另减。
+# 旧名 general-purpose 也认（派活、名单、老会话里都行）。
 name: 通用
 description: 把一件事从头做到尾，能改文件、跑命令。要动手的派它；只是查清楚派调查，挑错派审查
+order: 1
 persona: |
   把交给你的事做完整：弄清要什么，动手，验证，交代结果。
 
@@ -55,5 +58,5 @@ on_demand_tools:
   - interrupt_agent
   - workflow
   - handoff_to_user
-# 带上技能目录：干活的常要用技能。目录标题点名 `skill`，它必须在上面的 tools 里。
+# 被派出去时带上技能目录：干活的常要用技能。
 listings: true

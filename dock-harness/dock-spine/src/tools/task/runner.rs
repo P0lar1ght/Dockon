@@ -121,7 +121,7 @@ fn validate_roster(ctx: &Context, subagent_type: &str) -> SubagentValidateTypeOu
         };
     };
     let roster = presets.current_roster();
-    if roster.contains_key(subagent_type) {
+    if roster.contains_key(crate::agent::presets::canonical_id(subagent_type)) {
         SubagentValidateTypeOutcome::Ok
     } else if let Some(reason) = presets.broken_role(subagent_type) {
         SubagentValidateTypeOutcome::Broken { reason }
@@ -323,10 +323,7 @@ async fn run_dock_child(
     let def = if self_identity {
         Some(None)
     } else {
-        parent_presets
-            .as_ref()
-            .and_then(|p| p.current().agents.get(&typ).cloned())
-            .map(Some)
+        parent_presets.as_ref().and_then(|p| p.role(&typ)).map(Some)
     };
     let Some(def) = def else {
         return failed(

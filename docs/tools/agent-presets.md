@@ -9,34 +9,51 @@
 
 人设追加进系统提示时包在 `<agent-preset>` 里，不再写 `# Agent 预设：名字`。`minimal` 的 `replace_prompt` 关闭，base 仍在。
 
-组装 Agent：YAML 定义人设 + 工具允许名单，运行时只过滤 live `"tools"`。**正在运行的动态包**用 `Tools::register_dynamic` 登记的 extra 工具、以及 **已开启的 MCP 工具**（`register_mcp`，公名 `mcp_{server}__{tool}`，经 `use_tool` 调度）会穿过允许名单。层：crate `presets/<id>/agent.yml` + `agents/*.yml` < `~/.dock/presets` < 项目 `.dock/presets`。仍可读旧 `<id>.yml`（目录优先）。加一个目录就是一个 Agent。内置 `code` / `minimal` / `cordis` / `master`（Master）。`code` / `cordis` / `master` 的子代理是同样三个基本角色（见下；项目层可加，如 `.dock/presets/创造/agents/review.yml` 叠到 `cordis`）。发给模型的 `task` 把 `subagent_type` 收成当前名册 enum。名册本身（角色 id + 显示名 + **角色说明** + 写路径 + `reload_roster` 用法）走历史 `<system-reminder>`（`agent/step-start` 槽位 `ORDER_STEP_START_ROSTER=13`，`task` 这一页叫得动才发），工具 description 保持静态。**系统提示不再有名册段**（`ORDER_ROSTER` 已撤掉）。省略 `tools` = 全部已注册工具。`agent.yml` 可选 `icon`（客户端图标名，lucide 名如 `rocket`；TUI 不用）。新建模式默认写**当前工作区** `.dock/presets/<id>/agent.yml`（`/preset` n/d 有项目层时落到这里；名册 reminder 注入 `.dock/presets` 与 `.dock/presets/<模式>/agents`，不用绝对 `{cwd}`；id 必须 `[a-z0-9][a-z0-9-]*`，汉字目录只叠内置）。新建子代理默认写 `.dock/presets/<当前模式 id>/agents/<type>.yml`。空名册仍注入这两处路径。只有用户明确要求保存到全局才写 `~/.dock/presets/`。写完人设后 `task` 校验立刻重读；本轮刚写完时用 `task`（`reload_roster: true`）刷新 enum。新建模式写完后用 `/preset` 应用该 id。改 crate `presets/` 要重新编译
+一个 `.yml` 文件就是一个 agent：文件名是 id，里面写人设、工具名单、能派谁。选来直接对话的是它，被别的 agent 派出去的也是它。
 
-**`master`（Master）**：不绑项目的全局会话（日常聊天 + 总控合一），和目录绑定（`session/chat.rs` 的 `bound_preset`）：`$DOCK_HOME/chats/*` 下新开的会话一律 Master（网关 `thread/start { chat: true }` 点名了别的也照 Master 开），只能用 Master；项目里的会话不能用 Master，从 Master 那一页继承来的（派活、定时任务新开）换回默认 `code`；恢复旧会话照它记下的预设。`project_task` 常驻，子代理是三个基本角色。
+- 运行时只过滤 live `"tools"`。正在跑的动态包登记的工具、开着的 MCP 工具（`mcp_{server}__{tool}`，经 `use_tool`）穿过允许名单。
+- 省略 `tools` = 全部已注册工具。`icon` 是客户端图标名（lucide，如 `rocket`；TUI 不用）。
+- id：小写字母、数字、`-`，或 1–16 个汉字。
+- 新建默认写当前项目 `.dock/presets/<id>.yml`；用户明确要求全局才写 `~/.dock/presets/`。改 crate `presets/` 要重新编译。
+- 会话里写完，`task` 校验立刻重读；这一轮就要派，用 `task`（`reload_roster: true`）刷新 enum。
 
-### 基本角色
+### 谁能派谁
 
-内置预设共用三份（`presets/roles/*.yml`，`presets.rs` 的 `BASE_ROLES`）：
+- 每个 agent 都能被派，`task` 的 `subagent_type` 就是它的 id。例外是 `master`：它只用在不绑项目的会话里。
+- 文件里的 `agents:` 说它能派谁：不写 = 谁都能派（包括另起一个自己，以后新加的也算）；`[]` = 不派；列表 = 只派这几个。
+  要派还得有 `task` 这颗工具。
+- 发给模型的 `task` 把 `subagent_type` 收成这份名单。名册正文（id、名字、说明、新的写在哪、怎么刷新）走历史 `<system-reminder>`
+  （槽位 `ORDER_STEP_START_ROSTER=13`，叫得动 `task` 才发），工具 description 保持静态。
+- 没点名派谁时用通用；名单里没有它就用第一个。
+- 改名会跟着改提到它的名单、分组和共享状态；从名单里去掉谁，那个 agent 还在。
+
+**`master`（Master）**：不绑项目的全局会话（日常聊天 + 总控合一），和目录绑定（`session/chat.rs` 的 `bound_preset`）：`$DOCK_HOME/chats/*` 下新开的会话一律 Master（网关 `thread/start { chat: true }` 点名了别的也照 Master 开），只能用 Master；项目里的会话不能用 Master，从 Master 那一页继承来的（派活、定时任务新开）换回默认 `code`；恢复旧会话照它记下的预设。`project_task` 常驻。它能派别人，别人不能派它。
+
+### 内置的几个
+
+`presets/*.yml`，`presets.rs` 的 `SHIPPED`。前三个是基本的，按「能动什么」和「站在哪一边」分：
 
 | id | 名字 | 站哪边 | 能动什么 |
 | --- | --- | --- | --- |
-| `general-purpose` | 通用 | 把事做成 | 唯一能改项目的 |
+| `code` | 通用 | 把事做成 | 能改项目 |
 | `explore` | 调查 | 把一个问题查清，代码和网页都查 | 只读 |
 | `review` | 审查 | 专门挑错：找问题、核对别人的结论 | 只读 |
 
-- 按「能动什么」和「站在哪一边」分角色，不按主题。安全、性能这类角度写在任务里；先查再审这类步骤写成工作流；某件事怎么做写成技能。
-- 「通用」和「编码」是同一个 agent：人设、工具一字不差（用例盯着）。平时对话的是它，派出去干活的也是它。
+另外三个是通用的变体：`minimal`（极简，五颗工具）、`cordis`（创造，写插件搭预设）、`master`（不绑项目）。
+
+- 不按主题分。安全、性能这类角度写在任务里；先查再审这类步骤写成工作流；某件事怎么做写成技能。
 - 「审查」站在对面这件事写死在定义里：派它的往往就是被检查的一方，临时写的检查要求容易偏向自己。
 - 没有「计划」：计划要和用户商量，由主会话自己做。
+- 旧名 `general-purpose` 都还认（派活、名单、老会话），就是 `code`（`presets.rs` 的 `ALIASES`）。
 
 ### 一种定义
 
-主会话的 `agent.yml` 和角色的 `agents/<id>.yml` 是同一种定义：同一个类型（`AgentPreset`）、同一个解析、同一份键表。
 是主会话还是被派出去的不写在定义里，看它坐在哪。
 
-- 只在一头起作用的键（写在另一头 `dock check preset` 会提醒）：
-  - 当主会话时：`order` `icon` `starters` `teams` `shared_state` `subagents`（后三项说的是它派出去的那一整组，角色总是跟着派它的走）。
+- 有几项只在一头起作用，写着不碍事：
+  - 当主会话时：`order` `icon` `starters`，还有 `teams` `shared_state` `subagents`（说的是它派出去的那一整组，被派的总是跟着派它的走）。
   - 被派出去时：`listings` `keep_alive` `model` `effort`。
-- 被派出去的没写 `on_demand_tools` / `skills` / `mcp_servers` / `plugins` / `hooks`，就跟派它的走（`AgentPreset::inherit_scope`）；写了用自己的，**可以比派它的宽**（派它的 `hooks: false`，角色写 `hooks: true` 就跑）：
+- 被派出去的没写 `on_demand_tools` / `skills` / `mcp_servers` / `plugins` / `hooks`，就跟派它的走（`AgentPreset::inherit_scope`）；写了用自己的，**可以比派它的宽**（派它的 `hooks: false`，它写 `hooks: true` 就跑）：
   这几项管的是带上什么，不是权限。只往下收窄的是只读和能力档位。
 - 跟位置有关的规矩由 Dock 加，不写进定义：
   - 第几层记在 agent 自己那份 `agentPresets` 上（`AgentPresets::depth`，主会话 0）。到了 `subagents.max_depth` 工具表里没有 `task`；
@@ -49,12 +66,23 @@
 
 内置 < 用户（`~/.dock/presets`）< 项目（`.dock/presets`），同一个 id 逐项叠（`agent/preset_overlay.rs`）：
 
-- 上层的文件**只写和下层不一样的几项**，没写的沿用下层。内置的以后更新了，没动过的那几项跟着变。角色文件一样。
-- 界面、`/preset` 保存时也只写改动：没动过的角色不留文件，改回和下层一样的就把那份文件收掉。
+- 上层的文件**只写和下层不一样的几项**，没写的沿用下层。内置的以后更新了，没动过的那几项跟着变。
+- 界面、`/preset` 保存时也只写改动：没动过的不留文件，改回和下层一样的就把那份文件收掉。
 - 要回到默认就明写：`tools: null` = 全部工具，`read_only: false`，`description: ""`。
 - 自己新建的（下面没有同名的）写整份。
 - 名单（`tools` 等）是一整项：改过一个，这份名单就不再跟着内置的变；MCP 的发现工具例外，缺了会补上。
 - 0.4.0 及以前存的是整份副本，文件里带着 `id:`：读的时候没写的仍算默认值，不沿用下层，不会变样。下次保存才换成只写改动。
+
+### 旧目录
+
+以前一个预设一个目录：`<id>/agent.yml` 加上只归它用的 `<id>/agents/*.yml`。照样读，拆成一个个 agent（`lay_old_dir`）：
+
+- 内置那几个目录里的角色，叠到同名的 agent 上：`code/agents/review.yml` 改的就是 `review`。用显示名做的目录（`创造/`）也认。
+- 自己建的预设里的角色各成一个 agent，预设自动只派它们，用起来和以前一样。和别的重名就叫 `<预设>-<角色>`。
+- 改到或删掉其中任何一个，整个目录一起搬成平铺的文件；写坏的那份原样搬过去。
+- 平铺的和目录说的是同一个 id，只看平铺的。
+- 角色以前叫 `general-purpose` 的，变成 `<预设>-general-purpose`，不会盖掉通用。
+- 换成平铺写法后，0.4.0 还读得到这些文件，但不认 `agents:`：要退回旧版，它派不了子代理。
 
 ### 只读（`read_only`）
 
@@ -66,15 +94,14 @@
 
 ### 写坏的文件
 
-- `agent.yml` 写坏：这个预设选不了，报出原因。
-- `agents/<id>.yml` 写坏：这个角色派不出去（`task` / 工作流都说清错在哪），不列进 `subagent_type`；别的角色照常。
-  不会当成空角色跑——那样 `read_only` 没了，工具也不限了。读不出来的（没权限、不是 UTF-8）一样算写坏，不拿下层同名的顶上。
-- 改预设的别处时写坏的角色文件原样留着；桌面端的名册上标红，点「重写」才会换掉它。改名、复制整个预设、照着它新建都会被拒。
+- 选不了，也派不出去（`task` / 工作流都说清错在哪、是哪个文件），不列进 `subagent_type`；别的照常。
+- 不会当成空的跑——那样 `read_only` 没了，工具也不限了。读不出来的（没权限、不是 UTF-8）一样算写坏，不拿下层同名的顶上。
+- 改别的 agent 时它原样留着；桌面端标红，点「重写」才会换掉它。改名、复制它都会被拒。
 
 ### 按需工具（`on_demand_tools`）
 
 - 哪些工具常驻、哪些按需，**只看预设 YAML**；改它不用改代码。
-- 预设 `agent.yml` 与子代理 `agents/<id>.yml` 都可以写，写法同 `resident_tools`：
+- 写法同 `resident_tools`：
 
   ```yaml
   on_demand_tools:
@@ -86,7 +113,7 @@
   「Built-in on-demand tools: …」里看到名字，用时按精确名搜一次拿 schema，再经 `use_tool` 调。
   - 名单按**这一页**实际藏起来、又在允许名单里的本地工具生成（`Tools::specs_for_model_on`）。
 - 不写 / `[]` = 全部常驻（MCP 与动态包照旧藏着）。
-- 子代理角色不写就继承所属预设的（`task` 开子代理时补上）。
+- 被派出去的没写就跟派它的走（`task` 开子代理时补上）。
 - 上层没写这一项就沿用下层的名单。要全部常驻写 `[]`。
 - 新建预设（GUI「新建」、TUI `n`）从 `code` 的名单抄一份写进自己的 YAML，
   另补 `code` 不准的 `scheduler_*` / `cordis_*`（新预设什么工具都准）。
@@ -103,7 +130,7 @@
 
 ### 常驻工具（`resident_tools`）
 
-- 预设 `agent.yml` 与子代理 `agents/<id>.yml` 都可以写：
+- 写法：
 
   ```yaml
   resident_tools:
@@ -123,7 +150,7 @@
 
 ### 常驻角色（`keep_alive`）
 
-- 子代理 `agents/<id>.yml` 可以写：
+- 写法：
 
   ```yaml
   keep_alive: true
@@ -177,7 +204,7 @@
 
 ### 分组与共享状态（`teams` / `shared_state`）
 
-角色之间怎么配合写在 `agent.yml`，不写死在人设里（实现 `agent::collab`）：
+它派出去的几个怎么配合写在它的文件里，不写死在人设里（实现 `agent::collab`）：
 
 ```yaml
 teams:
@@ -210,7 +237,7 @@ shared_state:
 
 ```yaml
 subagents:
-  max_depth: 1        # 嵌套深度：1 = 子代理不能再派（默认）；2 = 子代理还能派一层，派的是同一份名册
+  max_depth: 1        # 嵌套深度：1 = 子代理不能再派（默认）；2 = 子代理还能派一层，派谁看它自己的 agents
   checkin:            # 到点提醒，不是止损；没写的项取默认，写 0 关掉这一项
     steps: 30         # 这一轮的采样步数，默认 30
     minutes: 10       # 这一轮的用时，默认 10
@@ -233,7 +260,7 @@ GUI 预设编辑器「概览」里看「开新会话、用户说第一句话时�
 
 ### 开场示例（`starters`）
 
-- `agent.yml` 的 `starters`：新对话页选中这个预设时给的几条示例提问。
+- 新对话页选中这个预设时给的几条示例提问。
 - 客户端显示用，模型看不到。最多 6 条，每条最多 300 字（`MAX_STARTERS` / `MAX_STARTER_CHARS`）。
 - `preset/list` 每项带 `starters`。
 
@@ -250,6 +277,6 @@ GUI 预设编辑器「概览」里看「开新会话、用户说第一句话时�
   - `AgentPresets::create_from`：先校验、再占 id、再写盘；校验不过不留目录，写盘失败收回目录。
 - 经网关 `preset/get` / `preset/update` / `tool/catalog` 编辑同一批文件。
 - 每个工具（含各 MCP 服务下的）都能展开看完整描述和参数表：`tool/catalog` 带 `description` / `parameters`。
-- `AgentPresets::update` 整份写下。
+- `AgentPresets::update` 整份写下。名单（`agents`）没动就不传；传了，少了谁只是不再派它。
 - 内置预设写成用户层覆盖，只写改动。
 - 损坏的预设整份重写。

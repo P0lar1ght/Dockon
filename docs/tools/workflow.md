@@ -48,7 +48,7 @@
 - **先后**：子代理按 `SpawnAgent` 到的先后编号，一起起的几个就是脚本里的先后。
 - **并发**：每 run 一个 Semaphore，大小取 `TaskConfig::workflow_max_concurrent_agents`（默认 32）并 clamp 到机器并行度。workflow 的子代理**不走会话限流**（`admission.rs` 对 workflow owner 直接放行），只受这个池约束。
 - **取消**：子代理的 owner 带真实 run id，并共用 run 的 `CancellationToken`。host 循环退出后按 run id 取消并等 20 秒排空。
-- **不递归**：`workflow` 工具在 `depth > 0` 时回 `workflow_depth_exceeded`。宽口径角色（`general-purpose`）的工具集里就有 `workflow`，而 workflow 子代理默认就是这个角色——不挡的话每一层都拿一份全新的 `agent_budget` 与一个全新的并发池，run 级预算正好管不住。
+- **不递归**：`workflow` 工具在 `depth > 0` 时回 `workflow_depth_exceeded`。「通用」的工具集里就有 `workflow`，而 workflow 子代理默认就是它——不挡的话每一层都拿一份全新的 `agent_budget` 与一个全新的并发池，run 级预算正好管不住。
 
 `SpawnAgent` live-lookup `"subagents"`，走 `Subagents::spawn_for_workflow`（返回 `SubagentResult` 原件，失败如实标 `success: false`）。脚本里的 `schema` 编译成 `jsonschema::Validator`（拒外部 `$ref`）拼进 prompt；产出不合约就带错误 `resume_from` 重试一次，再不合约就 `success: false`。
 
@@ -110,7 +110,7 @@ run 归**起它的那一页**（工具调用时的 `exec_ctx`；桌面端每个�
 - `validate_only` 在阻塞线程上跑，带这次的 `agent_budget`：引擎自己起一个运行时，放在 tokio 工作线程上会 panic 并 abort 整个进程。
 - 名字不认识时错误里带上可用的工作流名。
 - 输入宽松读（我们接的模型常这样传）：`source` 漏了 `type` 按唯一出现的键推，给字符串当名字；`args` 是字符串时，里面是 JSON 对象就解开，普通文字当 `{ query, objective }`（同斜杠命令）。
-- `agent()` 没写 `role` 时同 `task`：起 run 那一页的预设有 `general-purpose` 用它，否则用第一个角色；预设没有角色、或写了不存在的角色，那一行直接失败并说清可用的角色 / 怎么补。
+- `agent()` 没写 `role` 时同 `task`：起 run 那一页派得动「通用」（`code`）就用它，否则用它能派的第一个；一个都不派、或写了派不动的，那一行直接失败并说清能派谁 / 怎么补。
 - run 的 `objective` 取 `args.objective` / `args.query`，没有才用脚本描述。
 
 ### code-review

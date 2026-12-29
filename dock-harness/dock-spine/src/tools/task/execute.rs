@@ -7,7 +7,7 @@
 
 use serde::Deserialize;
 
-use crate::agent::presets::AgentPresets;
+use crate::agent::presets::{AgentPresets, WORKSPACE_DIR};
 use crate::names::AGENT_PRESETS;
 use crate::tools::registry::tool_result;
 use dock_base::types::{ToolCall, ToolResult};
@@ -25,7 +25,7 @@ use super::types::{
 use super::{depth_of, Subagents, MAX_SUBAGENT_DEPTH};
 use crate::session::lineage::Seed;
 
-const TASK_PARAMS: &str = r#"{"type":"object","properties":{"prompt":{"type":"string","description":"Complete standalone task. With context empty the child does not see this conversation."},"description":{"type":"string","description":"3-5 word label."},"subagent_type":{"type":"string","description":"Role id, or self to branch yourself (same prompt, tools and model); the enum is the callable set."},"context":{"type":"string","enum":["fork","empty"],"description":"fork = the child starts with this whole conversation so far (cheap: it shares your prompt cache); empty = it starts blank with only the prompt. Default: fork for self, empty for a role. A role with fork keeps your prompt and tools and works under that role on top."},"promote":{"type":"string","description":"An idle or finished agent_id you spawned: turn it into an independent session on its own page instead (asks the user first). prompt and description may be empty strings; other fields are ignored."},"detach":{"type":"boolean","description":"self only: split off an independent session on its own page instead of a subagent. It does not report back; the user takes it over. Asks the user first."},"run_in_background":{"type":"boolean","description":"Default true: returns an agent_id now and notifies you when the turn ends. false only when the next action needs the result."},"model":{"type":"string","description":"Model id from the 可选模型 list for this child only. Omit to use the role file or this session. Works with resume_from (e.g. continue a rate-limited child on another model); not with context fork."},"effort":{"type":"string","description":"Reasoning effort for that model, if it has levels."},"resume_from":{"type":"string","description":"A disposed agent_id: continue its transcript with this prompt."},"reload_roster":{"type":"boolean","description":"Re-read agents/*.yml and return the live role ids, without spawning (omit the spawn fields). Use after writing a new agents/<id>.yml."},"team":{"type":"string","description":"Optional team name. Children you spawn into the same team can send_message each other directly (and see each other in list_agents); without it they only talk to you."}},"required":["prompt","description"]}"#;
+const TASK_PARAMS: &str = r#"{"type":"object","properties":{"prompt":{"type":"string","description":"Complete standalone task. With context empty the child does not see this conversation."},"description":{"type":"string","description":"3-5 word label."},"subagent_type":{"type":"string","description":"Agent id, or self to branch yourself (same prompt, tools and model); the enum is the callable set."},"context":{"type":"string","enum":["fork","empty"],"description":"fork = the child starts with this whole conversation so far (cheap: it shares your prompt cache); empty = it starts blank with only the prompt. Default: fork for self, empty for a role. A role with fork keeps your prompt and tools and works under that role on top."},"promote":{"type":"string","description":"An idle or finished agent_id you spawned: turn it into an independent session on its own page instead (asks the user first). prompt and description may be empty strings; other fields are ignored."},"detach":{"type":"boolean","description":"self only: split off an independent session on its own page instead of a subagent. It does not report back; the user takes it over. Asks the user first."},"run_in_background":{"type":"boolean","description":"Default true: returns an agent_id now and notifies you when the turn ends. false only when the next action needs the result."},"model":{"type":"string","description":"Model id from the 可选模型 list for this child only. Omit to use the role file or this session. Works with resume_from (e.g. continue a rate-limited child on another model); not with context fork."},"effort":{"type":"string","description":"Reasoning effort for that model, if it has levels."},"resume_from":{"type":"string","description":"A disposed agent_id: continue its transcript with this prompt."},"reload_roster":{"type":"boolean","description":"Re-read .dock/presets/*.yml and return the agent ids you can dispatch, without spawning (omit the spawn fields). Use after writing a new one."},"team":{"type":"string","description":"Optional team name. Children you spawn into the same team can send_message each other directly (and see each other in list_agents); without it they only talk to you."}},"required":["prompt","description"]}"#;
 
 const TASK_DESC: &str = "Delegate work to a role from this mode's agents/ roster. \
 The child has its own context and a durable agent_id and stays idle between turns, so a \
@@ -130,15 +130,9 @@ pub(super) async fn run_task(ctx: &cordis::Context, sub: &Subagents, call: ToolC
         }
     };
     if subagent_type.is_empty() {
-        let (agents, presets_root) = caller
-            .get::<AgentPresets>(AGENT_PRESETS)
-            .map(|p| (p.workspace_agents_dir(), p.workspace_presets_dir()))
-            .unwrap_or_else(|| (".dock/presets/<mode>/agents".into(), ".dock/presets".into()));
         return tool_result(
             call,
-            format!(
-                "Error: this Agent mode has no subagents. Add agents/<type>.yml under {agents} (not ~/.dock unless the user asked to save globally). To add a new Agent mode, follow references/presets.md of the dock-harness skill (confirm the draft with the user, then write {presets_root}/<id>/agent.yml, id [a-z0-9][a-z0-9-]*), then /preset apply that id."
-            ),
+            "Error: this agent dispatches no other agents (its `agents` list is empty). Use subagent_type self, or add ids to that list and call again with reload_roster true.",
         );
     }
 
@@ -302,12 +296,15 @@ pub(super) async fn run_task(ctx: &cordis::Context, sub: &Subagents, call: ToolC
 
 /// 角色的文件写坏了：说清是哪个、错在哪。不当成空角色跑——那样连 `read_only` 都没了。
 pub(crate) fn broken_role(ctx: &cordis::Context, role: &str, reason: &str) -> String {
-    let dir = ctx
-        .get::<AgentPresets>(AGENT_PRESETS)
-        .map_or_else(|| "agents".to_string(), |p| p.workspace_agents_dir());
-    format!(
-        "Error: 角色 {role} 的定义写坏了，没法派：{reason}。改好它的文件（项目里的在 {dir}/{role}.yml，全局的在 ~/.dock/presets/ 下同名目录）再派，或换一个角色。"
-    )
+    let presets = ctx.get::<AgentPresets>(AGENT_PRESETS);
+    let file = presets
+        .and_then(|p| p.file_of(role))
+        .filter(|file| file.is_file())
+        .map_or_else(
+            || format!("{WORKSPACE_DIR}/{role}.yml 或 ~/.dock/presets/{role}.yml"),
+            |file| file.display().to_string(),
+        );
+    format!("Error: 角色 {role} 的定义写坏了，没法派：{reason}。改好 {file} 再派，或换一个角色。")
 }
 
 /// 发起这次 `task` 调用的会话身份。

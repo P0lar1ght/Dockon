@@ -206,11 +206,10 @@ JS 脚本目录（同名不覆盖已有）：内置 → `{cwd}/.dock/workflows/<
 
 ## Agent 预设
 
-预设就是「目录 + `agent.yml`」，加一个目录就多一个 Agent，不必改代码。
-覆盖顺序：内置 < `~/.dock/presets/<id>/agent.yml` < 项目
-`.dock/presets/<id>/agent.yml`。`/preset` 打开名册：`n` 新建、`d` 复制、
-`a` 应用、`x` 删除。子代理写在预设的 `agents/<type>.yml`（人设 + 工具
-允许名单），写完在会话里即刻生效。
+一个 `.yml` 文件就是一个 Agent，能直接对话、也能被派，不必改代码。
+覆盖顺序：内置 < `~/.dock/presets/<id>.yml` < 项目
+`.dock/presets/<id>.yml`。`/preset` 打开名册：`n` 新建、`d` 复制、
+`a` 应用、`x` 删除。写完在会话里即刻生效。
 桌面端在侧栏「Agent 预设」页里建和改。
 用户要你新建或改一个预设：照 `presets.md` 来（问清、起草、确认后才写盘），
 那里有全部字段（技能 / MCP 服务 / 行为插件 / hooks 的范围、分组、共享状态、开场示例等）。

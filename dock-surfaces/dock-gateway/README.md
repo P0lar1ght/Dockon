@@ -234,8 +234,8 @@ MCP 服务器向用户要信息（表单 / URL）。网关把提问投影成 `el
 
 - `preset/get`：列表那几项，外加 `name` / `order` / `persona` / `replacePrompt`。
 - `tools`：`null` = 全部已注册工具，`[]` = 不用工具，数组 = 允许名单。
-- `agents[]`：`id` / `name` / `description` / `persona` / `tools` / `replacePrompt` / `listings` / `readOnly` / `keepAlive`；`error` 是角色文件写坏的原因（好的是 `null`）。
-  保存时原样传回、或不带 `error` = 没动它，Dock 留着原文件；`error: null` = 重写。`preset/create` 里带着 `error` 的角色会被拒。
+- `agents[]`：它能派的那几个（各是一个独立的 agent），`id` / `name` / `description` / `persona` / `tools` / `replacePrompt` / `listings` / `readOnly` / `keepAlive`；`error` 是它的文件写坏的原因（好的是 `null`）。
+  保存时原样传回、或不带 `error` = 没动它，Dock 留着原文件；`error: null` = 重写。`preset/create` 里换了 id 又带着 `error` 的会被拒。
 - `skills` / `mcpServers` / `plugins`：`null` = 全部，数组 = 名单（能力 `presetScopes`）。
 - `hooks`：`null` = 默认（跑），`false` = 不跑。
 - `starters`：开场示例（最多 6 条，每条 ≤300 字）；`preset/list` 每项也带。
@@ -244,8 +244,8 @@ MCP 服务器向用户要信息（表单 / URL）。网关把提问投影成 `el
 - `onDemandTools`（预设与 `agents[]` 各一份）：按需工具，写法同上，见 `docs/tools/agent-presets.md`。
   - `null` = 不设名单（全部常驻）；子代理继承预设的。`[]` = 全部常驻。
 - `teams`：子代理分组 `[{ name, members, hub?, note? }]`；`sharedState`：共享状态 `[{ path | memory, owner?, note? }]`（能力 `presetPreview`，见 `docs/tools/agent-presets.md`）。不传 = 保持原样，`null` / `[]` = 不要（内置的有也不要）；按名册校验，不过回 `invalid_params`。
-- `agents[].builtin`：内置预设自带的角色。
-- `path`：落盘的 `agent.yml`；内置没改过为 `null`。
+- `agents[].builtin`：内置的 agent。
+- `path`：它的文件；内置没改过为 `null`。
 - 损坏的预设照样回：`available: false` + `error`。
 - `preset/update`：字段同 `preset/get`，整份写回；盘上只写和下层（内置的 / 用户那份）不一样的几项。
 - `residentTools` 不传（或 `null`）= 保持原样：老客户端整份写回不会把它清掉。
@@ -253,7 +253,10 @@ MCP 服务器向用户要信息（表单 / URL）。网关把提问投影成 `el
 - `onDemandTools` 不传 = 保持原样；`null` = 清掉名单（改回不设）；数组 = 新名单。
 - 按需工具写法不对同样回 `invalid_params`；另外不收会盖住 `search_tool` / `use_tool` 的条目。
 - 内置预设写成 `~/.dock/presets/<id>/` 覆盖层。
-- 名册里去掉的角色删掉它的文件；内置自带的角色删不掉。
+- `agents` 不传 = 名单不动（能力 `flatAgents`；新建时是谁都能派）。没改名单就别传：拿着旧名单整份传回来，
+  会把这期间新加的 agent 挡在外面。没有这个能力的旧 Dock 不传等于删光。
+- 传了：少了谁 = 不再派它，那个 agent 还在；内容变了 = 改那个 agent 本身；没见过的 id = 新建一个。
+  和名单外已有的 agent 重名、写的又不一样，拒。
 - 损坏的预设整份重写。
 - 校验不过回 `invalid_params`、不写盘：名为空、整份替换却没有提示词、角色 id 不合法或重复、图标名不合法。
 - 常驻工具写法不对也回 `invalid_params`：单独的 `*`、中间带 `*`、含空白。

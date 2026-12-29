@@ -2857,14 +2857,12 @@ async fn presets_written_to_disk_mid_session_are_listed_and_usable() {
         .unwrap()
         .as_nanos();
 
-    // 用户层：写 `$DOCK_HOME/presets/<id>/agent.yml`，像模型用 write_file 那样。
+    // 用户层：写 `$DOCK_HOME/presets/<id>.yml`，像模型用 write_file 那样。
     let user_id = format!("disk-user-{tag}");
-    let user_dir = dock_base::config::dock_home()
-        .join("presets")
-        .join(&user_id);
+    let user_dir = dock_base::config::dock_home().join("presets");
     std::fs::create_dir_all(&user_dir).unwrap();
     std::fs::write(
-        user_dir.join("agent.yml"),
+        user_dir.join(format!("{user_id}.yml")),
         "name: 落盘用户预设\npersona: 你是测试预设。\n",
     )
     .unwrap();
@@ -2874,7 +2872,7 @@ async fn presets_written_to_disk_mid_session_are_listed_and_usable() {
         "写进用户层的预设不在列表里：{listed}"
     );
 
-    // 项目层：写进那个项目的 `.dock/presets/<id>/`（模型新建预设的默认落点）。
+    // 项目层：以前的写法 `.dock/presets/<id>/agent.yml` 也还认。
     let project = project_dir("disk-project-preset");
     let project_id = format!("disk-proj-{tag}");
     let preset_dir = project.join(".dock").join("presets").join(&project_id);
@@ -2924,7 +2922,7 @@ async fn presets_written_to_disk_mid_session_are_listed_and_usable() {
 
 /// 预设编辑器：`tool/catalog` 列可选工具（不含 MCP），`preset/get` 给整份定义，
 /// `preset/update` 整份写回（名册增删、工具名单、人设），校验错误回 `invalid_params`；
-/// 内置预设改完成覆盖层（`origin: user`、带文件路径），内置子代理删不掉。
+/// 内置预设改完成覆盖层（`origin: user`、带文件路径）；名单里去掉谁只是不再派它。
 #[tokio::test]
 async fn preset_editor_reads_and_writes_the_whole_definition() {
     let _presets = presets_disk().await;
@@ -2987,7 +2985,11 @@ async fn preset_editor_reads_and_writes_the_whole_definition() {
     assert_eq!(p["agents"][0]["id"], "web");
     assert_eq!(p["agents"][0]["listings"], true);
     assert_eq!(p["agents"][0]["builtin"], false);
-    assert!(p["path"].as_str().unwrap().ends_with("agent.yml"), "{got}");
+    let file = format!("presets/{id}.yml");
+    assert!(p["path"].as_str().unwrap().ends_with(&file), "{got}");
+    // 名单里的是一个独立的 agent：自己也在列表里，能选来直接对话。
+    let web = rpc.call("preset/get", json!({ "id": "web" })).await;
+    assert_eq!(web["result"]["preset"]["persona"], "只查网页", "{web}");
 
     // 整份替换却没有提示词：拒，不写盘。
     let mut bad = body.clone();
@@ -3003,21 +3005,42 @@ async fn preset_editor_reads_and_writes_the_whole_definition() {
     let still = rpc.call("preset/get", json!({ "id": id })).await;
     assert_eq!(still["result"]["preset"]["persona"], "你是研究员。");
 
-    // 内置预设：带内置子代理；删内置子代理被拒；原样保存变成用户层覆盖。
+    // 内置预设：谁都能派；去掉一个就只派剩下的；原样保存变成用户层覆盖。
     let code = rpc.call("preset/get", json!({ "id": "code" })).await;
     let code = code["result"]["preset"].clone();
     assert_eq!(code["origin"], "shipped", "{code}");
     assert!(code["path"].is_null(), "没改过没有文件：{code}");
     let agents = code["agents"].as_array().unwrap().clone();
-    assert!(agents.iter().all(|a| a["builtin"] == true), "{code}");
+    let builtin = |id: &str| agents.iter().find(|a| a["id"] == id).unwrap()["builtin"].clone();
+    assert_eq!(
+        (builtin("explore"), builtin("web")),
+        (json!(true), json!(false))
+    );
     let mut dropped = code.clone();
     dropped["agents"] = json!(agents[1..].to_vec());
-    let refused = rpc
+    let fewer = rpc
         .call("preset/update", json!({ "id": "code", "preset": dropped }))
         .await;
-    assert!(refused.get("error").is_some(), "{refused}");
-    let saved = rpc
+    assert!(fewer.get("error").is_none(), "{fewer}");
+    let sent = |got: &Value| got["result"]["preset"]["agents"].as_array().unwrap().len();
+    let got = rpc.call("preset/get", json!({ "id": "code" })).await;
+    assert_eq!(sent(&got), agents.len() - 1, "{got}");
+    // 不传名单 = 不动它。
+    let mut unsaid = code.clone();
+    unsaid.as_object_mut().unwrap().remove("agents");
+    rpc.call("preset/update", json!({ "id": "code", "preset": unsaid }))
+        .await;
+    let got = rpc.call("preset/get", json!({ "id": "code" })).await;
+    assert_eq!(sent(&got), agents.len() - 1, "{got}");
+    // 整份改回内置的样子：那份文件收掉，又是内置的；改了一处才是用户层覆盖。
+    let same = rpc
         .call("preset/update", json!({ "id": "code", "preset": code }))
+        .await;
+    assert_eq!(same["result"]["preset"]["origin"], "shipped", "{same}");
+    let mut changed = code.clone();
+    changed["description"] = json!("我的说法");
+    let saved = rpc
+        .call("preset/update", json!({ "id": "code", "preset": changed }))
         .await;
     assert_eq!(saved["result"]["preset"]["origin"], "user", "{saved}");
     let restored = rpc.call("preset/delete", json!({ "id": "code" })).await;
@@ -3026,6 +3049,7 @@ async fn preset_editor_reads_and_writes_the_whole_definition() {
     let missing = rpc.call("preset/get", json!({ "id": "nope" })).await;
     assert_eq!(missing["error"]["details"]["code"], "not_found");
     let _ = rpc.call("preset/delete", json!({ "id": id })).await;
+    let _ = rpc.call("preset/delete", json!({ "id": "web" })).await;
 }
 
 /// 预设页的「创建」：`preset/create { preset }` 一次写下整份定义（含技能 / MCP / 插件 /
@@ -3042,6 +3066,7 @@ async fn preset_create_writes_the_whole_definition_and_scopes_survive_old_client
         init["result"]["capabilities"]["presetScopes"], true,
         "{init}"
     );
+    assert_eq!(init["result"]["capabilities"]["flatAgents"], true, "{init}");
     let before = rpc.call("preset/list", json!({})).await["result"]["presets"]
         .as_array()
         .unwrap()
@@ -3059,7 +3084,7 @@ async fn preset_create_writes_the_whole_definition_and_scopes_survive_old_client
         "hooks": false,
         "starters": ["审一下最新的提交", "  "],
         "agents": [
-            { "id": "explore", "description": "只读找代码", "persona": "你只读。",
+            { "id": "finder", "description": "只读找代码", "persona": "你只读。",
               "tools": ["read_file"], "readOnly": true }
         ]
     });
@@ -3079,6 +3104,12 @@ async fn preset_create_writes_the_whole_definition_and_scopes_survive_old_client
         .unwrap()
         .len();
     assert_eq!(still, before, "校验不过不留半成品");
+    // 新建时撞了内置的名、写的又不一样：拒，不顺手改掉内置的那个。
+    let mut clash = body.clone();
+    clash["agents"][0]["id"] = json!("explore");
+    let refused = rpc.call("preset/create", json!({ "preset": clash })).await;
+    let why = refused["error"]["message"].as_str().expect("该拒");
+    assert!(why.contains("explore"), "{why}");
 
     let made = rpc.call("preset/create", json!({ "preset": body })).await;
     let id = made["result"]["preset"]["id"].as_str().unwrap().to_string();
@@ -3108,7 +3139,7 @@ async fn preset_create_writes_the_whole_definition_and_scopes_survive_old_client
     // 老客户端：整份写回但不认识新字段。
     let old = json!({
         "name": "审查员 2", "description": "", "persona": "你审代码。", "tools": null,
-        "agents": [ { "id": "explore", "persona": "你只读。", "readOnly": true } ]
+        "agents": [ { "id": "finder", "persona": "你只读。", "readOnly": true } ]
     });
     let saved = rpc
         .call("preset/update", json!({ "id": id, "preset": old }))
@@ -3137,6 +3168,7 @@ async fn preset_create_writes_the_whole_definition_and_scopes_survive_old_client
         assert!(c[key].is_null(), "{key}: {cleared}");
     }
     let _ = rpc.call("preset/delete", json!({ "id": id })).await;
+    let _ = rpc.call("preset/delete", json!({ "id": "finder" })).await;
 }
 
 /// 常驻工具：`residentTools` 写得进、读得回（预设和子代理各一份）；不带这个字段整份写回
@@ -3355,14 +3387,16 @@ async fn saving_a_shipped_preset_from_a_client_writes_only_the_change() {
         .call("preset/update", json!({ "id": "cordis", "preset": draft }))
         .await;
     assert!(saved.get("error").is_none(), "{saved}");
-    let dir = std::path::PathBuf::from(std::env::var("DOCK_HOME").unwrap())
-        .join("presets")
-        .join("cordis");
-    let raw = std::fs::read_to_string(dir.join("agent.yml")).unwrap();
+    let dir = std::path::PathBuf::from(std::env::var("DOCK_HOME").unwrap()).join("presets");
+    let raw = std::fs::read_to_string(dir.join("cordis.yml")).unwrap();
     let kept: Vec<&str> = raw.lines().filter(|l| !l.starts_with('#')).collect();
     assert_eq!(kept, ["description: 我的说法"], "{raw}");
-    let roles = std::fs::read_dir(dir.join("agents")).unwrap().count();
-    assert_eq!(roles, 0, "没动过的角色不留文件");
+    for untouched in ["code.yml", "explore.yml", "review.yml"] {
+        assert!(
+            !dir.join(untouched).exists(),
+            "{untouched}：没动过的不留文件"
+        );
+    }
     let _ = rpc.call("preset/delete", json!({ "id": "cordis" })).await;
 }
 
@@ -3373,10 +3407,11 @@ async fn a_broken_role_file_survives_saving_the_rest_of_the_preset() {
     let _presets = presets_disk().await;
     isolated_home();
     let home = std::path::PathBuf::from(std::env::var("DOCK_HOME").unwrap());
-    let dir = home.join("presets").join("brokenrole");
-    std::fs::create_dir_all(dir.join("agents")).unwrap();
-    std::fs::write(dir.join("agent.yml"), "name: 甲\ntools: [task]\n").unwrap();
-    let file = dir.join("agents").join("r.yml");
+    let dir = home.join("presets");
+    std::fs::create_dir_all(&dir).unwrap();
+    let agent = dir.join("brokenrole.yml");
+    std::fs::write(&agent, "name: 甲\ntools: [task]\nagents: [r]\n").unwrap();
+    let file = dir.join("r.yml");
     let broken = "name: 审查\nread_only: true\ntools: read_file\n";
     std::fs::write(&file, broken).unwrap();
 
@@ -3398,8 +3433,8 @@ async fn a_broken_role_file_survives_saving_the_rest_of_the_preset() {
         .await;
     assert!(saved.get("error").is_none(), "{saved}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
-    let agent = std::fs::read_to_string(dir.join("agent.yml")).unwrap();
-    assert!(agent.contains("只改了说明"), "{agent}");
+    let written = std::fs::read_to_string(&agent).unwrap();
+    assert!(written.contains("只改了说明"), "{written}");
 
     // 不认识 `error` 的老客户端整份写回，也不能把它盖掉。
     let mut old_client = draft.clone();
@@ -3416,8 +3451,19 @@ async fn a_broken_role_file_survives_saving_the_rest_of_the_preset() {
     assert!(saved.get("error").is_none(), "{saved}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
 
-    // 照着它新建（桌面端「照已有的预设」）：写坏的那个不能变成一个不受限的空角色。
+    // 照着它新建（桌面端「照已有的预设」）：写坏的还是那一个，不会变成一个不受限的空 agent；
+    // 换个 id 带过去的没有原文件，拒。
     let copy = rpc.call("preset/create", json!({ "preset": draft })).await;
+    let copied = copy["result"]["preset"]["id"].as_str().expect("能照着建");
+    let got = rpc.call("preset/get", json!({ "id": copied })).await;
+    assert!(got["result"]["preset"]["agents"][0]["error"].is_string());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+    let _ = rpc.call("preset/delete", json!({ "id": copied })).await;
+    let mut renamed = draft.clone();
+    renamed["agents"][0]["id"] = json!("r-2");
+    let copy = rpc
+        .call("preset/create", json!({ "preset": renamed }))
+        .await;
     let refused = copy["error"]["message"].as_str().expect("该拒");
     assert!(refused.contains("写坏了"), "{refused}");
 
@@ -3434,7 +3480,8 @@ async fn a_broken_role_file_survives_saving_the_rest_of_the_preset() {
     let role = &got["result"]["preset"]["agents"][0];
     assert!(role["error"].is_null(), "{role}");
     assert_eq!(role["tools"], json!(["read_file"]), "{role}");
-    std::fs::remove_dir_all(dir).ok();
+    std::fs::remove_file(agent).ok();
+    std::fs::remove_file(file).ok();
 }
 
 /// AI 辅助写预设（起草 / 润色 / 推荐工具 / 侧聊）已经删掉：四个方法都是未知方法，
@@ -11399,7 +11446,7 @@ async fn preset_preview_builds_the_first_request_without_leaving_a_session() {
         .call(
             "preset/preview",
             json!({ "id": id, "cwd": dir.display().to_string(),
-                    "preset": { "name": "协作预览", "persona": "草稿里的人设。" } }),
+                    "preset": { "name": "协作预览", "persona": "草稿里的人设。", "agents": [] } }),
         )
         .await;
     assert!(

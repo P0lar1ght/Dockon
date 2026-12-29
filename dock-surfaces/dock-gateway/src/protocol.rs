@@ -154,6 +154,9 @@ pub const CAPABILITIES: &[(&str, bool)] = &[
     // `starters`（预设管技能、MCP 服务、行为插件、hooks 的范围和开场示例），`preset/list`
     // 每项带 `starters`；`preset/create { preset }` 一次写下整份定义。
     ("presetScopes", true),
+    // 一个文件一个 agent：`preset/list` 里的都能对话、也都能派；`preset/update` / `create` 的
+    // `agents` 可以不传（名单不动），去掉谁只是不再派它。
+    ("flatAgents", true),
     // `preset/get` / `preset/update` / `preset/create` 带 `teams`（子代理分组：`name` /
     // `members` / `hub?` / `note?`）和 `sharedState`（`path` 或 `memory`、`owner?`、`note?`）；
     // `preset/preview { id?, preset?, cwd?, role?, prompt? }` 拼出第一次采样的完整请求（不发）。

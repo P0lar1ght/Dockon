@@ -506,7 +506,7 @@ async fn empty_roster_with_task_allowed_errors() {
     let home = &h._home;
     std::fs::write(
         home.path().join("solo.yml"),
-        "name: 独\ntools:\n  - task\n  - send_message\n  - list_agents\n  - interrupt_agent\n",
+        "name: 独\nagents: []\ntools:\n  - task\n  - send_message\n  - list_agents\n  - interrupt_agent\n",
     )
     .unwrap();
     let presets = h.root.require::<AgentPresets>(AGENT_PRESETS).unwrap();
@@ -520,7 +520,8 @@ async fn empty_roster_with_task_allowed_errors() {
             arguments: r#"{"prompt":"x","description":"none"}"#.into(),
         })
         .await;
-    assert!(out.content.contains("no subagents"), "{}", out.content);
+    let said = out.content;
+    assert!(said.contains("dispatches no other agents"), "{said}");
 }
 
 #[tokio::test]
@@ -1783,10 +1784,10 @@ async fn task_reads_the_calling_pages_presets() {
         }
     };
     let on_page = reload(page).await;
-    assert!(on_page.contains("for mode cordis"), "{on_page}");
+    assert!(on_page.contains("cordis (创造) can dispatch"), "{on_page}");
     let on_root = reload(h.root.clone()).await;
     assert!(
-        !on_root.contains("for mode cordis"),
+        on_root.contains("code (通用) can dispatch"),
         "根页不该跟着切：{on_root}"
     );
 }
@@ -2043,12 +2044,15 @@ async fn a_refused_revive_leaves_the_child_where_it_was() {
     wait_idle(&sub, &id).await;
     sub.kill(&id);
     wait_done(&sub, &id).await;
-    // 换到没有 explore 角色的预设。
-    h.root
-        .require::<AgentPresets>(AGENT_PRESETS)
-        .unwrap()
-        .pin("minimal")
-        .unwrap();
+    // 换到不派 explore 的预设。
+    std::fs::write(
+        h._home.path().join("solo.yml"),
+        "name: 独\nagents: [review]\n",
+    )
+    .unwrap();
+    let presets = h.root.require::<AgentPresets>(AGENT_PRESETS).unwrap();
+    presets.resync();
+    presets.pin("solo").unwrap();
     let refused = sub.revive(&h.root, &id, "接着说").unwrap_err();
     assert!(refused.contains("explore"), "{refused}");
     assert!(sub.snapshot(&id).is_some(), "被拒之后子代理还得在内存里");
@@ -3448,6 +3452,8 @@ async fn a_role_with_a_broken_file_is_refused_not_run_wide_open() {
     assert!(!presets.current_roster().contains_key("r"));
     assert!(presets.reload_roster_report().contains("not usable"));
     presets.set_persona("solo", "改一下人设".into()).unwrap();
+    assert!(!file.exists(), "旧目录搬成平铺的");
+    let file = presets.file_of("r").unwrap();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
     let err = presets
         .set_subagent_persona("solo", "r", "x".into())

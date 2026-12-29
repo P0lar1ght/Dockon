@@ -65,7 +65,7 @@ pub(super) struct ChildSlot {
     pub failed: AtomicBool,
     /// 停下（空闲或结束）的时刻；在跑时是 `None`。快照的用时算到这里为止。
     pub settled_at: Mutex<Option<Instant>>,
-    /// 常驻角色（`agents/<id>.yml` 的 `keep_alive: true`）：不参与空闲清扫。
+    /// 常驻角色（定义里 `keep_alive: true`）：不参与空闲清扫。
     /// 派活时定下，之后改预设不影响已经在跑的。
     pub keep_alive: AtomicBool,
     /// 上下文占用：这个孩子自己的账（锚点取它自己的会话）。

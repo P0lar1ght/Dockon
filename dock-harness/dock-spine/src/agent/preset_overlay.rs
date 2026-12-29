@@ -128,9 +128,11 @@ mod tests {
                 max_depth: Some(2),
                 checkin: Some(CheckIn::DEFAULT),
             }),
+            delegates: list(),
             agents: Default::default(),
             broken: None,
             origin: PresetOrigin::User,
+            old: None,
             is_role: false,
         }
     }

@@ -16,7 +16,7 @@ use dock_spine::{ToolCall, Tools, TOOLS};
 pub const CHECK_USAGE: &str = "用法：
   dock check plugin <插件目录> [--call <工具名> [<JSON 参数>]] [--pre-execute <工具名> <JSON 参数>]...
   dock check workflow <脚本.js> [--args <JSON>] [--budget <N>]
-  dock check preset <预设目录>";
+  dock check preset <agent 文件 .yml>";
 
 /// `--call` 等一颗工具最多这么久（插件工具可能发 HTTP、等确认）。
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -237,16 +237,16 @@ async fn check_preset(dir: &std::path::Path, out: &mut impl Write) -> i32 {
             Vec::new()
         }
     };
-    let lint = dock_spine::lint_preset_dir(dir, &tools);
+    let lint = dock_spine::lint_preset(dir, &tools);
     let title = if lint.name.is_empty() {
         lint.id.clone()
     } else {
         format!("{}（{}）", lint.id, lint.name)
     };
     let roles = if lint.roles.is_empty() {
-        "没有子代理".to_string()
+        "谁都不派".to_string()
     } else {
-        format!("子代理：{}", lint.roles.join("、"))
+        format!("能派：{}", lint.roles.join("、"))
     };
     if lint.errors.is_empty() {
         let _ = writeln!(out, "✓ 预设 {title} 能加载，{roles}");
@@ -633,20 +633,15 @@ return await agent('读 ' + args?.query, { label: 'a' })"#,
     async fn preset_check_reports_errors_and_likely_mistakes() {
         let dir = tempfile::tempdir().unwrap();
         let _env = dock_base::test_env::scoped().home();
-        let preset = dir.path().join("reviewer");
-        std::fs::create_dir_all(preset.join("agents")).unwrap();
+        let preset = dir.path().join("reviewer.yml");
         std::fs::write(
-            preset.join("agent.yml"),
-            "name: 审查\ntools: [read_file, Read, task]\non_demand_tool: [x]\n\
-             subagents:\n  max_depth: 2\nshared_state:\n  - path: BOARD.md\n",
+            &preset,
+            "name: 审查\ntools: [read_file, Read, task]\non_demand_tool: [x]\nagents: [helper, nobody]\n\
+             skills: []\nsubagents:\n  max_depth: 2\nshared_state:\n  - path: BOARD.md\n",
         )
         .unwrap();
-        std::fs::write(
-            preset.join("agents").join("explore.yml"),
-            "name: e\ndescription: d\npersona: p\ntools: [read_file, send_message]\n\
-             skills: []\nstarters: [问一句]\n",
-        )
-        .unwrap();
+        let helper = dir.path().join("helper.yml");
+        std::fs::write(&helper, "name: 帮手\n").unwrap();
         let (code, out) = run(CheckCmd::Preset {
             dir: preset.clone(),
         })
@@ -656,20 +651,20 @@ return await agent('读 ' + args?.query, { label: 'a' })"#,
         assert!(out.contains("`Read`"), "不存在的工具名：{out}");
         assert!(!out.contains("`read_file` 不是"), "真工具不该报：{out}");
         assert!(!out.contains("`subagents`"), "认识的键不该报：{out}");
-        assert!(!out.contains("`skills`"), "角色也能定技能范围：{out}");
+        assert!(!out.contains("`skills`"), "认识的键不该报：{out}");
+        assert!(out.contains("能派：helper"), "同一目录里的也读：{out}");
+        assert!(out.contains("`nobody`"), "名单里没有的 agent：{out}");
+        assert!(!out.contains("`helper`"), "{out}");
+        assert!(out.contains("没写 description"), "{out}");
         assert!(out.contains("`BOARD.md` 在 git 项目里不共享"), "{out}");
-        assert!(out.contains("`starters` 在这里不起作用"), "{out}");
-        std::fs::write(
-            preset.join("agents").join("explore.yml"),
-            "tools: read_file\n",
-        )
-        .unwrap();
+        std::fs::write(&preset, "tools: read_file\n").unwrap();
         let (code, out) = run(CheckCmd::Preset { dir: preset }).await;
         assert_eq!(code, 1, "{out}");
         assert!(out.contains("派不出去"), "{out}");
     }
 
-    /// 改内置预设只写几项（或只有 `agents/`）是正常写法：叠到内置的上面检查，不说漏了这漏了那。
+    /// 改内置的只写几项是正常写法：叠到内置的上面检查，不说漏了这漏了那。以前的目录写法
+    /// （`agent.yml` + `agents/`）照样能查。
     #[tokio::test]
     async fn a_partial_override_of_a_shipped_preset_checks_clean() {
         let dir = tempfile::tempdir().unwrap();
@@ -692,6 +687,12 @@ return await agent('读 ' + args?.query, { label: 'a' })"#,
         std::fs::write(preset.join("agent.yml"), "persona: 我的规矩\n").unwrap();
         let (code, out) = check().await;
         assert_eq!(code, 0, "{out}");
-        assert!(!out.contains("提醒") && out.contains("编码"), "{out}");
+        assert!(!out.contains("提醒") && out.contains("通用"), "{out}");
+
+        let flat = dir.path().join("explore.yml");
+        std::fs::write(&flat, "persona: 只看测试\n").unwrap();
+        let (code, out) = run(CheckCmd::Preset { dir: flat }).await;
+        assert_eq!(code, 0, "{out}");
+        assert!(!out.contains("提醒") && out.contains("调查"), "{out}");
     }
 }

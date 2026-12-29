@@ -466,7 +466,7 @@ async fn a_delegated_agent_cannot_reach_what_only_the_main_session_gets() {
         .require::<dock_spine::AgentPresets>(dock_spine::AGENT_PRESETS)
         .unwrap();
     presets.pin("code").unwrap();
-    let worker = presets.get("code").unwrap().agents["general-purpose"].clone();
+    let worker = presets.get("code").unwrap().agents["code"].clone();
     let seat = |depth: u32| {
         let ctx = root.isolate(dock_spine::AGENT_PRESETS);
         let mut def = worker.clone();
@@ -843,7 +843,7 @@ async fn install_app_registers_capability_tools_and_mcp_fail_open() {
         .await;
     assert!(
         unknown.content.contains("Unknown subagent type")
-            && unknown.content.contains("general-purpose"),
+            && unknown.content.contains("code, explore, review"),
         "{}",
         unknown.content
     );

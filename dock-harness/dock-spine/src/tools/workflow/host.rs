@@ -24,7 +24,7 @@ use super::schema_contract::{
     SCHEMA_CONTRACT_RETRIES,
 };
 use crate::agent::capability::CapabilityMode;
-use crate::agent::presets::AgentPresets;
+use crate::agent::presets::{AgentPresets, DEFAULT_PRESET_ID};
 use crate::host::settings::ModelOverride;
 use crate::names::{AGENT_PRESETS, SESSIONS, SUBAGENTS};
 use crate::session::log::Sessions;
@@ -601,25 +601,23 @@ impl WorkflowHost {
 
     /// `agent(agent_type:)` → 起它那一页预设里的子代理角色。
     ///
-    /// 没写就同 `task`：有 `general-purpose` 用它，否则用这个预设的第一个角色——写死
-    /// `general-purpose` 的话，没有这个角色的预设（用户自建的常这样）里每个 `agent()` 都以
-    /// `unknown subagent type` 失败。找不到角色现在就报，说清有哪些、怎么办。
+    /// 没写就同 `task`：派得动通用就用它，否则用它能派的第一个——写死通用的话，名单里没有它的
+    /// 预设里每个 `agent()` 都失败。派不动的现在就报，说清有哪些、怎么办。
     fn subagent_type_for(&self, requested: Option<&str>) -> Result<String, HostError> {
         let requested = requested.map(str::trim).filter(|s| !s.is_empty());
         let Some(presets) = self.params.ctx.get::<AgentPresets>(AGENT_PRESETS) else {
             // 没挂预设服务：照旧交给子代理那边去认。
-            return Ok(requested.unwrap_or("general-purpose").to_string());
+            return Ok(requested.unwrap_or(DEFAULT_PRESET_ID).to_string());
         };
         let roster: Vec<String> = presets.current_roster().keys().cloned().collect();
         let Some(chosen) = requested
-            .map(str::to_string)
+            .map(|r| crate::agent::presets::canonical_id(r).to_string())
             .or_else(|| presets.default_role())
         else {
             return Err(HostError::Failed(format!(
-                "当前 Agent 预设「{}」没有子代理角色，工作流的 agent() 派不了活。\
-                 给它加一个角色（{}/<角色>.yml，比如 general-purpose），或换一个有子代理的预设。",
+                "「{}」不派别的 agent（它的 `agents` 是空的），工作流的 agent() 派不了活。\
+                 在它的名单里加上要派的 id，或换一个能派的预设。",
                 presets.current_id(),
-                presets.workspace_agents_dir()
             )));
         };
         if let Some(reason) = presets.broken_role(&chosen) {
@@ -636,7 +634,7 @@ impl WorkflowHost {
                 roster.join("、")
             };
             return Err(HostError::Failed(format!(
-                "当前 Agent 预设「{}」没有子代理角色 {chosen}；可用：{available}",
+                "当前 Agent 预设「{}」不能派 {chosen}；能派的：{available}",
                 presets.current_id(),
             )));
         }

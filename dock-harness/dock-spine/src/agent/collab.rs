@@ -1,6 +1,6 @@
 //! 预设里声明的协作方式：分组（`teams`）与共享状态（`shared_state`）。
 //!
-//! 两样都写在 `agent.yml`，子代理继承所属预设的（[`super::presets::AgentPreset::inherit_scope`]）。
+//! 两样都写在 agent 的文件里，子代理继承所属预设的（[`super::presets::AgentPreset::inherit_scope`]）。
 //! 运行时它们做两件事：
 //! - 渲染成系统提示里的一段 `<collaboration>`（主代理看全貌，组员看自己在哪组、找谁），
 //!   静态、跟着预设走，不随轮次变，前缀缓存不受影响；
@@ -19,7 +19,7 @@ pub const MAIN_OWNER: &str = "main";
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeamDef {
     pub name: String,
-    /// 角色 id（`agents/<id>.yml` 的文件名）。一个角色只能在一组里。
+    /// agent id（它的文件名）。一个角色只能在一组里。
     #[serde(default)]
     pub members: Vec<String>,
     /// 枢纽：组员每一跳的结论直接发给它（它负责汇总、去重）。不写 = 没有枢纽。
@@ -61,6 +61,24 @@ impl SharedState {
 /// `role` 在哪一组（声明里第一组；校验保证最多一组）。
 pub fn team_of<'a>(teams: &'a [TeamDef], role: &str) -> Option<&'a TeamDef> {
     teams.iter().find(|t| t.members.iter().any(|m| m == role))
+}
+
+/// 一个 agent 改了 id：分组成员、枢纽、共享状态的写入人跟着改。回有没有改到。
+pub(super) fn rename(
+    teams: &mut Option<Vec<TeamDef>>,
+    shared: &mut Option<Vec<SharedState>>,
+    from: &str,
+    to: &str,
+) -> bool {
+    let teams = teams.iter_mut().flatten();
+    let in_teams = teams.flat_map(|t| t.members.iter_mut().chain(t.hub.as_mut()));
+    let owners = shared.iter_mut().flatten().filter_map(|s| s.owner.as_mut());
+    let mut hit = false;
+    for id in in_teams.chain(owners).filter(|id| *id == from) {
+        *id = to.to_string();
+        hit = true;
+    }
+    hit
 }
 
 /// 写盘前的校验（GUI / `preset/update` 走这里）：`roles` 是这份预设的子代理 id。

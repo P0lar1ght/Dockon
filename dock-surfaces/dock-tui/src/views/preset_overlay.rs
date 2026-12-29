@@ -2,7 +2,7 @@
 //!
 //! Left: live tools **not yet** in this preset (or role). Right: already
 //! assigned. Single click selects; double-click or Enter adds/removes.
-//! Roles pane edits `agents/<id>.yml` (tools + persona) without YAML-only
+//! Roles pane edits the agents this one can dispatch (each its own file) without YAML-only
 //! workflow. Deferred (`register_deferred` / `search_tool`) tools are badged.
 
 use std::time::{Duration, Instant};
@@ -64,7 +64,7 @@ pub struct CanvasState {
     pub catalog_query: String,
     pub editing_persona: bool,
     pub persona_draft: String,
-    /// When set, dual panes + persona edit this `agents/<id>` role.
+    /// When set, dual panes + persona edit this agent instead.
     pub editing_role: Option<String>,
     /// Roles naming draft (id → name), similar to persona typing.
     pub naming_role: Option<RoleNamingDraft>,
@@ -660,13 +660,13 @@ pub fn on_canvas_char(ctx: &Context, view: &mut PresetView, c: char) -> PresetAc
                 'x' | 'X' | 'd' | 'D' => {
                     let roles = role_ids(ctx, canvas);
                     let Some(role) = roles.get(canvas.roles_sel).cloned() else {
-                        return PresetAction::Flash("没有可删子代理".into());
+                        return PresetAction::Flash("名单里没有人".into());
                     };
                     match presets.delete_subagent(&canvas.id, &role) {
                         Ok(()) => {
                             let next = role_ids(ctx, canvas);
                             canvas.roles_sel = canvas.roles_sel.min(next.len().saturating_sub(1));
-                            PresetAction::Flash(format!("已删除子代理 {role}"))
+                            PresetAction::Flash(format!("不再派 {role}（它自己还在）"))
                         }
                         Err(e) => PresetAction::Flash(e),
                     }
@@ -1010,7 +1010,7 @@ fn paint_naming_draft(buf: &mut Buffer, area: Rect, theme: &Theme, canvas: &Canv
     let title = match (&draft.from, draft.step) {
         (None, RoleNamingStep::Id) => "命名新建 · 角色 id（ascii slug 或 1–16 汉字）",
         (None, RoleNamingStep::Name) => "命名新建 · 显示名",
-        (Some(_), RoleNamingStep::Id) => "改名 · 角色 id（改 id 会迁移 agents/<id>.yml）",
+        (Some(_), RoleNamingStep::Id) => "改名 · 角色 id（它的文件名和提到它的名单跟着改）",
         (Some(_), RoleNamingStep::Name) => "改名 · 显示名",
     };
     let value = match draft.step {
@@ -1071,7 +1071,7 @@ fn render_roles_pane(
         canvas.roles_sel.min(ids.len() - 1)
     };
     let header = format!(
-        "子代理角色 · {} · Enter/双击编辑 · n 命名新建 · m 改名 · x 删除",
+        "子代理角色 · {} · Enter/双击编辑 · n 命名新建 · m 改名 · x 不再派",
         ids.len()
     );
     let rights: Vec<String> = ids
@@ -1096,7 +1096,7 @@ fn render_roles_pane(
         .collect();
     let rows: Vec<PickerRow> = if ids.is_empty() {
         vec![PickerRow {
-            label: "(无角色)",
+            label: "(谁都不派)",
             right_label: "按 n 命名新建",
             selected: true,
         }]
@@ -1167,11 +1167,10 @@ fn paint_identity(
         y = y.saturating_add(1);
     }
     if y < area.y + area.height && canvas.editing_role.is_none() {
-        let ids: Vec<&str> = preset.agents.keys().map(|s| s.as_str()).collect();
-        let line = if ids.is_empty() {
-            "子代理 （无）· Tab 到「角色」增删改".to_string()
-        } else {
-            format!("子代理 {} · Tab 到「角色」", ids.join(" / "))
+        let line = match &preset.delegates {
+            None => "谁都能派 · Tab 到「角色」收窄".to_string(),
+            Some(ids) if ids.is_empty() => "谁都不派 · Tab 到「角色」添加".to_string(),
+            Some(ids) => format!("只派 {} · Tab 到「角色」", ids.join(" / ")),
         };
         buf.set_line(
             area.x,
@@ -1314,14 +1313,12 @@ fn render_tool_pane(
     hits
 }
 
+/// 限定了能派谁的才写出来；不写就是谁都能派。
 fn agent_ids(preset: &AgentPreset) -> String {
-    if preset.agents.is_empty() {
-        String::new()
-    } else {
-        format!(
-            " · {}",
-            preset.agents.keys().cloned().collect::<Vec<_>>().join("/")
-        )
+    match &preset.delegates {
+        None => String::new(),
+        Some(ids) if ids.is_empty() => " · 谁都不派".into(),
+        Some(ids) => format!(" · 只派 {}", ids.join("/")),
     }
 }
 
@@ -1435,9 +1432,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let presets = AgentPresets::load(dir.clone());
         let mode = presets.create().unwrap();
-        let agents_dir = dir.join(&mode.id).join("agents");
-        std::fs::create_dir_all(&agents_dir).unwrap();
-        std::fs::write(agents_dir.join("scout.yml"), "name: scout\npersona: disk\n").unwrap();
+        std::fs::write(dir.join("scout.yml"), "name: scout\npersona: disk\n").unwrap();
         let ctx = Context::new();
         ctx.provide(AGENT_PRESETS, presets).unwrap();
         let mut view = open_canvas(&ctx, &mode.id).unwrap();
@@ -1666,9 +1661,9 @@ mod tests {
             _ => panic!("expected canvas"),
         }
         let action = on_canvas_char(&ctx, &mut view, 'x');
-        assert!(matches!(action, PresetAction::Flash(msg) if msg.contains("已删除子代理")));
+        assert!(matches!(action, PresetAction::Flash(msg) if msg.contains("不再派 scout")));
         if let PresetView::Canvas(c) = &view {
-            assert!(role_ids(&ctx, c).is_empty());
+            assert!(!role_ids(&ctx, c).iter().any(|id| id == "scout"));
         }
     }
 

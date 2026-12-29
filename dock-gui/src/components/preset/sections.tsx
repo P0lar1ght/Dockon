@@ -19,13 +19,14 @@ import {
   Wrench,
   type LucideIcon,
 } from "lucide-react";
+import { store } from "../../dock/store";
 import type { CatalogTool, PresetDetail, PresetDraft, PresetOption, SubagentDraft } from "../../model";
 import { MenuButton } from "../Popover";
 import { ICON_LIBRARY, iconLabel, presetIcon, type IconCategory } from "../presetIcon";
 import { PromptEditor } from "./PromptEditor";
 import { ToolModeSwitch, ToolPicker, type TierControl } from "./ToolPicker";
 import { Field, SectionHeader, Segmented, Switch } from "./ui";
-import { input, inputError, inputLocked, tierLock, tierOf, toolCountLabel, withTier } from "./util";
+import { input, inputError, inputLocked, presetPath, tierLock, tierOf, toolCountLabel, withTier } from "./util";
 
 export interface Errors {
   name?: string;
@@ -181,7 +182,7 @@ export function BasicSection({
         {builtin ? (
           <Field label="覆盖生效位置">
             <div className={`${input} ${inputLocked} flex items-center justify-between text-[12.5px]`}>
-              <span className="truncate">全局覆盖文件：~/.dock/presets/{detail.id}/agent.yml</span>
+              <span className="truncate">全局覆盖文件：{presetPath(detail.id)}</span>
               <span className="shrink-0 rounded-sm border border-[#d1d1d6] bg-white px-2 py-0.5 text-[11px] font-medium text-ink-3">
                 单向覆盖
               </span>
@@ -207,8 +208,8 @@ export function BasicSection({
                   {detail.origin === "project"
                     ? (detail.path ?? "当前项目 (.dock/presets)")
                     : creating
-                      ? "全局：~/.dock/presets/<自动编号>/"
-                      : (detail.path ?? `~/.dock/presets/${detail.id}/`)}
+                      ? `全局：${presetPath("<自动编号>")}`
+                      : (detail.path ?? presetPath(detail.id))}
                 </span>
               </div>
             </Field>
@@ -230,7 +231,7 @@ function StartPicker({ start }: { start: StartFrom }) {
         <span className="text-xs text-ink-4">
           {base
             ? `照「${base.label}」复制提示词、工具、技能、子代理等，再按需改；名字和图标用你填的`
-            : "从空白开始：全部工具、全部技能与 MCP 服务，没有子代理"}
+            : "从空白开始：全部工具、全部技能与 MCP 服务，谁都能派"}
         </span>
       </div>
       <MenuButton
@@ -360,6 +361,7 @@ function agentLook(i: number) {
 }
 
 export function AgentsSection({
+  own,
   draft,
   errors,
   onAdd,
@@ -367,6 +369,8 @@ export function AgentsSection({
   onCopy,
   onRemove,
 }: {
+  /** 正在配的这个的 id：名单里也有它自己，那一条不能在这儿改。 */
+  own: string;
   draft: PresetDraft;
   errors: Errors | null;
   onAdd: () => void;
@@ -378,7 +382,11 @@ export function AgentsSection({
     <>
       <SectionHeader
         title="子代理名册 (Sub-agents)"
-        subtitle="为该 Agent 配置专属派发的子代理。各子代理拥有独立的角色职责、提示词与工具范围"
+        subtitle={
+          store.canFlatAgents()
+            ? "它能派给谁。每一个都是独立的 agent，也能选来直接对话；在这里改它，别处用到它的也跟着变"
+            : "为该 Agent 配置专属派发的子代理。各子代理拥有独立的角色职责、提示词与工具范围"
+        }
         actions={
           <button
             type="button"
@@ -417,7 +425,7 @@ export function AgentsSection({
                     <span className="text-sm font-semibold text-ink">{a.id || "（未命名）"}</span>
                     {a.name && a.name !== a.id && <span className="text-[12.5px] text-ink-3">{a.name}</span>}
                     <span className="rounded-sm bg-[#f2f2f7] px-2 py-0.5 text-[11px] font-medium text-ink-3">
-                      {a.builtin ? "内置角色" : "预设专属"}
+                      {a.builtin ? "内置" : store.canFlatAgents() ? "自定义" : "预设专属"}
                     </span>
                     {a.error && (
                       <span className="rounded-sm bg-[#ff3b3014] px-2 py-0.5 text-[11px] font-medium text-[#ff3b30]">
@@ -457,15 +465,23 @@ export function AgentsSection({
                 <button
                   type="button"
                   onClick={() => onEdit(i)}
-                  className="motion-colors h-7 rounded-md border border-[#d0e4ff] bg-[#eef5ff] px-2.5 text-xs font-semibold text-accent hover:bg-[#e2eeff]"
+                  disabled={a.id !== "" && a.id === own}
+                  title={a.id !== "" && a.id === own ? "这就是它自己：在左边各步里改" : undefined}
+                  className="motion-colors h-7 rounded-md border border-[#d0e4ff] bg-[#eef5ff] px-2.5 text-xs font-semibold text-accent hover:bg-[#e2eeff] disabled:opacity-30 disabled:hover:bg-[#eef5ff]"
                 >
                   {a.error ? "重写" : "编辑"}
                 </button>
                 <button
                   type="button"
                   onClick={() => onRemove(i)}
-                  disabled={a.builtin}
-                  title={a.builtin ? "内置角色删不掉；在预设管理里「恢复内置」可以还原它" : "从名册里删除（保存后生效）"}
+                  disabled={a.builtin && !store.canFlatAgents()}
+                  title={
+                    store.canFlatAgents()
+                      ? "不再派它（保存后生效）；它自己还在"
+                      : a.builtin
+                        ? "内置角色删不掉；在预设管理里「恢复内置」可以还原它"
+                        : "从名册里删除（保存后生效）"
+                  }
                   className="motion-colors flex h-7 items-center rounded-md px-2 text-[#ff3b30] hover:bg-[#ff3b3014] disabled:opacity-30 disabled:hover:bg-transparent"
                 >
                   <Trash2 size={14} />
@@ -502,10 +518,14 @@ export function AgentEditor({
       <div className="flex items-start justify-between border-b border-line-soft pb-4">
         <div className="flex flex-col gap-1">
           <h2 className="text-[19px] font-semibold text-ink">子代理配置：{agent.id || "新子代理"}</h2>
-          <p className="text-[12.5px] text-ink-4">配置子代理在后台运行时的专属身份、系统提示与受控工具面</p>
+          <p className="text-[12.5px] text-ink-4">
+            {store.canFlatAgents() && !agent.fresh
+              ? "它是一个独立的 agent：在这里改了，直接和它对话、别的 agent 派它时都是改过的样子"
+              : "配置子代理在后台运行时的专属身份、系统提示与受控工具面"}
+          </p>
         </div>
         {agent.builtin && (
-          <span className="rounded-md bg-[#0a84ff1a] px-2.5 py-1 text-[11.5px] font-semibold text-accent">内置角色</span>
+          <span className="rounded-md bg-[#0a84ff1a] px-2.5 py-1 text-[11.5px] font-semibold text-accent">内置</span>
         )}
       </div>
 

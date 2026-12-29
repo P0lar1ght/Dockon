@@ -1,4 +1,4 @@
-// 预设图标：内置四个用设计稿的语义图标；自定义预设用它在 agent.yml 里记的 `icon`
+// 预设图标：内置的用设计稿的语义图标；自定义预设用它文件里记的 `icon`
 // （lucide 名，由「新建自定义预设」从图标库选），没记的是圆圈。
 // store 拉到 preset/list 后调 `registerPresetIcons`，之后 `presetIcon(id)` 就认得。
 
@@ -64,7 +64,7 @@ const BY_NAME = new Map(ICON_LIBRARY.map((i) => [i.name, i.icon]));
 const BUILTIN: Record<string, LucideIcon> = { code: Code, cordis: Sparkles, master: Layers };
 let custom: Record<string, LucideIcon> = {};
 
-/** 记下各预设在 agent.yml 里选的图标（认不得的名字忽略）。 */
+/** 记下各预设文件里选的图标（认不得的名字忽略）。 */
 export function registerPresetIcons(presets: { id: string; icon?: string | null }[]) {
   custom = {};
   for (const p of presets) {

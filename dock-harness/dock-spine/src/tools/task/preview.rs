@@ -29,10 +29,7 @@ pub fn preview_role_request(
         .get::<AgentPresets>(AGENT_PRESETS)
         .ok_or_else(|| "预设服务没有挂载".to_string())?;
     let def = presets
-        .current()
-        .agents
-        .get(role)
-        .cloned()
+        .role(role)
         .ok_or_else(|| format!("这个预设没有子代理 {role}"))?;
     if let Some(reason) = &def.broken {
         return Err(format!("子代理 {role} 的定义写坏了：{reason}"));

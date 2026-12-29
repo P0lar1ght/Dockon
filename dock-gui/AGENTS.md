@@ -189,7 +189,8 @@
 - 改 src-tauri 会让 tauri dev 重启整个 App：用户在用时先别改。
 - 重连时订不上的旧订阅要丢掉，不能让它把连接拖死（client.ts open）。
 - 删预设前看 builtin：改过的内置预设删掉是恢复内置，文案要说清楚。
-- 预设编辑器整份写回（preset/update）；内置自带的子代理删不掉。
+- 预设编辑器整份写回（preset/update）；没动过能派谁就不带 `agents`（能力 `flatAgents`，`store.updatePreset` 的 `roster`）。
+- 名单里的都是独立的 agent：去掉谁只是不再派它。旧 Dock 没有这个能力，内置自带的子代理删不掉。
 - 预设在侧栏「Agent 预设」整页里建和改（components/preset/PresetsPage.tsx）。
 - 这一页没有标题行：左栏顶上是预设切换器（PresetSwitcher）+ 新建，下面接 PresetStudio 的分区导航（`sidebarTop`）。
 - 别处要打开它发 `dock:open-presets { id?, create? }`，别往侧栏 / 新对话页加回调。

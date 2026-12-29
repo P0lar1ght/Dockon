@@ -7,9 +7,9 @@
 use serde_json::{json, Value};
 
 use dock_spine::{
-    estimate_text_tokens, is_shipped, preview_first_request, preview_role_request, shipped_roles,
-    AgentPreset, AgentPresets, FirstRequest, LogEvent, PresetEdit, PresetOrigin, Sessions, Tabs,
-    Tools, AGENT_PRESETS, SESSIONS, SETTINGS, TABS, TOOLS,
+    estimate_text_tokens, is_shipped, preview_first_request, preview_role_request, AgentPreset,
+    AgentPresets, FirstRequest, LogEvent, PresetEdit, PresetOrigin, Sessions, Tabs, Tools,
+    AGENT_PRESETS, SESSIONS, SETTINGS, TABS, TOOLS,
 };
 
 use crate::handle::GatewayHandle;
@@ -57,7 +57,7 @@ pub fn create(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError>
             return Err(RpcError::invalid_params("preset 是对象"));
         }
         let made = presets
-            .create_from(parse_edit(body, None)?)
+            .create_from(parse_edit(body, None, &presets)?)
             .map_err(|e| RpcError::app("invalid_params", e))?;
         return Ok(json!({ "preset": summary(made) }));
     }
@@ -99,7 +99,6 @@ pub fn get(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
         .get(id)
         .ok_or_else(|| RpcError::app("not_found", format!("没有预设 {id}")))?;
     let path = presets.file_of(id).map(|p| p.display().to_string());
-    let shipped_roles = shipped_roles(id);
     let agents: Vec<Value> = p
         .agents
         .iter()
@@ -119,7 +118,7 @@ pub fn get(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
                 "model": def.model,
                 "effort": def.effort,
                 "error": def.broken,
-                "builtin": shipped_roles.iter().any(|r| r == role),
+                "builtin": is_shipped(role),
             })
         })
         .collect();
@@ -157,7 +156,7 @@ pub fn update(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError>
         .ok_or_else(|| RpcError::invalid_params("preset is required"))?;
     let presets = service(gateway)?;
     let existing = presets.get(id);
-    let edit = parse_edit(body, existing.as_ref())?;
+    let edit = parse_edit(body, existing.as_ref(), &presets)?;
     let saved = presets
         .update(id, edit)
         .map_err(|e| RpcError::app("invalid_params", e))?;
@@ -252,7 +251,7 @@ pub async fn preview(gateway: &GatewayHandle, params: Value) -> Result<Value, Rp
     }
     let preset = match params.get("preset") {
         Some(body) if body.is_object() => {
-            let edit = parse_edit(body, base.as_ref())?;
+            let edit = parse_edit(body, base.as_ref(), &presets)?;
             base.clone()
                 .unwrap_or_else(|| AgentPreset::new(id.unwrap_or("draft")))
                 .with_edit(edit)
@@ -432,12 +431,20 @@ fn opt_text(v: &Value, key: &str) -> Option<Option<String>> {
 /// `persona` `replacePrompt` `tools` `residentTools` `onDemandTools` `skills`
 /// `mcpServers` `plugins` `hooks` `starters` `teams` `sharedState` `agents[]`。
 ///
+/// `agents[]` 是它能派的那几个 agent：少了谁 = 不再派它（那个 agent 还在），内容变了 = 改那个
+/// agent 本身，没见过的 id = 新建一个。不传 = 名单不动（新建的是谁都能派）——没改名单的客户端
+/// 就该不传，不然这期间新加的 agent 会被挡在名单外面。
+///
 /// 后来加的字段**不传就保持原样**（`existing` 里的；新建时是默认），免得不认识它们的
 /// 老客户端整份写回时把 yml 里配的清掉：`residentTools` / `onDemandTools`（预设和各
 /// 子代理都是）、`skills` / `mcpServers` / `plugins` / `hooks` / `starters` /
 /// `teams` / `sharedState`、子代理的 `keepAlive` / `model` / `effort`。名单字段传 `null` = 不设名单（全部；`onDemandTools` 是全部常驻、子代理
 /// 继承预设的）；`hooks: null` = 默认（跑）。
-fn parse_edit(body: &Value, existing: Option<&AgentPreset>) -> Result<PresetEdit, RpcError> {
+fn parse_edit(
+    body: &Value,
+    existing: Option<&AgentPreset>,
+    presets: &AgentPresets,
+) -> Result<PresetEdit, RpcError> {
     let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).unwrap_or("").to_string();
     let flag = |v: &Value, key: &str| v.get(key).and_then(Value::as_bool).unwrap_or(false);
     // `tools`：不传和 `null` 一样，都是全部工具（这一项从一开始就在）。
@@ -447,14 +454,13 @@ fn parse_edit(body: &Value, existing: Option<&AgentPreset>) -> Result<PresetEdit
     let resident = |v: &Value| -> Result<Option<Vec<String>>, RpcError> {
         Ok(opt_list(v, "residentTools")?.flatten())
     };
-    let existing_role = |role: &str| existing.and_then(|p| p.agents.get(role));
+    let sent = match body.get("agents") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(list)) => Some(list),
+        Some(_) => return Err(RpcError::invalid_params("agents 是数组或 null")),
+    };
     let mut agents: Vec<(String, AgentPreset)> = Vec::new();
-    for a in body
-        .get("agents")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
+    for a in sent.into_iter().flatten() {
         let role = text(a, "id");
         if agents.iter().any(|(r, _)| *r == role) {
             return Err(RpcError::app(
@@ -462,9 +468,11 @@ fn parse_edit(body: &Value, existing: Option<&AgentPreset>) -> Result<PresetEdit
                 format!("子代理 id 重复：{role}"),
             ));
         }
-        let old = existing_role(&role);
+        let old = existing.and_then(|p| p.agents.get(&role).cloned());
+        let old = old.or_else(|| presets.get(&role).filter(|p| p.id == role));
+        let old = old.as_ref();
         // 文件写坏的那个：明说 `error: null` 才是重写一份；原样带回来、或老客户端没这个字段，
-        // 都留着原文件让人改。照着它新建的没有原文件可留，拒——不能变成一个不受限的空角色。
+        // 都留着原文件让人改。换了个 id 带回来的没有原文件可留，拒——不能变成一个不受限的空角色。
         match old.filter(|d| d.broken.is_some()) {
             Some(broken) if a.get("error") != Some(&Value::Null) => {
                 agents.push((role, broken.clone()));
@@ -546,7 +554,7 @@ fn parse_edit(body: &Value, existing: Option<&AgentPreset>) -> Result<PresetEdit
         plugins: opt_list(body, "plugins")?,
         hooks,
         starters,
-        agents,
+        agents: sent.map(|_| agents),
     })
 }
 

@@ -191,7 +191,7 @@ own_registered(ctx, vec![tools.register(
 
 ## 6. 预设与子代理怎么生效
 
-- `"agentPresets"` 每页一份：内置 < `~/.dock/presets/<id>/` < `<项目>/.dock/presets/<id>/`，
+- `"agentPresets"` 每页一份：内置 < `~/.dock/presets/<id>.yml` < `<项目>/.dock/presets/<id>.yml`，
   每次用到都现读盘（会话里写的预设下一次就生效）。它决定系统提示的人设段、工具表的允许名单、
   技能 / MCP / 插件 / hooks 的范围、`task` 能派的角色。
 - `task` 派子代理：`isolate("sessions").isolate("turn").isolate("agentPresets")` 开一个孩子，

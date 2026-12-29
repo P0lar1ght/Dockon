@@ -1081,16 +1081,18 @@ async fn an_unknown_workflow_name_lists_the_available_ones() {
     assert!(out.content.contains("deep-research"), "{}", out.content);
 }
 
-/// 回归：run 的子代理按**起它那一页**的预设找角色。第 1 页的预设没有 `general-purpose`
-/// 而这一页有时，以前报 `unknown subagent type general-purpose`。
+/// 回归：run 的子代理按**起它那一页**的预设找角色。第 1 页的预设不派通用、
+/// 而这一页派时，以前报 `unknown subagent type general-purpose`。
 #[tokio::test]
 async fn workflow_agents_use_the_launching_pages_roster() {
     let (sampler, _peak, _gate) = counting(false);
     let h = boot(sampler, TaskConfig::default()).await;
     let root_presets = h.root.require::<AgentPresets>(AGENT_PRESETS).unwrap();
     let page_presets = root_presets.fork();
-    root_presets.apply("minimal").unwrap();
-    assert!(root_presets.subagent("general-purpose").is_none());
+    std::fs::write(h._home.path().join("solo.yml"), "name: 独\nagents: []\n").unwrap();
+    root_presets.resync();
+    root_presets.apply("solo").unwrap();
+    assert!(root_presets.subagent("code").is_none());
     page_presets.apply("code").unwrap();
     let page = h
         .root
@@ -1127,30 +1129,30 @@ async fn workflow_agents_use_the_launching_pages_roster() {
     assert_eq!(run.status, "complete", "{run:?}");
 }
 
-/// 在测试的用户层写一个预设（不写 `tools` = 全部工具都允许，含 `workflow`），带这些子代理
-/// 角色，并切过去。
+/// 在测试的用户层写一个预设（不写 `tools` = 全部工具都允许，含 `workflow`），只派这几个
+/// agent（各写一份），并切过去。
 fn use_custom_preset(h: &Harness, id: &str, roles: &[&str]) {
-    let dir = h._home.path().join(id);
-    std::fs::create_dir_all(dir.join("agents")).unwrap();
-    std::fs::write(
-        dir.join("agent.yml"),
-        format!("id: {id}\nname: {id}\ndescription: 测试预设\npersona: 测试\n"),
-    )
-    .unwrap();
+    let write = |id: &str, yaml: String| {
+        std::fs::write(h._home.path().join(format!("{id}.yml")), yaml).unwrap();
+    };
+    let list = roles.join(", ");
+    write(
+        id,
+        format!("name: {id}\ndescription: 测试预设\npersona: 测试\nagents: [{list}]\n"),
+    );
     for role in roles {
-        std::fs::write(
-            dir.join("agents").join(format!("{role}.yml")),
+        write(
+            role,
             format!("name: {role}\ndescription: 测试角色\npersona: 测试\n"),
-        )
-        .unwrap();
+        );
     }
     let presets = h.root.require::<AgentPresets>(AGENT_PRESETS).unwrap();
     presets.resync();
     presets.apply(id).unwrap();
-    assert!(presets.subagent("general-purpose").is_none());
+    assert!(presets.subagent("code").is_none());
 }
 
-/// 回归：预设里没有 `general-purpose` 时，`agent()` 没写角色就用这个预设的第一个角色
+/// 回归：预设不派通用时，`agent()` 没写角色就用这个预设的第一个角色
 /// （同 `task`）。以前写死 `general-purpose`，这样的预设里每个 `agent()` 都失败。
 #[tokio::test]
 async fn workflow_agents_fall_back_to_the_presets_first_role() {
@@ -1165,7 +1167,7 @@ async fn workflow_agents_fall_back_to_the_presets_first_role() {
     }
 }
 
-/// 回归：预设一个子代理角色都没有（用户自建的预设常这样）：`agent()` 失败时要说清为什么、
+/// 回归：预设一个都不派（`agents: []`）：`agent()` 失败时要说清为什么、
 /// 怎么办，别只报 `unknown subagent type general-purpose`。写了预设里没有的角色，列出有哪些。
 #[tokio::test]
 async fn workflow_agents_explain_a_missing_role() {
@@ -1180,7 +1182,7 @@ return await agent('x')
     let row = &run.agents[0];
     assert_eq!(row.state, "failed", "{row:?}");
     let why = row.latest_report.clone().unwrap_or_default();
-    assert!(why.contains("没有子代理角色"), "{why}");
+    assert!(why.contains("「no-roles」不派别的 agent"), "{why}");
 
     use_custom_preset(&h, "one-role", &["scout"]);
     let script = r#"
@@ -1378,7 +1380,7 @@ return 'done'
     assert_eq!(row.state, "failed", "{row:?}");
     let reason = row.latest_report.as_deref().unwrap_or("");
     assert!(
-        reason.contains("没有子代理角色") && reason.contains("no-such-role"),
+        reason.contains("不能派") && reason.contains("no-such-role"),
         "失败原因要在行上：{reason:?}"
     );
 }
@@ -2015,10 +2017,9 @@ async fn a_role_can_name_its_own_model() {
     )
     .unwrap();
     use_custom_preset(&h, "models", &["scout", "typo"]);
-    let agents = h._home.path().join("models").join("agents");
     for (role, model) in [("scout", "cheap"), ("typo", "chaep")] {
         std::fs::write(
-            agents.join(format!("{role}.yml")),
+            h._home.path().join(format!("{role}.yml")),
             format!("name: {role}\npersona: p\nmodel: {model}\neffort: low\n"),
         )
         .unwrap();

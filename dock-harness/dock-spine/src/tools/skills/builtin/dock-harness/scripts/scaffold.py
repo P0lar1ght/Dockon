@@ -2,8 +2,7 @@
 """在约定位置生成 Dock 扩展的最小骨架（能通过 `dock check`），已存在就拒绝、不覆盖。
 
 用法：
-  python3 scaffold.py preset   <id>   [--scope project|user] [--dir <项目根>]
-  python3 scaffold.py role     <id>   --preset <预设 id> [--scope ...] [--dir ...]
+  python3 scaffold.py preset   <id>   [--read-only] [--scope project|user] [--dir <项目根>]
   python3 scaffold.py workflow <name> [--scope ...] [--dir ...]
   python3 scaffold.py plugin   <id>   [--scope ...] [--dir ...]
   python3 scaffold.py skill    <name> [--scope ...] [--dir ...]
@@ -43,53 +42,40 @@ def write_new(path: Path, text: str) -> None:
     print(f"✓ 写了 {path}")
 
 
-def preset(root: Path, pid: str) -> Path:
-    if not SLUG.match(pid):
-        fail(f"预设 id {pid!r} 不合法：小写字母、数字、-，字母或数字开头，最长 32")
-    d = root / "presets" / pid
-    if d.exists():
-        fail(f"{d} 已经存在：不覆盖")
-    write_new(
-        d / "agent.yml",
-        f"""# Dock Agent 预设。目录名就是 id（{pid}）。字段见 dock-harness 技能 references/presets.md。
-name: {pid}
-description: 一句话：它擅长什么
-persona: |
-  你是……（身份）。
-  做事方式：……
-  输出：……
-  边界：……
-# tools 不写 = 全部工具；写列表 = 允许名单（只用这台 Dock 的工具名）。
-# 子代理写在 agents/<id>.yml：python3 scaffold.py role <角色 id> --preset {pid}
-""",
-    )
-    (d / "agents").mkdir(exist_ok=True)
-    return d
-
-
-def role(root: Path, rid: str, pid: str) -> Path:
-    if not (SLUG.match(rid) or CJK.match(rid)):
-        fail(f"子代理 id {rid!r} 不合法：ascii slug 或 1–16 个汉字")
-    d = root / "presets" / pid
-    if not (d / "agent.yml").is_file():
-        fail(f"{d}/agent.yml 不存在：先建预设（scaffold.py preset {pid}），或用 --scope 指到它所在那一层")
-    write_new(
-        d / "agents" / f"{rid}.yml",
-        f"""name: {rid}
-description: 一句话职责（主代理按它决定派给谁）
-persona: |
-  你是……。只做……，不做……。
-  用工具查证，读到代码再下结论；回报写文件:行号和依据。
-  阶段进度和自包含的最终结果用 send_message 发给派你的主代理。
+def preset(root: Path, pid: str, read_only: bool) -> Path:
+    if not (SLUG.match(pid) or CJK.match(pid)):
+        fail(f"预设 id {pid!r} 不合法：小写字母、数字、-，字母或数字开头，最长 32；或 1–16 个汉字")
+    old = root / "presets" / pid
+    if old.exists():
+        fail(f"{old} 已经存在（旧写法的目录）：要改它就直接编辑，要新的就换个名字")
+    path = root / "presets" / f"{pid}.yml"
+    tools = (
+        """# 只读：不改项目。bash 只放行只读命令，别的都问用户；派出去的也只读。
+read_only: true
 tools:
   - read_file
   - grep
   - bash
   - send_message
-read_only: true
+"""
+        if read_only
+        else "# tools 不写 = 全部工具；写列表 = 允许名单（只用这台 Dock 的工具名）。\n"
+    )
+    write_new(
+        path,
+        f"""# 一个文件一个 agent，文件名就是 id（{pid}）。能直接对话，也能被派。
+# 字段见 dock-harness 技能 references/presets.md。
+name: {pid}
+description: 一句话：什么活找它（别的 agent 按它决定派不派）
+persona: |
+  你是……（身份）。
+  做事方式：……
+  输出：……
+  边界：……
+{tools}# agents 不写 = 谁都能派；[] = 不派；列表 = 只派这几个（id）。
 """,
     )
-    return d
+    return path
 
 
 def workflow(root: Path, name: str) -> Path:
@@ -193,22 +179,17 @@ description: 做什么 + 什么时候用（用户会怎么说、什么场景）�
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="生成 Dock 扩展的骨架（不覆盖已有文件）")
-    ap.add_argument("kind", choices=["preset", "role", "workflow", "plugin", "skill"])
+    ap.add_argument("kind", choices=["preset", "workflow", "plugin", "skill"])
     ap.add_argument("id")
     ap.add_argument("--scope", choices=["project", "user"], default="project")
     ap.add_argument("--dir", default=".", help="项目根（默认当前目录）")
-    ap.add_argument("--preset", help="role 所属的预设 id")
+    ap.add_argument("--read-only", action="store_true", help="preset：只看不改的")
     a = ap.parse_args()
     project = Path(a.dir).resolve()
     root = root_for(a.scope, project)
     if a.kind == "preset":
-        out = preset(root, a.id)
-        print(f"下一步：填好 agent.yml，sh check.sh preset {out}")
-    elif a.kind == "role":
-        if not a.preset:
-            fail("role 要 --preset <预设 id>")
-        out = role(root, a.id, a.preset)
-        print(f"下一步：填好角色文件，sh check.sh preset {out}；会话里 task(reload_roster: true) 刷新名册")
+        out = preset(root, a.id, a.read_only)
+        print(f"下一步：填好它，sh check.sh preset {out}；会话里 task(reload_roster: true) 刷新名册")
     elif a.kind == "workflow":
         out = workflow(root, a.id)
         print(f"下一步：写好脚本，sh check.sh workflow {out} --args '<JSON>'；之后 /{a.id} 运行")

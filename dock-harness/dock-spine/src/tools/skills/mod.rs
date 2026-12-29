@@ -1706,7 +1706,7 @@ mod tests {
         );
     }
 
-    /// 子代理默认不带目录；`agents/<type>.yml` 开了 `listings: true` 才带。
+    /// 子代理默认不带目录；定义里开了 `listings: true` 才带。
     #[tokio::test]
     async fn child_catalog_is_opt_in() {
         let dir = tempfile::tempdir().unwrap();
