@@ -708,7 +708,7 @@ async fn install_app_registers_capability_tools_and_mcp_fail_open() {
         "cordis 写法不进系统提示: {assembled}"
     );
     assert!(assembled.contains("<agent-preset>"), "{assembled}");
-    assert!(assembled.contains("把交给你的事做完整"), "{assembled}");
+    assert!(assembled.contains("做完再停"), "{assembled}");
     assert!(!assembled.contains("# Agent 预设"), "{assembled}");
     assert!(!assembled.contains("update_goal(objective"), "{assembled}");
     assert!(root.get::<dock_spine::Ask>(dock_spine::ASK).is_some());

@@ -7,7 +7,7 @@
 
 use serde::Deserialize;
 
-use crate::agent::presets::{AgentPresets, WORKSPACE_DIR};
+use crate::agent::presets::{canonical_id, AgentPresets, WORKSPACE_DIR};
 use crate::names::AGENT_PRESETS;
 use crate::tools::registry::tool_result;
 use dock_base::types::{ToolCall, ToolResult};
@@ -124,7 +124,7 @@ pub(super) async fn run_task(ctx: &cordis::Context, sub: &Subagents, call: ToolC
     let subagent_type = {
         let t = input.subagent_type.trim();
         if !t.is_empty() {
-            t.to_string()
+            canonical_id(t).to_string()
         } else {
             default_type(&caller)
         }

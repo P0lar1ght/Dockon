@@ -243,6 +243,8 @@ export function PresetStudio({
   const [restored, setRestored] = useState(false);
   const [base, setBase] = useState<string | null>(null);
   const [baseLoading, setBaseLoading] = useState(false);
+  // 新建时起点那份的名单；`open` = 起点是谁都能派。没动过、又是谁都能派的，创建时就不带名单。
+  const [start, setStart] = useState<{ agents: SubagentDraft[]; open: boolean } | null>(null);
   const [editing, setEditing] = useState<number | null>(null);
   const [picking, setPicking] = useState(false);
   // 子代理工具弹窗：名单空着时停在「自选」而不是「不用工具」（见 modeOf）。
@@ -272,6 +274,7 @@ export function PresetStudio({
       return;
     }
     const blank = await blankDraft();
+    setStart({ agents: blank.agents, open: true });
     setDetail(freshDetail(blank));
     setOriginal(blank);
     setDraft(blank);
@@ -343,7 +346,10 @@ export function PresetStudio({
     setBase(id);
     setBaseLoading(true);
     try {
-      const from = id ? toDraft(await store.getPreset(id)) : await blankDraft();
+      const picked = id ? await store.getPreset(id) : null;
+      const from = picked ? toDraft(picked) : await blankDraft();
+      const agents = from.agents.map((a) => ({ ...a, builtin: false, fresh: true }));
+      setStart({ agents, open: !picked?.delegates });
       setDraft((d) =>
         d
           ? {
@@ -352,7 +358,7 @@ export function PresetStudio({
               icon: d.icon !== BLANK.icon ? d.icon : (from.icon ?? d.icon),
               description: d.description.trim() ? d.description : from.description,
               order: null,
-              agents: from.agents.map((a) => ({ ...a, builtin: false, fresh: true })),
+              agents,
             }
           : d,
       );
@@ -376,7 +382,8 @@ export function PresetStudio({
     setSaving(true);
     try {
       if (creating) {
-        const id = await store.createPresetFrom(draft);
+        const roster = !start?.open || JSON.stringify(draft.agents) !== JSON.stringify(start.agents);
+        const id = await store.createPresetFrom(draft, { roster });
         leave(() => onSaved(id));
         return true;
       }
@@ -437,7 +444,7 @@ export function PresetStudio({
   };
   const copyAgent = (i: number) => {
     const a = draft!.agents[i];
-    const id = copyId(a.id, draft!.agents.map((x) => x.id));
+    const id = copyId(a.id, [...draft!.agents, ...presets].map((x) => x.id));
     patch({ agents: [...draft!.agents, { ...a, id, name: a.name ? `${a.name} 副本` : "", builtin: false, fresh: true }] });
   };
   const removeAgent = (i: number) =>

@@ -1081,7 +1081,7 @@ async fn an_unknown_workflow_name_lists_the_available_ones() {
     assert!(out.content.contains("deep-research"), "{}", out.content);
 }
 
-/// 回归：run 的子代理按**起它那一页**的预设找角色。第 1 页的预设不派通用、
+/// 回归：run 的子代理按**起它那一页**的预设找角色。第 1 页的预设不派编码、
 /// 而这一页派时，以前报 `unknown subagent type general-purpose`。
 #[tokio::test]
 async fn workflow_agents_use_the_launching_pages_roster() {
@@ -1152,7 +1152,7 @@ fn use_custom_preset(h: &Harness, id: &str, roles: &[&str]) {
     assert!(presets.subagent("code").is_none());
 }
 
-/// 回归：预设不派通用时，`agent()` 没写角色就用这个预设的第一个角色
+/// 回归：预设不派编码时，`agent()` 没写角色就用这个预设的第一个角色
 /// （同 `task`）。以前写死 `general-purpose`，这样的预设里每个 `agent()` 都失败。
 #[tokio::test]
 async fn workflow_agents_fall_back_to_the_presets_first_role() {

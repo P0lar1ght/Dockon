@@ -1,9 +1,9 @@
 //! Named `"agentPresets"`: roster + persona + tool allowlist.
 //!
-//! Each mode is a directory: `agent.yml` plus optional `agents/<type>.yml`
-//! (that type's persona + Dock tool allowlist). Layers (later wins): crate
-//! shipped < `~/.dock/presets` < project `.dock/presets`. Legacy `<id>.yml`
-//! still loads. Drop a directory — no code change.
+//! One agent is one file, `<id>.yml` (persona, tool allowlist, whom it may
+//! dispatch). Layers (later wins, field by field): crate shipped <
+//! `~/.dock/presets` < project `.dock/presets`. The old one-directory-per-preset
+//! layout still loads ([`lay_old_dir`]). Drop a file — no code change.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -33,6 +33,8 @@ const PERSONA_OPEN: &str = "<agent-preset>\n";
 const PERSONA_CLOSE: &str = "\n</agent-preset>";
 const BLOCKED: &str = "当前 Agent 预设未包含此工具。用 /preset 调整工具集。";
 const ROSTER_FILE: &str = "roster.yml";
+/// [`ROSTER_FILE`] 占着的名字：agent 叫这个就写到它头上去了。
+const ROSTER_ID: &str = "roster";
 const AGENT_FILE: &str = "agent.yml";
 const AGENTS_DIR: &str = "agents";
 const FILE_HEADER: &str = "# Dock agent 定义：一个文件一个 agent，文件名就是 id（小写字母、数字、-，或 1–16 个汉字）。\n\
@@ -44,8 +46,8 @@ const FILE_HEADER: &str = "# Dock agent 定义：一个文件一个 agent，文�
 /// 项目里放 agent 的地方。写成相对路径：换个目录、换台机器，给模型看的文字不变（前缀缓存）。
 pub(crate) const WORKSPACE_DIR: &str = ".dock/presets";
 
-/// 内置的 agent：id 和它的那份文件。按「能动什么」和「站在哪一边」分，不按主题分：通用把事
-/// 做成，调查把事查清（只读），审查专门挑错（只读）；极简、创造、Master 是通用的变体。
+/// 内置的 agent：id 和它的那份文件。按「能动什么」和「站在哪一边」分，不按主题分：编码把事
+/// 做成，调查把事查清（只读），审查专门挑错（只读）；极简、创造、Master 是编码的变体。
 const SHIPPED: &[(&str, &str)] = &[
     (DEFAULT_PRESET_ID, include_str!("../../presets/code.yml")),
     ("explore", include_str!("../../presets/explore.yml")),
@@ -769,7 +771,7 @@ impl AgentPresets {
             return Err("不能删除内置预设".into());
         }
         // 只删它自己的那份：同在一个旧目录里的别的角色各是各的 agent，不跟着删。
-        remove_file_of(&mut inner, &preset);
+        remove_file_of(&mut inner, &preset)?;
         // 下面还有一层（内置的，或用户那份）就露出来。
         inner.presets = load_inner(inner.user_dir.clone(), inner.project_dir.clone()).presets;
         if !inner.presets.contains_key(&inner.current) {
@@ -891,11 +893,7 @@ impl AgentPresets {
         role_id: &str,
         def: AgentPreset,
     ) -> Result<(), String> {
-        if !valid_agent_type_id(role_id) {
-            return Err(format!(
-                "子代理 id 无效（ascii slug 或 1–16 汉字）: {role_id}"
-            ));
-        }
+        check_id(role_id)?;
         {
             let mut inner = self.inner.lock().unwrap();
             let mode = inner.presets.get(mode_id);
@@ -928,11 +926,7 @@ impl AgentPresets {
         to_id: &str,
         name: String,
     ) -> Result<(), String> {
-        if !valid_agent_type_id(to_id) {
-            return Err(format!(
-                "子代理 id 无效（ascii slug 或 1–16 汉字）: {to_id}"
-            ));
-        }
+        check_id(to_id)?;
         if from == to_id {
             return self.mutate(from, |preset| {
                 preset.name = name;
@@ -952,7 +946,7 @@ impl AgentPresets {
             ..old.clone()
         };
         put_agent(&mut inner, to_id, def, old.origin)?;
-        remove_file_of(&mut inner, &old);
+        remove_file_of(&mut inner, &old)?;
         inner.presets.shift_remove(from);
         // 谁的名单、分组里写着旧 id，跟着改。
         let mut named: Vec<String> = Vec::new();
@@ -1193,7 +1187,7 @@ impl AgentPresets {
     pub fn declared_team(&self, role: &str) -> Option<String> {
         let preset = self.current();
         let teams = preset.teams.as_deref().unwrap_or_default();
-        collab::team_of(teams, role).map(|t| t.name.clone())
+        collab::team_of(teams, canonical_id(role)).map(|t| t.name.clone())
     }
 
     /// 现在派得动的角色。写坏的不在里面，见 [`Self::broken_role`]。
@@ -1368,15 +1362,19 @@ fn editable<'a>(inner: &'a Inner, id: &str) -> Result<&'a AgentPreset, String> {
 }
 
 /// 收掉一个 agent 自己的文件。从旧目录来的，先把那个目录搬成平铺的再删它那份：直接删的话，
-/// 谁能派谁（以前靠目录表示）就跟着变了。
-fn remove_file_of(inner: &mut Inner, preset: &AgentPreset) {
+/// 谁能派谁（以前靠目录表示）就跟着变了。搬不动就什么都不删。
+fn remove_file_of(inner: &mut Inner, preset: &AgentPreset) -> Result<(), String> {
     if let Some(old) = &preset.old {
-        // 搬不动（没权限……）的话下面也删不掉，重读时还在。
-        let _ = flatten(inner, &old.dir);
+        flatten(inner, &old.dir)?;
     }
     let file = file_path(inner, preset);
     let _ = std::fs::remove_file(file.with_extension("toml"));
-    let _ = std::fs::remove_file(file);
+    match std::fs::remove_file(&file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{} 删不掉：{e}", file.display()))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// 把一个 agent 写成 `def` 这样。没改动就不动它的文件；写坏的原样留着。新建的写在 `layer`。
@@ -1417,9 +1415,6 @@ fn names_free(
     agents: &IndexMap<String, AgentPreset>,
 ) -> Result<(), String> {
     for (id, def) in agents.iter().filter(|(id, _)| !known.contains(id)) {
-        if canonical_id(id) != id {
-            return Err(format!("{id} 是 {} 的旧名，换一个 id", canonical_id(id)));
-        }
         let Some(had) = inner.presets.get(id) else {
             continue;
         };
@@ -1561,9 +1556,12 @@ fn check_edit(
         if agents.contains_key(&role) {
             return Err(format!("子代理 id 重复：{role}"));
         }
-        if !valid_agent_type_id(&role) {
-            return Err(format!("子代理 id 无效（ascii slug 或 1–16 汉字）: {role}"));
+        // 没动过的不再查：手写的一份写法过不了编辑器这一关，不该拦着别的 agent 保存。
+        if let Some(had) = had.get(&role).filter(|had| unchanged(had, &def)) {
+            agents.insert(role, had.clone());
+            continue;
         }
+        check_id(&role)?;
         if def.replace_prompt && def.persona.trim().is_empty() {
             return Err(format!(
                 "子代理 {role}：整份替换系统提示时，角色提示词不能为空"
@@ -1738,22 +1736,27 @@ pub fn lint_preset(path: &Path, live_tools: &[String]) -> PresetLint {
     let id = if old_dir && !valid_id(written) {
         preset_id_for_display_name(&presets, written).unwrap_or_else(|| written.to_string())
     } else {
-        canonical_id(written).to_string()
+        written.to_string()
     };
     let mut lint = PresetLint {
         id: id.clone(),
         ..PresetLint::default()
     };
-    if !valid_agent_type_id(&id) {
-        lint.errors.push(format!(
-            "文件名就是 id：{written:?} 不合法（小写字母、数字、-，字母或数字开头，最长 32；或 1–16 个汉字）"
-        ));
+    if let Err(e) = check_id(&id) {
+        lint.errors.push(e);
+        return lint;
     }
     let missing = if old_dir {
         let old = read_old_dir(path);
         let missing = old.is_none();
         if let Some(old) = old {
-            lay_old_dir(&mut presets, &id, old, PresetOrigin::User, &HashSet::new());
+            lay_old_dir(
+                &mut presets,
+                &id,
+                old,
+                PresetOrigin::User,
+                &mut Taken::default(),
+            );
         }
         missing.then(|| format!("{} 里没有 agent.yml", path.display()))
     } else if !path.is_file() {
@@ -2163,68 +2166,113 @@ fn lay(
     presets.insert(id.to_string(), preset);
 }
 
+/// 这一层里已经有主的 id。
+#[derive(Default)]
+struct Taken {
+    /// 平铺的文件。
+    flat: HashSet<String>,
+    /// 旧目录：预设自己的 id，和已经安顿好的角色。
+    dirs: HashSet<String>,
+}
+
 /// 旧目录 `<id>/` 拆成一个个 agent。
 ///
-/// 内置那几个目录里的角色叠到同名的上面（以前就是改它们）；自己建的预设里的角色各成一个，
-/// 重名的前面加上预设 id，预设没写 `agents:` 就补成只能派它们——和以前用起来一样。
+/// 内置那几个目录里的角色叠到同名的上面（以前就是改它们）；自己建的预设里的角色各成一个，预设没写
+/// `agents:` 就补成只能派它们——和以前用起来一样。名字被这一层别的 agent 占了的换一个
+/// （[`names_for`]）：那是两个 agent，不能叠到一起。
 ///
-/// `flat` 是同一层里平铺的那些 id。平铺的和目录说的是同一个，就只看平铺的；目录里的角色和
-/// 平铺的碰巧同名，那是两个 agent（以前就是），角色改叫 `<id>-<角色>`。
+/// 平铺的和目录说的是同一个预设，就只看平铺的。
 fn lay_old_dir(
     presets: &mut IndexMap<String, AgentPreset>,
     id: &str,
     dir: OldDir,
     origin: PresetOrigin,
-    flat: &HashSet<String>,
+    taken: &mut Taken,
 ) {
     let whole = matches!(&dir.agent, Some(Ok(fields)) if overlay::is_whole_copy(fields));
     let shipped = is_shipped(id);
-    // 下面一层的同一个预设拆出来过的：这一层的同名角色是在改它们，不算重名。
+    // 下面一层的同一个预设拆出来过的：这一层的同名角色是在改它们。
     let had = presets.get(id).and_then(|p| p.delegates.clone());
     let lay = |presets: &mut IndexMap<String, AgentPreset>, id: &str, file, written| {
-        if flat.contains(id) {
-            return;
-        }
         lay(presets, id, written, whole, origin);
         presets[id].old = Some(OldFile {
             dir: dir.path.clone(),
             file,
         });
     };
-    if let Some(agent) = dir.agent {
+    if let Some(agent) = dir.agent.filter(|_| !taken.flat.contains(id)) {
         lay(presets, id, dir.path.join(AGENT_FILE), agent);
     }
     let mut own = had.clone().unwrap_or_default();
+    let mut renamed: Vec<(String, String)> = Vec::new();
     for (role, written) in dir.roles {
-        let file = dir.path.join(AGENTS_DIR).join(format!("{role}.yml"));
-        let prefixed = format!("{id}-{role}");
-        if let Some(same) = [&role, &prefixed].into_iter().find(|n| own.contains(n)) {
-            let same = same.clone();
-            lay(presets, &same, file, written);
-            continue;
-        }
-        let clash = if shipped {
-            // 旧名（`general-purpose`）那份是「通用」以前的副本，叠上去会把通用换回旧的。
-            canonical_id(&role) != role || (flat.contains(&role) && !is_shipped(&role))
-        } else {
-            canonical_id(&role) != role || presets.contains_key(&role) || flat.contains(&role)
+        let free = |name: &String| {
+            if taken.flat.contains(name) || taken.dirs.contains(name) {
+                return false;
+            }
+            let mine = had.iter().flatten().any(|n| n == name);
+            mine || !presets.contains_key(name) || (shipped && !is_whole_preset(name))
         };
-        let role = if clash { prefixed } else { role };
-        lay(presets, &role, file, written);
-        own.push(role);
+        let Some(name) = names_for(id, &role).find(free) else {
+            continue;
+        };
+        if name != role {
+            // 改内置角色的那份只写了几项：换了名字，底子还是它。
+            if let Some(base) = parse_shipped(&role).filter(|_| shipped) {
+                let base = AgentPreset {
+                    id: name.clone(),
+                    ..base
+                };
+                presets.entry(name.clone()).or_insert(base);
+            }
+        }
+        let file = dir.path.join(AGENTS_DIR).join(format!("{role}.yml"));
+        lay(presets, &name, file, written);
+        if presets[&name].name == name {
+            presets[&name].name.clone_from(&role);
+        }
+        taken.dirs.insert(name.clone());
+        if !own.contains(&name) {
+            own.push(name.clone());
+        }
+        if name != role {
+            renamed.push((role, name));
+        }
     }
     if let Some(preset) = presets.get_mut(id) {
-        // 加了前缀的，分组和共享状态里写的还是原来的名字。
-        for role in &own {
-            let short = role.strip_prefix(&format!("{id}-")).unwrap_or(role);
-            if short != role && !own.iter().any(|r| r == short) {
-                collab::rename(&mut preset.teams, &mut preset.shared_state, short, role);
-            }
+        // 换了名字的，分组和共享状态里写的还是原来的。
+        for (role, name) in &renamed {
+            collab::rename(&mut preset.teams, &mut preset.shared_state, role, name);
         }
         if !shipped && !own.is_empty() && preset.delegates == had {
             preset.delegates = Some(own);
         }
     }
+}
+
+/// 旧目录 `<preset>/` 里的角色 `role` 现在可以叫什么，按顺序试：本名、加上预设名、再不行（太长、
+/// 掺了汉字、也被占了）用两者算出来的短码。同一个角色每次算出来都一样，几层才对得上。
+fn names_for<'a>(preset: &'a str, role: &'a str) -> impl Iterator<Item = String> + 'a {
+    let coded = (0u32..64).map(move |n| {
+        let head: String = preset.chars().take(23).collect();
+        format!("{head}-{:08x}", short_hash(&format!("{preset}/{role}/{n}")))
+    });
+    [role.to_string(), format!("{preset}-{role}")]
+        .into_iter()
+        .chain(coded)
+        .filter(|name| check_id(name).is_ok())
+}
+
+/// FNV-1a。标准库的 hasher 不保证各版本一样，这个要跨版本、跨机器都算得出同一个。
+fn short_hash(text: &str) -> u32 {
+    text.bytes().fold(0x811c_9dc5, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    })
+}
+
+/// 内置的整份预设，从来不是谁的角色：旧目录里碰巧同名的角色不是在改它们。
+fn is_whole_preset(id: &str) -> bool {
+    is_shipped(id) && !["explore", "review"].contains(&id)
 }
 
 fn parse_shipped(id: &str) -> Option<AgentPreset> {
@@ -2260,6 +2308,11 @@ fn settle(presets: &mut IndexMap<String, AgentPreset>) {
 /// 给每个 agent 算好它能派谁。包括它自己（另起一个同样的）；不包括 Master（它只用在不绑项目
 /// 的会话里）。写坏的也留着，派它时才说得清错在哪。
 fn link(presets: &mut IndexMap<String, AgentPreset>) {
+    for preset in presets.values_mut() {
+        for (old, now) in ALIASES {
+            collab::rename(&mut preset.teams, &mut preset.shared_state, old, now);
+        }
+    }
     let all = everyone(presets);
     for preset in presets.values_mut() {
         preset.agents = preset.of_delegates(&all);
@@ -2353,7 +2406,7 @@ fn load_dir(dir: &Path, origin: PresetOrigin, presets: &mut IndexMap<String, Age
             continue;
         }
         if path.extension().and_then(|e| e.to_str()) == Some("yml")
-            && path.file_stem().and_then(|s| s.to_str()) != Some("roster")
+            && path.file_stem().and_then(|s| s.to_str()) != Some(ROSTER_ID)
         {
             files.push(path);
         }
@@ -2361,34 +2414,50 @@ fn load_dir(dir: &Path, origin: PresetOrigin, presets: &mut IndexMap<String, Age
     files.sort();
     dirs.sort();
     alias_dirs.sort();
+    // 旧名当文件名的（`general-purpose.yml`）以前是一份单独的预设，不是在改现在这个：换个名字留着。
+    let own_name = |name: &str| match check_id(name) {
+        Ok(()) => name.to_string(),
+        Err(_) => format!("{name}-agent"),
+    };
     let files: Vec<(String, PathBuf)> = files
         .into_iter()
         .filter_map(|path| {
-            let id = path
-                .file_stem()?
-                .to_str()
-                .filter(|id| valid_agent_type_id(id))?;
-            Some((canonical_id(id).to_string(), path))
+            let name = path.file_stem()?.to_str()?;
+            Some(own_name(name))
+                .filter(|_| valid_agent_type_id(name))
+                .map(|id| (id, path.clone()))
         })
         .collect();
-    let flat: HashSet<String> = files.iter().map(|(id, _)| id.clone()).collect();
-    for path in dirs.into_iter().chain(alias_dirs) {
-        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        let id = if valid_id(name) {
-            Some(name.to_string())
-        } else {
-            preset_id_for_display_name(presets, name)
-        };
-        if let Some((id, old)) = id.zip(read_old_dir(&path)) {
-            lay_old_dir(presets, &id, old, origin, &flat);
-        }
+    let old_dirs: Vec<(String, OldDir)> = dirs
+        .into_iter()
+        .chain(alias_dirs)
+        .filter_map(|path| {
+            let name = path.file_name()?.to_str()?;
+            let id = if valid_id(name) {
+                Some(own_name(name))
+            } else {
+                preset_id_for_display_name(presets, name)
+            };
+            id.zip(read_old_dir(&path))
+        })
+        .collect();
+    let mut taken = Taken {
+        flat: files.iter().map(|(id, _)| id.clone()).collect(),
+        dirs: old_dirs.iter().map(|(id, _)| id.clone()).collect(),
+    };
+    for (id, old) in old_dirs {
+        lay_old_dir(presets, &id, old, origin, &mut taken);
     }
     for (id, path) in files {
         if let Some(written) = read_fields(&path) {
             let whole = matches!(&written, Ok(fields) if overlay::is_whole_copy(fields));
             lay(presets, &id, written, whole, origin);
+            if path.file_stem().and_then(|s| s.to_str()) != Some(id.as_str()) {
+                presets[&id].old = Some(OldFile {
+                    dir: path.clone(),
+                    file: path,
+                });
+            }
         }
     }
 }
@@ -2401,10 +2470,6 @@ fn preset_id_for_display_name(
     presets: &IndexMap<String, AgentPreset>,
     label: &str,
 ) -> Option<String> {
-    // 「通用」以前叫「编码」，旧目录名还认。
-    if label == "编码" {
-        return Some(DEFAULT_PRESET_ID.into());
-    }
     let mut fallback = None;
     for (id, preset) in presets {
         if preset.name != label {
@@ -2480,7 +2545,7 @@ fn read_toml_preset(path: &Path) -> Option<AgentPreset> {
             .unwrap_or(DEFAULT_PRESET_ID)
             .to_string();
     }
-    if !valid_id(&preset.id) {
+    if !valid_id(&preset.id) || check_id(&preset.id).is_err() {
         return None;
     }
     if preset.name.trim().is_empty() {
@@ -2582,6 +2647,7 @@ fn write_flat(inner: &mut Inner, id: &str) -> Result<(), String> {
 /// 把旧目录 `dir` 里的都写成平铺的，再收掉目录（空了才收：别的文件不是我们的）。
 ///
 /// 一起搬，不只搬改动的那个：谁能派谁以前靠「在谁的目录里」表示，拿走一个，剩下的就认错了。
+/// 全写好了才删旧的；写到一半不行就把写好的撤掉，旧目录原样还在。
 fn flatten(inner: &mut Inner, dir: &Path) -> Result<(), String> {
     let of_dir = |p: &AgentPreset| p.old.clone().filter(|old| old.dir == dir);
     let moving: Vec<(String, OldFile)> = inner
@@ -2589,15 +2655,29 @@ fn flatten(inner: &mut Inner, dir: &Path) -> Result<(), String> {
         .iter()
         .filter_map(|(id, p)| Some((id.clone(), of_dir(p)?)))
         .collect();
-    for (id, old) in moving {
-        if inner.presets[&id].broken.is_some() {
-            // 写坏的写不出来，原文件整个挪过去。
-            let dest = file_path(inner, &inner.presets[&id]);
-            std::fs::rename(&old.file, dest).map_err(|e| e.to_string())?;
+    let mut made: Vec<PathBuf> = Vec::new();
+    for (id, old) in &moving {
+        let dest = file_path(inner, &inner.presets[id]);
+        let wrote = if dest.exists() {
+            Err(format!("{} 已经在了，不盖掉它：先挪开再改", dest.display()))
+        } else if inner.presets[id].broken.is_some() {
+            // 写坏的写不出来，原文件照抄过去。
+            made.push(dest.clone());
+            let copied = std::fs::copy(&old.file, dest);
+            copied.map(drop).map_err(|e| e.to_string())
         } else {
-            write_flat(inner, &id)?;
-            let _ = std::fs::remove_file(&old.file);
+            made.push(dest);
+            write_flat(inner, id)
+        };
+        if let Err(e) = wrote {
+            for file in made {
+                let _ = std::fs::remove_file(file);
+            }
+            return Err(e);
         }
+    }
+    for (id, old) in moving {
+        let _ = std::fs::remove_file(old.file);
         inner.presets[&id].old = None;
     }
     let _ = std::fs::remove_dir(dir.join(AGENTS_DIR));
@@ -2835,6 +2915,24 @@ fn is_cjk(c: char) -> bool {
     )
 }
 
+/// `id` 能不能拿来当一个 agent 的 id（也就是文件名）。
+fn check_id(id: &str) -> Result<(), String> {
+    if !valid_agent_type_id(id) {
+        return Err(format!(
+            "id 无效：{id:?}（小写字母、数字、-，字母或数字开头，最长 32；或 1–16 个汉字）"
+        ));
+    }
+    if id == ROSTER_ID {
+        return Err(format!(
+            "{ROSTER_FILE} 是 Dock 记当前预设用的，agent 不能叫 {id}"
+        ));
+    }
+    match canonical_id(id) {
+        now if now != id => Err(format!("{id} 是 {now} 的旧名，换一个 id")),
+        _ => Ok(()),
+    }
+}
+
 /// Roster role id: ascii slug *or* 1–16 CJK characters (`甲`, `突击`).
 pub(crate) fn valid_agent_type_id(id: &str) -> bool {
     if valid_id(id) {
@@ -2960,8 +3058,8 @@ mod tests {
         assert!(explore.read_only, "没写的跟着内置的");
         assert_eq!(
             presets.get("code").unwrap().name,
-            "通用",
-            "旧副本不盖掉通用"
+            "编码",
+            "旧副本不盖掉编码"
         );
         assert_eq!(
             presets.get("general-purpose").unwrap().id,
@@ -3384,7 +3482,7 @@ mod tests {
         presets.delete(DEFAULT_PRESET_ID).unwrap();
         let restored = presets.get(DEFAULT_PRESET_ID).unwrap();
         assert_eq!(restored.origin, PresetOrigin::Shipped);
-        assert!(restored.persona.contains("把交给你的事做完整"));
+        assert!(restored.persona.contains("做完再停"));
         assert!(!dir.path().join(format!("{}.yml", "code")).is_file());
     }
 
@@ -3511,14 +3609,14 @@ mod tests {
         presets.merge_persona(&mut assembled);
         assert_eq!(assembled.matches(PERSONA_OPEN).count(), 1);
         assert!(assembled.contains("</agent-preset>"));
-        assert!(assembled.contains("把交给你的事做完整"));
+        assert!(assembled.contains("做完再停"));
         // 名册与写路径归 `task` 的 reminder，不再在系统提示里重写一遍。
         assert!(!assembled.contains("send_message"), "{assembled}");
         assert!(!assembled.contains("reload_roster"), "{assembled}");
         assert_eq!(presets.role_label("explore").as_deref(), Some("调查"));
         let hint = presets.subagent_role_hint();
         assert!(hint.contains("explore"), "{hint}");
-        assert!(hint.contains("code (通用)"), "{hint}");
+        assert!(hint.contains("code (编码)"), "{hint}");
         assert!(hint.contains("reload_roster"), "{hint}");
         assert!(hint.contains(" .dock/presets/<id>.yml"), "{hint}");
         assert!(hint.contains("~/.dock/presets"), "{hint}");
@@ -3579,7 +3677,7 @@ mod tests {
         let legacy: AgentPreset = serde_yaml::from_str("name: 探索\npersona: hi\n").unwrap();
         assert!(!legacy.listings, "absent listings must default to false");
 
-        let opted: AgentPreset = serde_yaml::from_str("name: 通用\nlistings: true\n").unwrap();
+        let opted: AgentPreset = serde_yaml::from_str("name: 干活\nlistings: true\n").unwrap();
         assert!(opted.listings);
         assert!(opted.clone().listings);
 
@@ -4334,7 +4432,7 @@ mod tests {
         .unwrap();
         let presets =
             AgentPresets::load_layers(home.path().to_path_buf(), Some(proj.path().to_path_buf()));
-        // 旧目录里改的是内置的审查：叠到那一份上，通用自己没动。
+        // 旧目录里改的是内置的审查：叠到那一份上，编码自己没动。
         let review = presets.get("review").unwrap();
         assert_eq!(review.origin, PresetOrigin::Project);
         assert!(review.read_only, "没写的跟着内置的");
@@ -4451,6 +4549,182 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("review"), "{err}");
         assert!(presets.get("review").unwrap().read_only);
+    }
+
+    /// 旧目录拆开时，两个 agent 不能叠成一个，也不能起一个读不回来的名字：重名的、太长的、掺汉字的、
+    /// 占了 Dock 自己文件名的，都换一个；搬成平铺的再读，一个不少、谁能派谁不变。
+    ///
+    /// 回归：以前一律叫 `<预设>-<角色>`，不管合不合法、有没有人占；搬完就少几个，或盖掉别人的，
+    /// 叫 `roster` 的还会盖掉记当前预设的 `roster.yml`。
+    #[test]
+    fn splitting_old_directories_never_merges_or_loses_an_agent() {
+        let home = tempfile::tempdir().unwrap();
+        let at = |path: &str| home.path().join(path);
+        let long = "a-rather-long-preset-name";
+        let files = [
+            ("alpha/agent.yml", "name: 甲组"),
+            ("alpha/agents/审查员.yml", "persona: 甲组的审查员"),
+            ("alpha/agents/scan.yml", "persona: 甲组的扫描"),
+            (
+                "beta/agent.yml",
+                "name: 乙组\nteams: [{name: 组, members: [审查员, explore]}]",
+            ),
+            ("beta/agents/审查员.yml", "persona: 乙组的审查员"),
+            ("beta/agents/explore.yml", "persona: 乙组的调查"),
+            ("beta/agents/roster.yml", "persona: 点名的"),
+            ("beta-explore.yml", "persona: 本来就叫这个"),
+            ("scan/agent.yml", "persona: 单独的扫描预设"),
+            (&format!("{long}/agent.yml"), "name: 长名"),
+            (&format!("{long}/agents/explore.yml"), "persona: 长名的调查"),
+            ("code/agents/explore.yml", "persona: 编码的调查"),
+            ("cordis/agents/explore.yml", "persona: 创造的调查"),
+            ("code/agents/minimal.yml", "persona: 叫极简的角色"),
+            ("roster/agent.yml", "persona: 叫 roster 的预设"),
+            ("general-purpose.yml", "persona: 单独的一份"),
+        ];
+        for (path, text) in &files {
+            std::fs::create_dir_all(at(path).parent().unwrap()).unwrap();
+            std::fs::write(at(path), format!("{text}\n")).unwrap();
+        }
+        std::fs::write(at("roster.yml"), "current: beta\n").unwrap();
+        let load = || AgentPresets::load(home.path().to_path_buf());
+        let seen = |p: &AgentPresets| -> Vec<(String, String, Vec<String>)> {
+            let agents = p.list().into_iter().filter(|a| !a.builtin());
+            agents
+                .map(|a| {
+                    (
+                        a.id.clone(),
+                        a.persona.clone(),
+                        a.agents.into_keys().collect(),
+                    )
+                })
+                .collect()
+        };
+        let presets = load();
+        let before = seen(&presets);
+        for (_, text) in &files {
+            let Some(persona) = text.strip_prefix("persona: ") else {
+                continue;
+            };
+            let found = before.iter().filter(|a| a.1 == persona).count();
+            assert_eq!(found, 1, "{persona}：{before:?}");
+        }
+        for (id, ..) in &before {
+            check_id(id).unwrap();
+        }
+        let beta = presets.get("beta").unwrap();
+        let personas: HashSet<&str> = beta.agents.values().map(|a| a.persona.as_str()).collect();
+        let want = ["乙组的审查员", "乙组的调查", "点名的"];
+        assert_eq!(personas, HashSet::from(want), "只派它自己那几个");
+        let named: HashSet<&str> = beta.agents.values().map(|a| a.name.as_str()).collect();
+        assert!(
+            named.contains("审查员"),
+            "换了 id，名字还是原来的：{named:?}"
+        );
+        for member in &beta.teams.as_ref().unwrap()[0].members {
+            assert!(beta.agents.contains_key(member), "分组跟着改：{member}");
+        }
+        let borrowed = before.iter().find(|a| a.1 == "创造的调查").unwrap();
+        let borrowed = presets.get(&borrowed.0).unwrap();
+        assert!(borrowed.read_only, "只写了几项的，底子还是内置的调查");
+        assert_eq!(presets.get("code").unwrap().origin, PresetOrigin::Shipped);
+
+        // 每个目录都搬一遍，再读回来。
+        for (id, ..) in &before {
+            presets
+                .set_persona(id, presets.get(id).unwrap().persona)
+                .unwrap();
+        }
+        let dirs = std::fs::read_dir(home.path()).unwrap().flatten();
+        let left: Vec<_> = dirs.filter(|e| e.path().is_dir()).collect();
+        assert!(left.is_empty(), "{left:?}");
+        assert!(!at("general-purpose.yml").exists());
+        assert_eq!(seen(&load()), before);
+        assert_eq!(load().current_id(), "beta", "`roster.yml` 没被盖掉");
+    }
+
+    /// 搬到一半不行：旧目录原样留着，写好的几份撤掉，别人的文件不动。
+    #[test]
+    fn a_failed_move_leaves_the_old_directory_as_it_was() {
+        let home = tempfile::tempdir().unwrap();
+        let at = |path: &str| home.path().join(path);
+        std::fs::create_dir_all(at("lab/agents")).unwrap();
+        std::fs::write(at("lab/agent.yml"), "name: 实验\n").unwrap();
+        for role in ["a", "b"] {
+            std::fs::write(at(&format!("lab/agents/{role}.yml")), "name: 旧\n").unwrap();
+        }
+        let presets = AgentPresets::load(home.path().to_path_buf());
+        // 读过之后，别的进程在要写的地方放了一份。
+        std::fs::write(at("b.yml"), "name: 别人的\n").unwrap();
+        assert!(presets.set_persona("a", "改".into()).is_err());
+        assert!(presets.delete("b").is_err());
+        assert!(!at("a.yml").exists() && !at("lab.yml").exists());
+        assert!(at("lab/agent.yml").is_file() && at("lab/agents/a.yml").is_file());
+        assert!(at("lab/agents/b.yml").is_file());
+        assert_eq!(
+            std::fs::read_to_string(at("b.yml")).unwrap(),
+            "name: 别人的\n"
+        );
+    }
+
+    /// Dock 自己用的名字和旧名都不能拿来起新 agent：前者写到 `roster.yml` 头上，后者读回来就成了
+    /// 现在那个。
+    #[test]
+    fn reserved_ids_are_refused_everywhere() {
+        let home = tempfile::tempdir().unwrap();
+        let presets = AgentPresets::load(home.path().to_path_buf());
+        let made = presets.create_custom("甲", None, "", None).unwrap();
+        for id in ["roster", "general-purpose"] {
+            let new = || AgentPreset::new(id);
+            assert!(presets.upsert_subagent(&made.id, id, new()).is_err());
+            let renamed = presets.rename_subagent(&made.id, &made.id, id, "乙".into());
+            assert!(renamed.is_err(), "{id}");
+            let mut edit = scoped_edit();
+            edit.agents = Some(vec![(id.into(), new())]);
+            assert!(presets.create_from(edit.clone()).is_err());
+            assert!(presets.update(&made.id, edit).is_err());
+        }
+        assert_eq!(
+            AgentPresets::load(home.path().to_path_buf()).list().len(),
+            presets.list().len()
+        );
+    }
+
+    /// 分组里写着旧名：读出来就是现在的 id，派它照样自动入组。
+    #[test]
+    fn teams_that_say_the_old_name_still_work() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join("code.yml"),
+            "teams: [{name: 组, hub: general-purpose, members: [general-purpose, explore]}]\n\
+             shared_state: [{memory: n, owner: general-purpose}]\n",
+        )
+        .unwrap();
+        let presets = AgentPresets::load(home.path().to_path_buf());
+        let code = presets.get("code").unwrap();
+        assert_eq!(code.teams.as_ref().unwrap()[0].members, ["code", "explore"]);
+        assert_eq!(
+            code.shared_state.as_ref().unwrap()[0].owner.as_deref(),
+            Some("code")
+        );
+        for name in ["code", "general-purpose"] {
+            assert_eq!(presets.declared_team(name).as_deref(), Some("组"), "{name}");
+        }
+        presets.update("code", edit_of(&code)).unwrap();
+    }
+
+    /// 别处有一份手写的过不了编辑器的校验，不拦着这个保存。
+    #[test]
+    fn another_agents_odd_file_does_not_block_saving() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("odd.yml"), "resident_tools: ['*']\n").unwrap();
+        let presets = AgentPresets::load(home.path().to_path_buf());
+        let mut edit = edit_of(&presets.get("code").unwrap());
+        edit.description = "改".into();
+        presets.update("code", edit.clone()).unwrap();
+        edit.agents = None;
+        edit.description = "再改".into();
+        assert_eq!(presets.update("code", edit).unwrap().description, "再改");
     }
 
     /// 新建时写的角色和已有的 agent 撞了名：一样就用它，不一样就拒，不悄悄改掉别人的。
@@ -4658,7 +4932,7 @@ mod tests {
         assert!(patrol.agents["查"].broken.is_some(), "{patrol:?}");
     }
 
-    /// 没点名派谁时用通用；它写坏了就报它，不悄悄换成别的。
+    /// 没点名派谁时用编码；它写坏了就报它，不悄悄换成别的。
     #[test]
     fn the_default_role_is_not_swapped_when_it_is_broken() {
         let home = tempfile::tempdir().unwrap();

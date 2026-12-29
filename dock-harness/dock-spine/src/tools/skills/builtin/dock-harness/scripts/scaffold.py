@@ -45,6 +45,8 @@ def write_new(path: Path, text: str) -> None:
 def preset(root: Path, pid: str, read_only: bool) -> Path:
     if not (SLUG.match(pid) or CJK.match(pid)):
         fail(f"预设 id {pid!r} 不合法：小写字母、数字、-，字母或数字开头，最长 32；或 1–16 个汉字")
+    if pid in ("roster", "general-purpose"):
+        fail(f"{pid} 是 Dock 自己用的名字，换一个")
     old = root / "presets" / pid
     if old.exists():
         fail(f"{old} 已经存在（旧写法的目录）：要改它就直接编辑，要新的就换个名字")

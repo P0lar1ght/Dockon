@@ -601,7 +601,7 @@ impl WorkflowHost {
 
     /// `agent(agent_type:)` → 起它那一页预设里的子代理角色。
     ///
-    /// 没写就同 `task`：派得动通用就用它，否则用它能派的第一个——写死通用的话，名单里没有它的
+    /// 没写就同 `task`：派得动编码就用它，否则用它能派的第一个——写死编码的话，名单里没有它的
     /// 预设里每个 `agent()` 都失败。派不动的现在就报，说清有哪些、怎么办。
     fn subagent_type_for(&self, requested: Option<&str>) -> Result<String, HostError> {
         let requested = requested.map(str::trim).filter(|s| !s.is_empty());

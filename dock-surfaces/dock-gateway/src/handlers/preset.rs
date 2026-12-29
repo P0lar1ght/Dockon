@@ -91,7 +91,7 @@ pub fn delete(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError>
 /// `preset/get { id }`：一个预设的完整定义，给编辑器用。损坏的预设 `available: false`，
 /// `error` 是解析错误，`path` 是它的文件（客户端可以让用户去外部编辑器改）。
 /// `skills` / `mcpServers` / `plugins`：`null` = 全部，数组 = 名单；`hooks`：`null` = 默认
-/// （跑），`false` = 不跑。
+/// （跑），`false` = 不跑。`delegates`：能派谁，`null` = 谁都能派（`agents[]` 是照它算出来的）。
 pub fn get(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
     let id = id_param(&params)?;
     let presets = service(gateway)?;
@@ -141,6 +141,7 @@ pub fn get(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
         json!(p.shared_state.clone().unwrap_or_default()),
     );
     obj.insert("agents".into(), json!(agents));
+    obj.insert("delegates".into(), json!(p.delegates));
     obj.insert("path".into(), json!(path));
     Ok(json!({ "preset": item }))
 }

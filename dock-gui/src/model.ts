@@ -169,6 +169,8 @@ export interface PresetDetail extends PresetDraft {
   builtin: boolean;
   available: boolean;
   error: string | null;
+  /** 能派谁；`null` = 谁都能派。旧 Dock 不带。 */
+  delegates?: string[] | null;
   /** 它的文件；内置没改过为 null。 */
   path: string | null;
 }

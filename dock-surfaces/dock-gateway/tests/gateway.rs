@@ -3025,6 +3025,9 @@ async fn preset_editor_reads_and_writes_the_whole_definition() {
     let sent = |got: &Value| got["result"]["preset"]["agents"].as_array().unwrap().len();
     let got = rpc.call("preset/get", json!({ "id": "code" })).await;
     assert_eq!(sent(&got), agents.len() - 1, "{got}");
+    let listed = got["result"]["preset"]["delegates"].as_array();
+    assert_eq!(listed.map(Vec::len), Some(agents.len() - 1), "{got}");
+    assert!(code["delegates"].is_null(), "没限定过：{code}");
     // 不传名单 = 不动它。
     let mut unsaid = code.clone();
     unsaid.as_object_mut().unwrap().remove("agents");

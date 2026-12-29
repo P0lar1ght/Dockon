@@ -88,7 +88,7 @@ return {
 | 选项 | 说明 |
 | --- | --- |
 | `label` / `title` | 它是谁 / 它在做什么。都给用户看，并行的要各写各的 |
-| `role` | 派哪个 agent（id，如 `explore`、`review`），得是当前预设能派的；不写用通用 |
+| `role` | 派哪个 agent（id，如 `explore`、`review`），得是当前预设能派的；不写用编码 |
 | `model` / `effort` | 用哪个模型（对话开头「可选模型」里的 id）/ 推理强度。`model` 写成一串 `['a', 'b']`：前一个被限流就换下一个接着做。不写用起 run 时给的 `model`，再没有用角色文件的，最后跟会话 |
 | `access` | `read-only` `read-write` `execute` `all`。读写和执行互不包含。只看不改的一律写 `read-only` |
 | `schema` | 要它交回的 JSON Schema。不合格会让它重交一次 |

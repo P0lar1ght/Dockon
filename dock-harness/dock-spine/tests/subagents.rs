@@ -235,7 +235,7 @@ async fn unknown_type_lists_roster() {
 ///
 /// `task` 的 enum 按**页面**给（`reload_roster` 也一样），但 spawn 的校验跑在
 /// 协调器的后台 task 里：tokio 的 task-local 传不进那个 task，于是退回根，
-/// 根的 code 只有三个通用角色 —— 页面自己的角色一律 "Unknown subagent type"。
+/// 根的 code 只有内置的几个 —— 页面自己的角色一律 "Unknown subagent type"。
 #[tokio::test]
 async fn spawn_validates_against_the_calling_pages_roster() {
     let h = boot(Arc::new(LastUser)).await;
@@ -1787,7 +1787,7 @@ async fn task_reads_the_calling_pages_presets() {
     assert!(on_page.contains("cordis (创造) can dispatch"), "{on_page}");
     let on_root = reload(h.root.clone()).await;
     assert!(
-        on_root.contains("code (通用) can dispatch"),
+        on_root.contains("code (编码) can dispatch"),
         "根页不该跟着切：{on_root}"
     );
 }

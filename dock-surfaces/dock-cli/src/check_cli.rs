@@ -687,7 +687,7 @@ return await agent('读 ' + args?.query, { label: 'a' })"#,
         std::fs::write(preset.join("agent.yml"), "persona: 我的规矩\n").unwrap();
         let (code, out) = check().await;
         assert_eq!(code, 0, "{out}");
-        assert!(!out.contains("提醒") && out.contains("通用"), "{out}");
+        assert!(!out.contains("提醒") && out.contains("编码"), "{out}");
 
         let flat = dir.path().join("explore.yml");
         std::fs::write(&flat, "persona: 只看测试\n").unwrap();

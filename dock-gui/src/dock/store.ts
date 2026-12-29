@@ -1448,8 +1448,8 @@ export class DockStore {
    * 新建自定义预设，一次写下整份定义（写 ~/.dock/presets）；回新预设的 id。
    * 校验不过 Dock 什么都不留，抛它给的原因。老网关先建再整份写回。
    */
-  createPresetFrom = async (preset: PresetDraft): Promise<string> => {
-    const body = { ...preset, agents: preset.agents.map(({ builtin: _b, fresh: _f, ...a }) => a) };
+  createPresetFrom = async (preset: PresetDraft, { roster = true } = {}): Promise<string> => {
+    const body = this.presetBody(preset, roster);
     if (!this.canPresetScopes()) {
       const id = await this.createPreset(preset.name.trim(), preset.icon ?? "rocket", null);
       await this.updatePreset(id, preset);
@@ -1490,14 +1490,18 @@ export class DockStore {
   canFlatAgents = () => !!this.client.capabilities.flatAgents;
 
   /**
-   * 整份写回；内置预设写成用户层覆盖。校验不过抛 Dock 给的原因。`roster: false` = 没动过能派谁，
-   * 不带名单——不然这期间新加的 agent 会被旧名单挡在外面。老 Dock 不带 = 删光，照旧总带。
+   * 传给 Dock 的整份。`roster: false` = 没动过能派谁，不带名单——不然这期间新加的 agent 会被旧名单
+   * 挡在外面。老 Dock 不带 = 删光，照旧总带。
    */
-  updatePreset = async (id: string, preset: PresetDraft, { roster = true } = {}) => {
+  private presetBody(preset: PresetDraft, roster: boolean) {
     const { agents, ...rest } = preset;
-    const sent = agents.map(({ builtin: _b, fresh: _f, ...a }) => a);
-    const body = roster || !this.canFlatAgents() ? { ...rest, agents: sent } : rest;
-    await this.client.call("preset/update", { id, preset: body });
+    if (!roster && this.canFlatAgents()) return rest;
+    return { ...rest, agents: agents.map(({ builtin: _b, fresh: _f, ...a }) => a) };
+  }
+
+  /** 整份写回；内置预设写成用户层覆盖。校验不过抛 Dock 给的原因。`roster` 见 [`presetBody`]。 */
+  updatePreset = async (id: string, preset: PresetDraft, { roster = true } = {}) => {
+    await this.client.call("preset/update", { id, preset: this.presetBody(preset, roster) });
     await this.refreshPresets();
   };
 

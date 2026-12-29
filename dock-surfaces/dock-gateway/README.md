@@ -245,6 +245,7 @@ MCP 服务器向用户要信息（表单 / URL）。网关把提问投影成 `el
   - `null` = 不设名单（全部常驻）；子代理继承预设的。`[]` = 全部常驻。
 - `teams`：子代理分组 `[{ name, members, hub?, note? }]`；`sharedState`：共享状态 `[{ path | memory, owner?, note? }]`（能力 `presetPreview`，见 `docs/tools/agent-presets.md`）。不传 = 保持原样，`null` / `[]` = 不要（内置的有也不要）；按名册校验，不过回 `invalid_params`。
 - `agents[].builtin`：内置的 agent。
+- `delegates`：能派谁的名单，`null` = 谁都能派。`agents[]` 就是照它算出来的。只读，改名单走 `agents`。
 - `path`：它的文件；内置没改过为 `null`。
 - 损坏的预设照样回：`available: false` + `error`。
 - `preset/update`：字段同 `preset/get`，整份写回；盘上只写和下层（内置的 / 用户那份）不一样的几项。
@@ -252,7 +253,7 @@ MCP 服务器向用户要信息（表单 / URL）。网关把提问投影成 `el
 - `skills` / `mcpServers` / `plugins` / `hooks` / `starters` 不传 = 保持原样；传 `null` = 回到默认（全部 / 跑 / 没有）。
 - `onDemandTools` 不传 = 保持原样；`null` = 清掉名单（改回不设）；数组 = 新名单。
 - 按需工具写法不对同样回 `invalid_params`；另外不收会盖住 `search_tool` / `use_tool` 的条目。
-- 内置预设写成 `~/.dock/presets/<id>/` 覆盖层。
+- 内置预设写成 `~/.dock/presets/<id>.yml` 覆盖层。
 - `agents` 不传 = 名单不动（能力 `flatAgents`；新建时是谁都能派）。没改名单就别传：拿着旧名单整份传回来，
   会把这期间新加的 agent 挡在外面。没有这个能力的旧 Dock 不传等于删光。
 - 传了：少了谁 = 不再派它，那个 agent 还在；内容变了 = 改那个 agent 本身；没见过的 id = 新建一个。

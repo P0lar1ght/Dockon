@@ -168,7 +168,7 @@
 一个文件一个 agent，文件名就是 id（小写字母、数字、`-`，或 1–16 个汉字）。
 
 - 层：内置 < `~/.dock/presets/<id>.yml` < 项目 `.dock/presets/<id>.yml`。同一个 id 逐项叠，上层只写要改的。
-- 内置：`code`（通用）、`explore`（调查，只读）、`review`（审查，只读）、`minimal`（极简）、`cordis`（创造）、`master`（不绑项目的会话专用）。
+- 内置：`code`（编码）、`explore`（调查，只读）、`review`（审查，只读）、`minimal`（极简）、`cordis`（创造）、`master`（不绑项目的会话专用）。
 - 每个都能选来直接对话，也能被派：`task` 的 `subagent_type` 就是 id。`master` 不能被派。
 - 默认谁都能派谁；`agents: [explore, review]` = 只派这几个，`agents: []` = 不派。
 - 新建默认写当前项目；用户明确要求全局才写 `~/.dock/presets/`。
