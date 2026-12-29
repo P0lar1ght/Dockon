@@ -39,11 +39,13 @@
 | `explore` | 调查 | 把一个问题查清，代码和网页都查 | 只读 |
 | `review` | 审查 | 专门挑错：找问题、核对别人的结论 | 只读 |
 
-另外三个是编码的变体：`minimal`（极简，五颗工具）、`cordis`（创造，写插件搭预设）、`master`（不绑项目）。
+另外两个是编码的变体：`minimal`（极简，五颗工具）、`master`（不绑项目）。
 
 - 不按主题分。安全、性能这类角度写在任务里；先查再审这类步骤写成工作流；某件事怎么做写成技能。
 - 「审查」站在对面这件事写死在定义里：派它的往往就是被检查的一方，临时写的检查要求容易偏向自己。
 - 没有「计划」：计划要和用户商量，由主会话自己做。
+- 没有「创造」：装插件、看插件的两颗工具「编码」里就有（按需），怎么写插件、搭预设是内置技能 `dock-harness` 的事。
+- 人设里不提技能、插件、有哪些工具：那些各有各的目录，写进人设每轮都在付费（用例盯着）。
 - 旧名 `general-purpose` 都还认（派活、名单、老会话），就是 `code`（`presets.rs` 的 `ALIASES`）。
 
 ### 一种定义
@@ -58,7 +60,7 @@
 - 跟位置有关的规矩由 Dock 加，不写进定义：
   - 第几层记在 agent 自己那份 `agentPresets` 上（`AgentPresets::depth`，主会话 0）。到了 `subagents.max_depth` 工具表里没有 `task`；
     也没有 `interrupt_agent`；被派出去的没有 `workflow`（`AgentPresets::offers`：不摆出来，`search_tool` 也搜不到）。
-    `ask_user_question`、`update_goal`、`handoff_to_user` 只归主会话：名单里写了、硬调也拒，有话跟派它的说（`is_for_main_only`）。`self` 分出来的照抄父会话的工具表，看得见，调了被拒。
+    `ask_user_question`、`update_goal`、`handoff_to_user`、`cordis_plugin` 只归主会话：名单里写了、硬调也拒，有话跟派它的说（`is_for_main_only`）。`self` 分出来的照抄父会话的工具表，看得见，调了被拒。
   - 结果怎么交、这次是不是只许读，接在第一条任务末尾（`format::append_position_notes`，见 [task](task.md)）。
 - **只读往下传**：只读的 agent 派出去的也只读（`role_preset`）。
 
@@ -77,7 +79,7 @@
 
 以前一个预设一个目录：`<id>/agent.yml` 加上只归它用的 `<id>/agents/*.yml`。照样读，拆成一个个 agent（`lay_old_dir`）：
 
-- 内置那几个目录里的角色，叠到同名的 agent 上：`code/agents/review.yml` 改的就是 `review`。用显示名做的目录（`创造/`）也认。
+- 内置那几个目录里的角色，叠到同名的 agent 上：`code/agents/review.yml` 改的就是 `review`。用显示名做的目录（`编码/`）也认。
 - 自己建的预设里的角色各成一个 agent，预设自动只派它们，用起来和以前一样。和别的重名就叫 `<预设>-<角色>`；这个名字不合法（太长、掺汉字）或也有人占，就叫 `<预设>-<短码>`，显示名不变。
 - 改到或删掉其中任何一个，整个目录一起搬成平铺的文件；写坏的那份原样搬过去。
 - 平铺的和目录说的是同一个 id，只看平铺的。
@@ -116,15 +118,15 @@
 - 被派出去的没写就跟派它的走（`task` 开子代理时补上）。
 - 上层没写这一项就沿用下层的名单。要全部常驻写 `[]`。
 - 新建预设（GUI「新建」、TUI `n`）从 `code` 的名单抄一份写进自己的 YAML，
-  另补 `code` 不准的 `scheduler_*` / `cordis_*`（新预设什么工具都准）。
+  另补 `code` 不准的 `scheduler_*`（新预设什么工具都准）。
 - 允许名单外的工具写进来也叫不动：不藏、不列、`search_tool` 也不搜出来。
 - `resident_tools` 优先：两边都命中时常驻。
 - 守卫（代码里，不可配）：
   - `search_tool` / `use_tool` 不能写进来（`search_*`、`use_*` 这种会盖住它们的前缀也不行）。
   - 这一页的工具表上没有 `use_tool`（只读档子代理、`minimal`、`/btw`）时名单不生效：藏起来就等于拿走。
   - 坏掉的预设不藏任何东西。
-- 内置：`code` / `cordis` 写了低频工具（workflow / kill_task / list_agents / interrupt_agent /
-  monitor / update_goal / lsp；`cordis` 另有 cordis_*）。
+- 内置：`code` 写了低频工具（workflow / kill_task / list_agents / interrupt_agent /
+  monitor / update_goal / lsp / cordis_*）。
 - 判断标准：低频，而且不是只读子代理离不开的（`web_*`、`memory_*`、`send_message` 留常驻）。
 - 核对：`cargo test -p dock-spine --test round -- search_tool_names_every_builtin_on_demand_tool`。
 

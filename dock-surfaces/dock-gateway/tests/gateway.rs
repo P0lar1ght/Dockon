@@ -3383,15 +3383,15 @@ async fn saving_a_shipped_preset_from_a_client_writes_only_the_change() {
     let ticket = h.pair_ticket().await;
     let mut rpc = Rpc::connect(h.addr, &ticket).await;
     let _ = rpc.call("initialize", json!({})).await;
-    let got = rpc.call("preset/get", json!({ "id": "cordis" })).await;
+    let got = rpc.call("preset/get", json!({ "id": "minimal" })).await;
     let mut draft = got["result"]["preset"].clone();
     draft["description"] = json!("我的说法");
     let saved = rpc
-        .call("preset/update", json!({ "id": "cordis", "preset": draft }))
+        .call("preset/update", json!({ "id": "minimal", "preset": draft }))
         .await;
     assert!(saved.get("error").is_none(), "{saved}");
     let dir = std::path::PathBuf::from(std::env::var("DOCK_HOME").unwrap()).join("presets");
-    let raw = std::fs::read_to_string(dir.join("cordis.yml")).unwrap();
+    let raw = std::fs::read_to_string(dir.join("minimal.yml")).unwrap();
     let kept: Vec<&str> = raw.lines().filter(|l| !l.starts_with('#')).collect();
     assert_eq!(kept, ["description: 我的说法"], "{raw}");
     for untouched in ["code.yml", "explore.yml", "review.yml"] {
@@ -3400,7 +3400,7 @@ async fn saving_a_shipped_preset_from_a_client_writes_only_the_change() {
             "{untouched}：没动过的不留文件"
         );
     }
-    let _ = rpc.call("preset/delete", json!({ "id": "cordis" })).await;
+    let _ = rpc.call("preset/delete", json!({ "id": "minimal" })).await;
 }
 
 /// 角色文件写坏了：`preset/get` 带 `error`。客户端原样带回来就是没动它，磁盘上那份留着让人
@@ -3840,10 +3840,10 @@ async fn thread_start_with_preset_is_per_page_and_listed() {
         .require::<AgentPresets>(AGENT_PRESETS)
         .unwrap()
         .current_id();
-    let other = if root_preset == "cordis" {
+    let other = if root_preset == "review" {
         "minimal"
     } else {
-        "cordis"
+        "review"
     };
 
     let dir = project_dir("preset");
@@ -3943,14 +3943,14 @@ async fn preset_list_feeds_thread_start() {
     let listed = rpc.call("preset/list", json!({})).await;
     let presets = listed["result"]["presets"].as_array().unwrap().clone();
     let ids: Vec<&str> = presets.iter().filter_map(|p| p["id"].as_str()).collect();
-    for id in ["code", "minimal", "cordis"] {
+    for id in ["code", "minimal", "review"] {
         assert!(ids.contains(&id), "{listed}");
     }
     assert_eq!(ids[0], "code", "{listed}");
-    let cordis = presets.iter().find(|p| p["id"] == "cordis").unwrap();
-    assert_eq!(cordis["origin"], "shipped", "{cordis}");
-    assert_eq!(cordis["available"], true, "{cordis}");
-    assert!(!cordis["label"].as_str().unwrap().is_empty(), "{cordis}");
+    let review = presets.iter().find(|p| p["id"] == "review").unwrap();
+    assert_eq!(review["origin"], "shipped", "{review}");
+    assert_eq!(review["available"], true, "{review}");
+    assert!(!review["label"].as_str().unwrap().is_empty(), "{review}");
     let default = listed["result"]["defaultId"].as_str().unwrap();
     assert!(ids.contains(&default), "{listed}");
 

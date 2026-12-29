@@ -307,11 +307,6 @@ async fn cordis_inspect_services_covers_everything_install_app_mounts() {
     isolated_home();
     let root = Context::new();
     dock_spine::install_app(&root).await.unwrap();
-    // 默认 code preset 不含 cordis_*，走工具执行会被允许名单挡掉。
-    root.require::<dock_spine::AgentPresets>(dock_spine::AGENT_PRESETS)
-        .unwrap()
-        .pin(dock_spine::CORDIS_PRESET_ID)
-        .unwrap();
     let services = root
         .require::<dock_spine::Tools>(TOOLS)
         .unwrap()
@@ -3165,7 +3160,6 @@ async fn main_session_catalogs_follow_the_preset_allowlist() {
 
     for (mode, want, want_roster) in [
         ("code", true, true),
-        ("cordis", true, true),
         ("minimal", false, false),
         ("dispatch", false, true),
     ] {
