@@ -124,6 +124,7 @@ pub fn parallel_safe(tool: &str, arguments: &str) -> bool {
         };
         return relayed["tool_name"]
             .as_str()
+            .map(str::trim)
             .is_some_and(|inner| inner != tool && parallel_safe(inner, &input));
     }
     if tool.starts_with(crate::tools::browser::BROWSER_MCP_PREFIX) || tool.starts_with("browser_") {
@@ -335,6 +336,7 @@ mod tests {
         };
         assert!(relayed("web_fetch", r#"{"url":"https://a.example"}"#));
         assert!(relayed("web_fetch", r#""{\"url\":\"https://a.example\"}""#));
+        assert!(relayed(" web_fetch ", "{}"), "派发时也去空格");
         assert!(relayed("bash", r#"{"command":"git status"}"#));
         for (inner, input) in [
             ("bash", r#"{"command":"cargo test"}"#),
