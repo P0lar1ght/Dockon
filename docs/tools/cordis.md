@@ -85,7 +85,8 @@ reload 回执会提醒。
   host——批准加载，批的就是这些。所以 reload 的键是 `cordis_plugin <id>` 再带上这两样的
   指纹（`#` 加 8 位十六进制，`DiskGrants::fingerprint`，与书写顺序无关）：「始终允许」之后
   只改代码照旧免问，多挂一个钩子、多声明一个 host 就换了键、要再问一次。两样都没有的、
-  以及 `disable`，键就是 `cordis_plugin <id>`。换一个插件还会问。
+  键就是 `cordis_plugin <id>`。换一个插件还会问。`disable` 另记 `cordis_plugin disable <id>`：点了「始终允许停用」
+  不等于以后装它不用问。
 
 ## 宿主能力（MCP 做不到的那一面）
 

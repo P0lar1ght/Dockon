@@ -1193,15 +1193,52 @@ async fn installing_a_plugin_asks_even_when_everything_is_approved() {
         assert!(!refused.contains("运行中"), "{mode:?}: {refused}");
         assert!(runner(&root).inspect_plugin(MAIN, "quiet").is_err());
     }
+    // 对「停用」点「始终允许」，装它照样要问。
+    settings.set_permission_mode(PermissionMode::Ask);
+    let off = json!({ "action": "disable", "id": "quiet" });
+    let (page, args) = (root.clone(), off.clone());
+    let disabling = tokio::spawn(async move { exec_json(&page, "cordis_plugin", args).await });
+    assert!(wait_for_prompt(&perms).await.tool.contains("disable"));
+    perms.resolve(PermissionOptionKind::AllowAlways);
+    disabling.await.unwrap();
+
     settings.set_permission_mode(PermissionMode::Allow);
     let asked = spawn_reload();
     wait_for_prompt(&perms).await;
     perms.resolve(PermissionOptionKind::AllowAlways);
     assert!(asked.await.unwrap().contains("运行中"));
     assert!(reload(&root, "quiet").await.contains("运行中"));
-    let off = json!({ "action": "disable", "id": "quiet" });
     exec_json(&root, "cordis_plugin", off).await;
     assert!(perms.front().is_none());
+}
+
+/// 「编码」里它是按需的，模型实际经 `use_tool` 调：转一手照样要问。
+#[tokio::test(flavor = "multi_thread")]
+async fn installing_through_use_tool_asks_too() {
+    let root = boot_gated().await;
+    let home = tempfile::tempdir().unwrap();
+    let _presets = root
+        .provide(AGENT_PRESETS, AgentPresets::load(home.path().into()))
+        .unwrap();
+    root.plugin(dock_spine::mcp_client(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let perms = root.require::<Permissions>(PERMISSIONS).unwrap();
+    let source = "#{ inject: [], apply: |host| { } }";
+    write_plugin(&root, "relayed", &[("source.rhai", source)]);
+    let call = json!({
+        "tool_name": "cordis_plugin",
+        "tool_input": { "action": "reload", "id": "relayed" },
+    });
+    let page = root.clone();
+    let asked = tokio::spawn(async move { exec_json(&page, "use_tool", call).await });
+    let prompt = wait_for_prompt(&perms).await;
+    assert_eq!(prompt.tool, "cordis_plugin relayed");
+    perms.resolve(PermissionOptionKind::AllowOnce);
+    let out = asked.await.unwrap();
+    assert!(out.contains("运行中"), "{out}");
 }
 
 /// `cordis_plugin` 的确认按插件记：「始终允许」一个插件，迭代它不用每次点；换一个

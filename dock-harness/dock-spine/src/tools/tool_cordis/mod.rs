@@ -444,14 +444,18 @@ pub(crate) fn surface_line(s: &Surface) -> String {
 /// 一次，换一个插件还会再问。摘要把这个插件挂的钩子和声明的 HTTP host 列出来——批准
 /// 加载，批的就是这些；所以 reload 的键是 `cordis_plugin <id>` 再带上它们的指纹
 /// （[`DiskGrants::fingerprint`]），多挂一个钩子、多声明一个 host 就换了键、要再问。
-/// 两样都没有的（和停用）就是 `cordis_plugin <id>`。
+/// 两样都没有的就是 `cordis_plugin <id>`。停用是 `cordis_plugin disable <id>`。
 pub(crate) fn permission_request(exec: &Context, arguments: &str) -> (String, String) {
     let v: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
     let id = text_arg(&v, "id")
         .or_else(|| text_arg(&v, "pluginId"))
         .unwrap_or_default();
-    let mut key = format!("{PLUGIN} {id}");
     let action = parse_action(&text_arg(&v, "action").unwrap_or_default()).ok();
+    // 停用另记一个键：对「停用」点的「始终允许」，不能当成以后装它也不用问。
+    let mut key = match action {
+        Some(Action::Disable) => format!("{PLUGIN} disable {id}"),
+        _ => format!("{PLUGIN} {id}"),
+    };
     let scope = parse_scope(&v).ok().flatten();
     let found = crate::tools::dynamic_runner::find_disk(&id, scope, &roots_for(exec)).ok();
     let mut summary = match (action, found.as_ref()) {
@@ -707,7 +711,7 @@ mod tests {
             &ctx,
             r#"{"action":"disable","id":"memo","scope":"project"}"#,
         );
-        assert_eq!(disable, "cordis_plugin memo", "停用不扩大权限");
+        assert_eq!(disable, "cordis_plugin disable memo");
     }
 
     #[test]
