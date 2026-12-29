@@ -668,4 +668,30 @@ return await agent('读 ' + args?.query, { label: 'a' })"#,
         assert_eq!(code, 1, "{out}");
         assert!(out.contains("派不出去"), "{out}");
     }
+
+    /// 改内置预设只写几项（或只有 `agents/`）是正常写法：叠到内置的上面检查，不说漏了这漏了那。
+    #[tokio::test]
+    async fn a_partial_override_of_a_shipped_preset_checks_clean() {
+        let dir = tempfile::tempdir().unwrap();
+        let _env = dock_base::test_env::scoped().home();
+        let preset = dir.path().join("code");
+        std::fs::create_dir_all(preset.join("agents")).unwrap();
+        std::fs::write(
+            preset.join("agents").join("explore.yml"),
+            "persona: 只看测试\n",
+        )
+        .unwrap();
+        let check = || {
+            run(CheckCmd::Preset {
+                dir: preset.clone(),
+            })
+        };
+        let (code, out) = check().await;
+        assert_eq!(code, 0, "{out}");
+        assert!(!out.contains("提醒"), "{out}");
+        std::fs::write(preset.join("agent.yml"), "persona: 我的规矩\n").unwrap();
+        let (code, out) = check().await;
+        assert_eq!(code, 0, "{out}");
+        assert!(!out.contains("提醒") && out.contains("编码"), "{out}");
+    }
 }
