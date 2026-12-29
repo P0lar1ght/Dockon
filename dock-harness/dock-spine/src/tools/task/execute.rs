@@ -25,7 +25,7 @@ use super::types::{
 use super::{current_depth, Subagents, MAX_SUBAGENT_DEPTH};
 use crate::session::lineage::Seed;
 
-const TASK_PARAMS: &str = r#"{"type":"object","properties":{"prompt":{"type":"string","description":"Complete standalone task. With context empty the child does not see this conversation."},"description":{"type":"string","description":"3-5 word label."},"subagent_type":{"type":"string","description":"Role id, or self to branch yourself (same prompt, tools and model); the enum is the callable set."},"context":{"type":"string","enum":["fork","empty"],"description":"fork = the child starts with this whole conversation so far (cheap: it shares your prompt cache); empty = it starts blank with only the prompt. Default: fork for self, empty for a role. A role with fork keeps your prompt and tools and works under that role on top."},"promote":{"type":"string","description":"An idle or finished agent_id you spawned: turn it into an independent session on its own page instead (asks the user first). prompt and description may be empty strings; other fields are ignored."},"detach":{"type":"boolean","description":"self only: split off an independent session on its own page instead of a subagent. It does not report back; the user takes it over. Asks the user first."},"run_in_background":{"type":"boolean","description":"Default true: returns an agent_id now and notifies you when the turn ends. false only when the next action needs the result."},"resume_from":{"type":"string","description":"A disposed agent_id: continue its transcript with this prompt."},"reload_roster":{"type":"boolean","description":"Re-read agents/*.yml and return the live role ids, without spawning (omit the spawn fields). Use after writing a new agents/<id>.yml."},"team":{"type":"string","description":"Optional team name. Children you spawn into the same team can send_message each other directly (and see each other in list_agents); without it they only talk to you."}},"required":["prompt","description"]}"#;
+const TASK_PARAMS: &str = r#"{"type":"object","properties":{"prompt":{"type":"string","description":"Complete standalone task. With context empty the child does not see this conversation."},"description":{"type":"string","description":"3-5 word label."},"subagent_type":{"type":"string","description":"Role id, or self to branch yourself (same prompt, tools and model); the enum is the callable set."},"context":{"type":"string","enum":["fork","empty"],"description":"fork = the child starts with this whole conversation so far (cheap: it shares your prompt cache); empty = it starts blank with only the prompt. Default: fork for self, empty for a role. A role with fork keeps your prompt and tools and works under that role on top."},"promote":{"type":"string","description":"An idle or finished agent_id you spawned: turn it into an independent session on its own page instead (asks the user first). prompt and description may be empty strings; other fields are ignored."},"detach":{"type":"boolean","description":"self only: split off an independent session on its own page instead of a subagent. It does not report back; the user takes it over. Asks the user first."},"run_in_background":{"type":"boolean","description":"Default true: returns an agent_id now and notifies you when the turn ends. false only when the next action needs the result."},"model":{"type":"string","description":"Model id from the 可选模型 list for this child only. Omit to use the role file or this session. Works with resume_from (e.g. continue a rate-limited child on another model); not with context fork."},"effort":{"type":"string","description":"Reasoning effort for that model, if it has levels."},"resume_from":{"type":"string","description":"A disposed agent_id: continue its transcript with this prompt."},"reload_roster":{"type":"boolean","description":"Re-read agents/*.yml and return the live role ids, without spawning (omit the spawn fields). Use after writing a new agents/<id>.yml."},"team":{"type":"string","description":"Optional team name. Children you spawn into the same team can send_message each other directly (and see each other in list_agents); without it they only talk to you."}},"required":["prompt","description"]}"#;
 
 const TASK_DESC: &str = "Delegate work to a role from this mode's agents/ roster. \
 The child has its own context and a durable agent_id and stays idle between turns, so a \
@@ -78,6 +78,11 @@ struct TaskToolInput {
     /// 分成独立会话（docs/SUBAGENT-FORK.md 第 3 节）：平级的新会话，不交回；要用户确认。
     #[serde(default)]
     detach: bool,
+    /// 这次委派用哪个模型 / 推理强度。不写跟角色文件，再没有跟这个会话。
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
     /// 把这个停下的子代理转成独立会话（升格）；要用户确认。
     #[serde(default)]
     promote: Option<String>,
@@ -193,6 +198,30 @@ pub(super) async fn run_task(ctx: &cordis::Context, sub: &Subagents, call: ToolC
         }
     }
 
+    let written = |value: &Option<String>| {
+        value
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| super::types::is_not_sentinel(v) && !v.is_empty())
+            .map(str::to_string)
+    };
+    let llm = crate::host::settings::ModelOverride {
+        model: written(&input.model),
+        effort: written(&input.effort),
+        ..Default::default()
+    };
+    if let Some(model) = &llm.model {
+        if is_self || context == Seed::Fork {
+            return tool_result(
+                call,
+                "Error: fork 出来的分支沿用这个会话的模型（换了就用不上缓存）；要换模型就传 context: \"empty\"，并把背景写进 prompt",
+            );
+        }
+        if let Err(e) = super::models::check(model) {
+            return tool_result(call, format!("Error: {e}"));
+        }
+    }
+
     // 用父会话的请求头出生（`self`，或角色 + fork）：派活这一刻拍下来，后台排队稍后才跑也不变。
     let fork = if is_self || context == Seed::Fork {
         if resume_from.is_some() {
@@ -266,6 +295,7 @@ pub(super) async fn run_task(ctx: &cordis::Context, sub: &Subagents, call: ToolC
         input.task_id,
         team,
         fork,
+        llm,
     )
     .await
 }
@@ -298,6 +328,7 @@ async fn spawn_child(
     task_id: Option<String>,
     team: Option<String>,
     fork: Option<ForkSeed>,
+    llm: crate::host::settings::ModelOverride,
 ) -> ToolResult {
     let parent_session_id = caller_session_id();
     // `self` 不在名册上：它就是发起调用的这一页自己。
@@ -361,7 +392,10 @@ async fn spawn_child(
         subagent_type: subagent_type.clone(),
         parent_session_id,
         resume_from,
-        runtime_overrides: SubagentRuntimeOverrides::default(),
+        runtime_overrides: SubagentRuntimeOverrides {
+            llm,
+            ..Default::default()
+        },
         run_in_background,
         surface_completion: true,
         await_to_completion: false,

@@ -178,9 +178,46 @@ pub struct SubagentDef {
     /// 显式不要常驻。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_alive: Option<bool>,
+    /// 这个角色用哪个模型：`config.toml` 模型目录里的 id。不写 = 跟派它的会话。
+    /// 派活时点了名的（工作流 `agent()` 的 `model`）压过它。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// 推理强度，配合 [`Self::model`]；模型不支持推理时无效。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 impl SubagentDef {
+    /// 派活时没点名的，用角色自己写的补上。`known` 判断一个 id 在不在模型目录里：不在的
+    /// 解析不出端点，退回派它的会话的模型（`dock check preset` 会提醒写错的 id）。
+    pub(crate) fn fill_model(
+        &self,
+        llm: &mut crate::host::settings::ModelOverride,
+        known: impl Fn(&str) -> bool,
+    ) {
+        let written = |value: &Option<String>| {
+            value
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        };
+        // 点了别的模型时，角色写的强度是给它自己那个模型的，不套过去。
+        if llm.model.is_some() {
+            return;
+        }
+        llm.model = written(&self.model).filter(|m| {
+            let ok = known(m);
+            if !ok {
+                tracing::warn!(role = %self.name, model = %m, "角色写的模型不在模型目录里，跟派它的会话走");
+            }
+            ok
+        });
+        if llm.effort.is_none() {
+            llm.effort = written(&self.effort);
+        }
+    }
+
     pub fn to_preset(&self, id: &str) -> AgentPreset {
         AgentPreset {
             id: id.to_string(),
@@ -1766,6 +1803,8 @@ const ROLE_KEYS: &[&str] = &[
     "listings",
     "read_only",
     "keep_alive",
+    "model",
+    "effort",
 ];
 /// 只读角色不该给的写工具。
 const WRITE_TOOLS: &[&str] = &["write_file", "search_replace"];
@@ -1979,6 +2018,20 @@ pub fn lint_preset_dir(dir: &Path, live_tools: &[String]) -> PresetLint {
             &def.on_demand_tools,
             def.read_only,
         );
+    }
+    for (role, def) in &agents {
+        if let Some(model) = def
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        {
+            if !is_agent_model(model) {
+                lint.warnings.push(format!(
+                    "agents/{role}.yml 的 model `{model}` 不在 config.toml 的模型目录里：这个角色会跟派它的会话用同一个模型"
+                ));
+            }
+        }
     }
     if !agents.is_empty()
         && preset
@@ -2205,6 +2258,11 @@ fn parse_shipped_mode(mode: &ShippedMode) -> AgentPreset {
     preset
 }
 
+/// 能派给 agent 用的模型：在目录里，而且不是只给智能授权做判断的那种。
+pub(crate) fn is_agent_model(id: &str) -> bool {
+    dock_base::config::lookup_model(id).is_some_and(|m| !m.decision)
+}
+
 fn parse_subagent(raw: &str, id: &str) -> SubagentDef {
     match serde_yaml::from_str::<SubagentDef>(raw) {
         Ok(mut def) => {
@@ -2399,11 +2457,13 @@ fn absorb_mode_overlay(
             if id == WARDEN_PRESET_ID && warden_child_persona_is_pinyin_stale(&v.persona) {
                 continue;
             }
-            // 覆盖文件没写 `keep_alive` 就沿用下层：升级前落盘的角色文件不该
-            // 把内置角色的常驻标记悄悄抹掉（同 `on_demand_tools` 的处理）。
+            // 覆盖文件没写 `keep_alive` / `model` / `effort` 就沿用下层：升级前落盘的
+            // 角色文件不该把内置角色的常驻标记悄悄抹掉（同 `on_demand_tools` 的处理）。
             let mut v = v;
-            if v.keep_alive.is_none() {
-                v.keep_alive = base.agents.get(&key).and_then(|d| d.keep_alive);
+            if let Some(below) = base.agents.get(&key) {
+                v.keep_alive = v.keep_alive.or(below.keep_alive);
+                v.model = v.model.or_else(|| below.model.clone());
+                v.effort = v.effort.or_else(|| below.effort.clone());
             }
             merged.insert(key, v);
         }
@@ -3816,6 +3876,8 @@ mod tests {
             listings: true,
             read_only: false,
             keep_alive: None,
+            model: None,
+            effort: None,
         };
         let edit = |agents: IndexMap<String, SubagentDef>| PresetEdit {
             agents: agents.into_iter().collect(),

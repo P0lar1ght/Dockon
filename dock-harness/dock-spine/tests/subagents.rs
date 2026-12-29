@@ -533,7 +533,7 @@ async fn task_schema_drops_the_unimplemented_params() {
         .expect("task spec");
     let v: serde_json::Value = serde_json::from_str(&spec.parameters_json).unwrap();
     let props = v["properties"].as_object().unwrap();
-    for gone in ["cwd", "isolation", "model"] {
+    for gone in ["cwd", "isolation"] {
         assert!(!props.contains_key(gone), "{gone} should not be advertised");
     }
     for kept in [
@@ -543,6 +543,8 @@ async fn task_schema_drops_the_unimplemented_params() {
         "run_in_background",
         "resume_from",
         "reload_roster",
+        "model",
+        "effort",
     ] {
         assert!(props.contains_key(kept), "{kept} missing from the schema");
     }

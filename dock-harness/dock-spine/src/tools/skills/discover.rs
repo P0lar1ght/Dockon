@@ -888,6 +888,38 @@ mod tests {
 
     /// 内置与仓库技能必须满足 Agent Skills 规范的最小要求：name 合法且与目录
     /// 同名、description 非空且不超 1024 字符。
+    /// 回归：macOS 自带的 sh（bash 3.2）会把 `$BIN` 后面紧跟的全角标点吃进变量名，脚本以
+    /// `unbound variable` 退出。后面跟着非 ASCII 字符的变量必须写成 `${BIN}`。
+    #[test]
+    fn shipped_shell_scripts_brace_variables_before_wide_characters() {
+        for (path, body) in crate::tools::skills::builtin::BUILTIN_FILES {
+            if !path.ends_with(".sh") {
+                continue;
+            }
+            for (n, line) in body.lines().enumerate() {
+                if line.trim_start().starts_with('#') {
+                    continue;
+                }
+                for (at, _) in line.match_indices('$') {
+                    if line[..at].ends_with('\\') {
+                        continue;
+                    }
+                    let rest = &line[at + 1..];
+                    let name = rest
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .count();
+                    let next = rest.chars().nth(name);
+                    assert!(
+                        name == 0 || next.is_none_or(|c| c.is_ascii()),
+                        "{path}:{}: {line}",
+                        n + 1
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn shipped_skills_conform_to_spec() {
         let _env = dock_base::test_env::scoped().home();

@@ -1,7 +1,7 @@
 //! 工作流投影：`workflow/updated` / `workflow/list` 里一条 run 的样子。
 //!
 //! run 挂在起它的那一页（`WorkflowRunSnap::page`）：只有那一页的订阅者收到推送，
-//! `workflow/*` 方法也只认那一页的线程。run 只活在 Dock 的内存里（不落盘）；它派的
+//! `workflow/*` 方法也只认那一页的线程。Dock 重启过的从会话目录里的记录补；它派的
 //! 子代理照常走 `subagent/*`（`toolCallId` 为 `null`），按 `agents[].agentId` 对上。
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -9,6 +9,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use cordis::Context;
 use dock_spine::{WorkflowRunSnap, Workflows, WORKFLOWS};
 use serde_json::{json, Value};
+
+use crate::handle::GatewayHandle;
+use crate::handlers::subagent::session_dir;
+use crate::protocol::RpcError;
+use crate::threads;
 
 /// 推送里最多带几条脚本日志（新的在后）。快照里留 50 条、每条 4KB，每次变化都整份推太重。
 const LOG_LINES: usize = 8;
@@ -93,6 +98,10 @@ pub fn info(snap: &WorkflowRunSnap) -> Value {
         "durationMs": snap.elapsed_ms,
         "agentBudget": snap.agent_budget,
         "agentsUsed": snap.agents_used,
+        "tokenBudget": snap.token_budget,
+        "tokensUsed": snap.tokens_used,
+        "resumable": snap.resumable,
+        "outOfBudget": snap.out_of_budget(),
         "agents": agents,
         "logs": logs,
     });
@@ -131,21 +140,43 @@ pub fn info(snap: &WorkflowRunSnap) -> Value {
     v
 }
 
-/// `identity` 那一页起的 run，先起的在前。
-pub fn runs_of(ctx: &Context, identity: &str) -> Vec<WorkflowRunSnap> {
-    let Some(wf) = ctx.get::<Workflows>(WORKFLOWS) else {
-        return Vec::new();
+/// 一个线程起的 run，先起的在前。Dock 重启前的从会话目录里的记录补；会话关着只有这些。
+pub fn runs_of(gateway: &GatewayHandle, thread_id: &str) -> Result<Vec<WorkflowRunSnap>, RpcError> {
+    let page = threads::resolve(gateway, thread_id).ok();
+    let session = session_dir(gateway, thread_id);
+    if page.is_none() && session.is_none() {
+        return Err(RpcError::app(
+            "not_found",
+            format!("thread {thread_id} not found"),
+        ));
+    }
+    let Some(wf) = gateway.ctx().get::<Workflows>(WORKFLOWS) else {
+        return Ok(Vec::new());
     };
-    let mut runs: Vec<_> = wf
-        .list()
-        .into_iter()
-        .filter(|r| r.page == identity)
-        .collect();
+    let identity = page.map(|p| p.identity).unwrap_or_default();
+    let mut runs = wf.list();
+    runs.retain(|r| r.page == identity);
+    if let Some(session) = session {
+        runs.extend(wf.saved_runs(&session, &identity));
+    }
     runs.sort_by_key(|r| r.started_wall);
-    runs
+    Ok(runs)
 }
 
-/// 按 run id 取一条 run 的当前快照。
+/// 参数里点名的那条 run（`threadId` + `runId`）。别的线程的一律当没有。
+pub fn run_param(gateway: &GatewayHandle, params: &Value) -> Result<WorkflowRunSnap, RpcError> {
+    let run_id = params
+        .get("runId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| RpcError::invalid_params("runId 不能为空"))?;
+    runs_of(gateway, &threads::thread_param(params))?
+        .into_iter()
+        .find(|r| r.run_id == run_id)
+        .ok_or_else(|| RpcError::app("not_found", format!("这个线程没有工作流 {run_id}")))
+}
+
+/// 按 run id 取一条在内存里的 run 的当前快照。
 pub fn run(ctx: &Context, run_id: &str) -> Option<WorkflowRunSnap> {
     ctx.get::<Workflows>(WORKFLOWS)?
         .list()

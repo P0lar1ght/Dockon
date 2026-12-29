@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use dock_workflow::{
-    run_workflow, validate_script_with_agent_budget, Journal, WorkflowOutcome, WorkflowRunParams,
+    run_workflow, validate_script, SavedCalls, WorkflowOutcome, WorkflowRunParams,
 };
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -16,7 +16,8 @@ use tokio_util::sync::CancellationToken;
 use super::grok_tool::{
     WorkflowLaunchAck, WorkflowLaunchEnvelope, WorkflowSource, WorkflowToolInput,
 };
-use super::host::{self, WorkflowHostParams, DEFAULT_AGENT_BUDGET};
+use super::host::{self, WorkflowHostParams, DEFAULT_AGENT_BUDGET, DEFAULT_TOKEN_BUDGET};
+use super::record::{self, RunLock, RunRecord, RunView};
 use super::registry::{resolve_by_name, resolve_by_path, resolve_inline, ResolveError};
 use crate::names::{SESSIONS, SUBAGENTS};
 use crate::session::log::Sessions;
@@ -47,16 +48,22 @@ pub struct WorkflowRunSnap {
     pub builtin: bool,
     pub pause_message: Option<String>,
     pub result_summary: Option<String>,
-    /// `complete(#{ …, data: … })` 里的 `data`：给界面的结构化结果（比如 code-review 的批注），
+    /// 脚本 `return { …, data }` 里的 `data`：给界面的结构化结果（比如 code-review 的批注），
     /// 不摊进 `result_summary`——那份要进模型上下文。
     pub result_data: Option<Arc<serde_json::Value>>,
-    /// 从 `complete()` 的结果里认出来的几样，给界面分开摆。
+    /// 从脚本 `return` 的结果里认出来的几样，给界面分开摆。
     pub result_view: Option<WorkflowResultView>,
     pub agents_running: u32,
     /// 本次 run 的子代理调用上限（`workflow` 工具的 `agent_budget`）。
     pub agent_budget: u64,
     /// 已预留 + 已用掉的子代理调用数。预留即扣减，引擎负责回退。
     pub agents_used: u64,
+    /// token 用量上限（输入 + 输出，命中缓存的也算）。到了不再起新的，停下来问用户。
+    pub token_budget: u64,
+    /// 做完的子代理一共用了多少；接着跑的把之前几趟也算上。
+    pub tokens_used: u64,
+    /// 没做完、记在盘上：能接着跑。
+    pub resumable: bool,
     /// 脚本 `log()` 的最近几条，新的在后。
     ///
     /// 用 `Arc` 是因为快照在 80ms 心跳里被整表克隆（`any_live_task`），这里
@@ -69,10 +76,12 @@ pub struct WorkflowRunSnap {
     /// 启动时解析好的那份脚本。界面按它画这条 run 的流程图（`workflow/outline`）：
     /// 内联脚本、重名的 run、跑起来之后磁盘上又改过的，按名字都找不回原样。
     pub script: Arc<str>,
+    /// 启动时给的参数：流程图照它走。
+    pub args: Arc<serde_json::Value>,
 }
 
 /// 走过的一步。同一个标题再进一次（循环里的 `phase()`）接着算，不另起一条。
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct WorkflowPhaseRun {
     pub title: String,
     /// 在这一步里脚本最后 `log()` 的那句：界面拿它当这一步的结论。
@@ -80,6 +89,7 @@ pub struct WorkflowPhaseRun {
     /// 之前几次进出攒下的用时。
     past_ms: u64,
     /// 正在这一步里：这次进来的时刻。
+    #[serde(skip)]
     since: Option<Instant>,
 }
 
@@ -90,7 +100,7 @@ impl WorkflowPhaseRun {
     }
 }
 
-/// `complete(#{ … })` 里界面认得的几个键；都没有时界面退回整段 `result_summary`。
+/// 脚本 `return` 的对象里界面认得的几个键；都没有时界面退回整段 `result_summary`。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WorkflowResultView {
     /// `status`：`clean` / `partial` / `verified`…，脚本自己定。
@@ -104,7 +114,7 @@ pub struct WorkflowResultView {
 }
 
 /// run 里一个子代理的状态行。overlay 详情页右栏按它渲染。
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct WorkflowAgentRow {
     /// 脚本派它的先后。`parallel` 的几个抢着起跑，行的先后不等于脚本里的先后。
     pub order: u64,
@@ -176,16 +186,44 @@ impl WorkflowRunSnap {
         rows
     }
 
+    /// 子代理次数或 token 用到了上限才停下的。
+    pub fn out_of_budget(&self) -> bool {
+        self.status == BUDGET_PAUSED
+    }
+
+    /// 现在走到哪了，存盘用。
+    fn view(&self) -> RunView {
+        let mut phase_runs = self.phase_runs.as_ref().clone();
+        for phase in &mut phase_runs {
+            phase.past_ms = phase.elapsed_ms();
+        }
+        RunView {
+            current_phase: self.current_phase.clone(),
+            phase_runs,
+            agents: self.agents.as_ref().clone(),
+            logs: self.logs.as_ref().clone(),
+            agents_used: self.agents_used,
+            tokens_used: self.tokens_used,
+            elapsed_ms: self.elapsed_ms,
+        }
+    }
+
     /// 还在跑的子代理数。
     pub fn agents_active(&self) -> u32 {
         self.agents.iter().filter(|a| a.state == "running").count() as u32
     }
 }
 
+/// 额度用完停下的那种状态。
+const BUDGET_PAUSED: &str = "budget_paused";
+
 struct RunSlot {
     snap: WorkflowRunSnap,
     started: Instant,
     cancel: CancellationToken,
+    /// host 收干净了（派出去的子代理都落了地）才亮。接着跑同一条 run 之前要等它：子代理按
+    /// run id 收，早一步起新的会被上一趟的收尾一起收走。
+    closed: CancellationToken,
     /// 这次 run 里**每一条**子代理上报，按发生顺序，收尾时一起交给主线程。
     ///
     /// 不放进 `snap`：快照在 80ms 心跳里被整表克隆给 TUI，而这堆文本只有收尾
@@ -195,6 +233,9 @@ struct RunSlot {
     /// 超出 [`WORKFLOW_MAX_DONE_REPORTS`] 被丢掉的条数。
     dropped_reports: usize,
 }
+
+/// 每接着跑一次，快照的版本号从这一段的开头数起。
+const REVISIONS_PER_LAUNCH: u64 = 1_000_000;
 
 /// 收尾通知里最多带几条过程上报。
 ///
@@ -219,7 +260,6 @@ pub(super) type ChangeHook = Arc<dyn Fn(&str) + Send + Sync>;
 
 pub struct WorkflowState {
     inner: Mutex<HashMap<String, RunSlot>>,
-    seq: Mutex<u64>,
     on_change: std::sync::OnceLock<ChangeHook>,
 }
 
@@ -227,7 +267,6 @@ impl WorkflowState {
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(HashMap::new()),
-            seq: Mutex::new(1),
             on_change: std::sync::OnceLock::new(),
         }
     }
@@ -263,6 +302,17 @@ impl WorkflowState {
         rows
     }
 
+    /// 这条 run 现在走到哪了，存盘用。
+    pub(super) fn view(&self, run_id: &str) -> Option<RunView> {
+        let inner = self.inner.lock().unwrap();
+        let slot = inner.get(run_id)?;
+        let mut view = slot.snap.view();
+        if slot.snap.status == "active" {
+            view.elapsed_ms = slot.started.elapsed().as_millis() as u64;
+        }
+        Some(view)
+    }
+
     #[cfg(test)]
     pub(super) fn run_count(&self) -> usize {
         self.inner.lock().unwrap().len()
@@ -289,7 +339,12 @@ impl WorkflowState {
     }
 
     /// 那一页还没到在跑上限才登记。查和插在同一把锁里：两条启动同时到也不会一起越线。
-    fn try_insert(&self, snap: WorkflowRunSnap, cancel: CancellationToken) -> bool {
+    fn try_insert(
+        &self,
+        snap: WorkflowRunSnap,
+        cancel: CancellationToken,
+        closed: CancellationToken,
+    ) -> bool {
         let run_id = snap.run_id.clone();
         {
             let mut inner = self.inner.lock().unwrap();
@@ -300,7 +355,7 @@ impl WorkflowState {
             if active >= WORKFLOW_MAX_ACTIVE_RUNS_PER_PAGE {
                 return false;
             }
-            Self::insert_locked(&mut inner, snap, cancel);
+            Self::insert_locked(&mut inner, snap, cancel, closed);
         }
         self.changed(&run_id);
         true
@@ -309,7 +364,12 @@ impl WorkflowState {
     #[cfg(test)]
     fn insert(&self, snap: WorkflowRunSnap, cancel: CancellationToken) {
         let run_id = snap.run_id.clone();
-        Self::insert_locked(&mut self.inner.lock().unwrap(), snap, cancel);
+        Self::insert_locked(
+            &mut self.inner.lock().unwrap(),
+            snap,
+            cancel,
+            CancellationToken::new(),
+        );
         self.changed(&run_id);
     }
 
@@ -317,6 +377,7 @@ impl WorkflowState {
         inner: &mut HashMap<String, RunSlot>,
         snap: WorkflowRunSnap,
         cancel: CancellationToken,
+        closed: CancellationToken,
     ) {
         prune_finished(inner);
         inner.insert(
@@ -325,6 +386,7 @@ impl WorkflowState {
                 started: Instant::now(),
                 snap,
                 cancel,
+                closed,
                 reports: Vec::new(),
                 dropped_reports: 0,
             },
@@ -392,6 +454,20 @@ impl WorkflowState {
         true
     }
 
+    /// 接着跑 `run_id` 之前：还在跑就说不行；上一趟收尾没收干净就等它（host 自己有上限）。
+    async fn ready_to_resume(&self, run_id: &str) -> Result<(), String> {
+        let closed = match self.inner.lock().unwrap().get(run_id) {
+            None => return Ok(()),
+            Some(slot) if slot.snap.status == "active" => {
+                return Err(format!("工作流 {} 还在跑", slot.snap.name));
+            }
+            Some(slot) => slot.closed.clone(),
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(30), closed.cancelled())
+            .await
+            .map_err(|_| "上一趟派出的子代理还没停干净，过一会儿再试".to_string())
+    }
+
     /// 按 run id 或显示名找一次 run，活跃的优先。
     ///
     /// 显示名是给用户和 `/workflow` 管理用的（`alloc_name` 会加 `-2` 后缀去
@@ -436,28 +512,111 @@ fn prune_finished(map: &mut HashMap<String, RunSlot>) {
     }
 }
 
-/// 本进程的 scratch 根目录。
-///
-/// `run_id` 是**会话内**序号（`wf_1`、`wf_2`…），两个 dock 同时开着就会各自从
-/// `wf_1` 起。直接按 run id 建目录，两次无关的 run 会共用一个 scratch：互相读
-/// 到对方的 `report.md`，配额也算在一起。加一段每进程固定的后缀就够——同一次
-/// dock 里的所有 run 仍然挨在一起，跨进程再不撞。
+/// 一条 run 的 scratch 目录。run id 自带随机段，两个 dock 同开也不会撞。
 ///
 /// 不删旧目录：`write_scratch_file` 的路径是当着用户面给出去的（deep-research
 /// 的报告就在那儿），到期清理该由用户自己决定。
 fn scratch_dir(run_id: &str) -> std::path::PathBuf {
-    static TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    let token = TOKEN.get_or_init(|| {
-        uuid::Uuid::now_v7()
-            .simple()
-            .to_string()
-            .chars()
-            .take(8)
-            .collect()
-    });
-    dock_base::config::dock_home()
-        .join("scratch")
-        .join(format!("{run_id}-{token}"))
+    dock_base::config::dock_home().join("scratch").join(run_id)
+}
+
+/// 要跑的一条 run：新起的，或接着上次的。
+struct Launch {
+    record: RunRecord,
+    lock: Option<RunLock>,
+    saved: SavedCalls,
+    /// 之前几趟一共用了多少 token。
+    tokens_before: u64,
+}
+
+/// 新起一条。`session` 是 `None`（会话不落盘）就只在内存里记，断了接不上。
+fn fresh_launch(
+    resolved: super::registry::ResolvedWorkflow,
+    name: String,
+    input: &WorkflowToolInput,
+    session: Option<&std::path::Path>,
+) -> Launch {
+    let id = uuid::Uuid::now_v7().simple().to_string();
+    // v7 的前半是时间，同一秒里起的几条会一样：取后面随机的那段。
+    let run_id = format!("wf_{}", &id[id.len() - 8..]);
+    let record = RunRecord {
+        name,
+        args: input.args.clone().unwrap_or_else(|| serde_json::json!({})),
+        agent_budget: input.agent_budget.unwrap_or(DEFAULT_AGENT_BUDGET),
+        token_budget: input.token_budget.unwrap_or(DEFAULT_TOKEN_BUDGET),
+        scratch: scratch_dir(&run_id),
+        model: input.model.clone(),
+        builtin: matches!(resolved.source, super::registry::WorkflowSource::Builtin),
+        tool_call_id: None,
+        outcome: None,
+        resumes: 0,
+        started_ms: crate::session::lineage::now_ms(),
+        script: resolved.script,
+        meta: resolved.meta,
+        run_id,
+    };
+    let calls = session.map(|dir| record.calls_path(dir));
+    Launch {
+        saved: SavedCalls::new(calls),
+        lock: None,
+        tokens_before: 0,
+        record,
+    }
+}
+
+/// 接着跑 `needle`（run id 或名字）：脚本、参数、scratch 都用当时的，只有额度和模型能另给。
+///
+/// 额度已经用完、又没说给多少的，把用完的那样翻一倍：用户说「接着跑」就是答应再给一份，
+/// 原样接上只会当场又停。
+async fn resume_launch(
+    state: &WorkflowState,
+    needle: &str,
+    input: &WorkflowToolInput,
+    session: Option<&std::path::Path>,
+) -> Result<Launch, String> {
+    let session = session.ok_or("这个会话不落盘，断掉的 run 没有留下记录，接不上")?;
+    let run_id = record::find(session, needle)?.run_id;
+    state.ready_to_resume(&run_id).await?;
+    let lock = record::lock(session, &run_id).ok_or("它正在另一个 Dock 里跑")?;
+    // 等上一趟收完、拿到锁再读：早读的可能还没写上怎么停的。
+    let mut record = record::find(session, &run_id)?;
+    let saved = SavedCalls::load(record.calls_path(session))
+        .map_err(|e| format!("读不了上次的记录：{e}"))?;
+    let view = RunView::load(session, &record.run_id);
+    let out_of_budget = matches!(record.outcome, Some(WorkflowOutcome::BudgetExceeded { .. }));
+    let out_of_tokens = view.tokens_used >= record.token_budget;
+    // 并行的一批可能一次要好几个名额：没用满也会因为不够而停。
+    let out_of_agents =
+        view.agents_used >= record.agent_budget || (out_of_budget && !out_of_tokens);
+    let twice = |now: u64| now.saturating_mul(2);
+    record.token_budget = match input.token_budget {
+        Some(given) => given,
+        None if out_of_tokens => twice(view.tokens_used),
+        None => record.token_budget,
+    };
+    record.agent_budget = match input.agent_budget {
+        Some(given) => given,
+        None if out_of_agents => {
+            twice(record.agent_budget).min(WorkflowToolInput::MAX_AGENT_BUDGET)
+        }
+        None => record.agent_budget,
+    };
+    if view.tokens_used >= record.token_budget {
+        return Err(format!(
+            "它已经用了 {} token，给的上限 {} 不够接着跑",
+            token_text(view.tokens_used),
+            token_text(record.token_budget)
+        ));
+    }
+    record.model = input.model.clone().or(record.model);
+    record.outcome = None;
+    record.resumes += 1;
+    Ok(Launch {
+        record,
+        lock: Some(lock),
+        saved,
+        tokens_before: view.tokens_used,
+    })
 }
 
 pub async fn drain_loop_with_ctx(
@@ -500,6 +659,21 @@ async fn handle_launch(
         return;
     }
 
+    if let Some(detail) = input
+        .model
+        .as_deref()
+        .and_then(|model| crate::tools::task::models::check(model).err())
+    {
+        let _ = ack.send(WorkflowLaunchAck::Rejected {
+            code: "workflow_invalid_input",
+            detail,
+        });
+        return;
+    }
+
+    let session = ctx
+        .get::<Sessions>(SESSIONS)
+        .and_then(|sessions| sessions.disk_session_dir());
     let resolved = match &input.source {
         WorkflowSource::Name { name } => {
             resolve_by_name(name, Some(&cwd)).map_err(|e| unknown_name_detail(e, &cwd))
@@ -509,12 +683,15 @@ async fn handle_launch(
             resolve_by_path(std::path::Path::new(script_path), &cwd, None).map_err(resolve_detail)
         }
         WorkflowSource::Resume { resume_from_run_id } => {
-            let _ = ack.send(WorkflowLaunchAck::Rejected {
-                code: "workflow_resume_unsupported",
-                detail: format!(
-                    "resume_from_run_id {resume_from_run_id} is not available after process restart"
-                ),
-            });
+            match resume_launch(&state, resume_from_run_id, &input, session.as_deref()).await {
+                Ok(launch) => run_launch(state, ctx, launch, session, tool_call_id, ack).await,
+                Err(detail) => {
+                    let _ = ack.send(WorkflowLaunchAck::Rejected {
+                        code: "workflow_resume_failed",
+                        detail,
+                    });
+                }
+            }
             return;
         }
     };
@@ -530,21 +707,19 @@ async fn handle_launch(
     };
 
     if input.validate_only {
-        // 冒烟同样要真跑脚本：引擎的 host 函数用 `blocking_recv` 等回执，在 tokio 工作线程上
-        // 一调就 panic，清理时再 panic 一次就是整个进程 abort。和正式运行一样放到阻塞线程。
+        // 冒烟同样要真跑脚本：引擎自己起一个运行时，在 tokio 工作线程上会 panic。和正式运行
+        // 一样放到阻塞线程。
         // 带上这次要用的 `agent_budget`（同 grok）：预算不够的脚本冒烟时就该报出来。
         let script = resolved.script.clone();
         let args = input.args.clone();
         let budget = input.agent_budget.unwrap_or(DEFAULT_AGENT_BUDGET);
-        let validated = tokio::task::spawn_blocking(move || {
-            validate_script_with_agent_budget(&script, args, budget)
-        })
-        .await
-        .unwrap_or_else(|e| {
-            Err(dock_workflow::ValidationError::Run(format!(
-                "workflow validate join: {e}"
-            )))
-        });
+        let validated = tokio::task::spawn_blocking(move || validate_script(&script, args, budget))
+            .await
+            .unwrap_or_else(|e| {
+                Err(dock_workflow::ValidationError::Run(format!(
+                    "workflow validate join: {e}"
+                )))
+            });
         match validated {
             Ok(report) => {
                 let _ = ack.send(WorkflowLaunchAck::Validated {
@@ -563,55 +738,35 @@ async fn handle_launch(
         return;
     }
 
-    let n = {
-        let mut seq = state.seq.lock().unwrap();
-        let n = *seq;
-        *seq += 1;
-        n
-    };
-    let run_id = format!("wf_{n}");
-    let display = state.alloc_name(&resolved.meta.name);
+    let name = state.alloc_name(&resolved.meta.name);
+    let launch = fresh_launch(resolved, name, &input, session.as_deref());
+    run_launch(state, ctx, launch, session, tool_call_id, ack).await;
+}
+
+/// 登记、回执、跑到底、收尾。新起的和接着跑的走同一条路。
+async fn run_launch(
+    state: Arc<WorkflowState>,
+    ctx: cordis::Context,
+    launch: Launch,
+    session: Option<std::path::PathBuf>,
+    tool_call_id: Option<String>,
+    ack: tokio::sync::oneshot::Sender<WorkflowLaunchAck>,
+) {
+    let Launch {
+        mut record,
+        lock,
+        saved,
+        tokens_before,
+    } = launch;
+    record.tool_call_id = tool_call_id.or(record.tool_call_id);
+    let run_id = record.run_id.clone();
     let cancel = CancellationToken::new();
-    let agent_budget = input.agent_budget.unwrap_or(DEFAULT_AGENT_BUDGET);
-    let snap = WorkflowRunSnap {
-        run_id: run_id.clone(),
-        page: Sessions::page_of(&ctx).unwrap_or_else(|| crate::session::log::ROOT_IDENTITY.into()),
-        tool_call_id,
-        revision: 0,
-        name: display.clone(),
-        title: resolved.meta.title.clone().filter(|t| !t.trim().is_empty()),
-        // 这次要做什么（同 grok 取 `args.objective`；deep-research 的入参叫 `query`），
-        // 没有才退回脚本自己的描述。界面上 run 的那一行显示的就是它。
-        objective: objective_of(input.args.as_ref())
-            .unwrap_or_else(|| resolved.meta.description.clone()),
-        status: "active".into(),
-        current_phase: None,
-        phase_runs: Arc::new(Vec::new()),
-        elapsed_ms: 0,
-        received_at: Instant::now(),
-        started_wall: std::time::SystemTime::now(),
-        builtin: matches!(resolved.source, super::registry::WorkflowSource::Builtin),
-        pause_message: None,
-        result_summary: None,
-        result_data: None,
-        result_view: None,
-        agents_running: 0,
-        agent_budget,
-        agents_used: 0,
-        logs: Arc::new(Vec::new()),
-        phases: Arc::new(
-            resolved
-                .meta
-                .phases
-                .iter()
-                .map(|p| (p.title.clone(), p.detail.clone().unwrap_or_default()))
-                .collect(),
-        ),
-        agents: Arc::new(Vec::new()),
-        script: Arc::from(resolved.script.as_str()),
-    };
+    let closed = CancellationToken::new();
+    let page = Sessions::page_of(&ctx).unwrap_or_else(|| crate::session::log::ROOT_IDENTITY.into());
+    let mut snap = snap_of(&record, page);
+    snap.tokens_used = tokens_before;
     let started = Instant::now();
-    if !state.try_insert(snap, cancel.clone()) {
+    if !state.try_insert(snap, cancel.clone(), closed.clone()) {
         let _ = ack.send(WorkflowLaunchAck::Rejected {
             code: "workflow_too_many_runs",
             detail: format!(
@@ -620,12 +775,15 @@ async fn handle_launch(
         });
         return;
     }
+    // 新起的到这儿才上锁：锁要建目录，没起来的不该在盘上留一个空的。
+    let lock = lock.or_else(|| record::lock(session.as_deref()?, &run_id));
     let _ = ack.send(WorkflowLaunchAck::Started {
         run_id: run_id.clone(),
         task_id: run_id.clone(),
-        name: display,
+        name: record.name.clone(),
         script_path: None,
     });
+    let on_disk = save_record(&record, session.as_deref());
 
     // 并发上限 live-look `"subagents"`：workflow 子代理不走会话限流，只受这里
     // 挂的池约束。服务没挂载时退到出厂值，spawn 自己会再报错。
@@ -635,28 +793,36 @@ async fn handle_launch(
         .unwrap_or(host::DEFAULT_MAX_CONCURRENT_AGENTS);
     let (host_tx, host_rx) = mpsc::unbounded_channel();
     let (drained_tx, drained_rx) = tokio::sync::oneshot::channel();
-    tokio::spawn(host::run(
-        WorkflowHostParams {
-            run_id: run_id.clone(),
-            ctx: ctx.clone(),
-            state: state.clone(),
-            cancel: cancel.clone(),
-            agent_budget,
-            max_concurrent_agents: host::max_concurrent_agents(configured),
-            scratch: scratch_dir(&run_id),
-        },
-        host_rx,
-        drained_tx,
-    ));
+    let host_params = WorkflowHostParams {
+        run_id: run_id.clone(),
+        ctx: ctx.clone(),
+        state: state.clone(),
+        cancel: cancel.clone(),
+        agent_budget: record.agent_budget,
+        token_budget: record.token_budget,
+        tokens_before,
+        session: session.clone().filter(|_| on_disk),
+        max_concurrent_agents: host::max_concurrent_agents(configured),
+        scratch: record.scratch.clone(),
+        model: record.model.clone(),
+    };
+    // 收完 = 子代理都落了地，记录也写好了。守卫两头各拿一份：哪头崩了也算收完，不然接着跑
+    // 要干等到超时。
+    let closing = Arc::new(closed.drop_guard());
+    let host_closing = closing.clone();
+    tokio::spawn(async move {
+        let _closing = host_closing;
+        host::run(host_params, host_rx, drained_tx).await;
+    });
 
-    let script = resolved.script;
-    let args = input.args.unwrap_or(serde_json::json!({}));
+    let script = record.script.clone();
+    let args = record.args.clone();
     let engine_cancel = cancel.clone();
     let outcome = tokio::task::spawn_blocking(move || {
         run_workflow(WorkflowRunParams {
             script,
             args,
-            journal: Journal::new(None),
+            saved,
             host_tx,
             cancel: engine_cancel,
             max_ops: WorkflowRunParams::DEFAULT_MAX_OPS,
@@ -670,12 +836,125 @@ async fn handle_launch(
     // host 任务没了（panic）就不等。
     let _ = drained_rx.await;
 
+    record.outcome = Some(outcome);
+    let resumable = on_disk && !record.finished();
     state.patch(&run_id, |snap| {
         // 只有在跑时 `list()` 才现算用时；收尾这一刻定住，否则结束的 run 一直报 0。
         snap.elapsed_ms = started.elapsed().as_millis() as u64;
-        settle(snap, &outcome);
+        settle(snap, record.outcome.as_ref());
+        snap.resumable = resumable;
     });
-    notify_done(&ctx, &state, &run_id);
+    save_record(&record, session.as_deref());
+    if let (true, Some(session), Some(view)) = (on_disk, &session, state.view(&run_id)) {
+        let _ = view.save(session, &run_id);
+    }
+    drop(lock);
+    drop(closing);
+    notify_done(&ctx, &state, &run_id, resumable);
+}
+
+/// 一条 run 刚起跑时的样子。
+fn snap_of(record: &RunRecord, page: String) -> WorkflowRunSnap {
+    let meta = &record.meta;
+    WorkflowRunSnap {
+        run_id: record.run_id.clone(),
+        page,
+        tool_call_id: record.tool_call_id.clone(),
+        // 客户端丢掉比手上旧的快照；同一条 run 接着跑时要比上一趟的都新。
+        revision: u64::from(record.resumes) * REVISIONS_PER_LAUNCH,
+        name: record.name.clone(),
+        title: meta.title.clone().filter(|t| !t.trim().is_empty()),
+        // 这次要做什么（同 grok 取 `args.objective`；deep-research 的入参叫 `query`），
+        // 没有才退回脚本自己的描述。界面上 run 的那一行显示的就是它。
+        objective: objective_of(Some(&record.args)).unwrap_or_else(|| meta.description.clone()),
+        status: "active".into(),
+        current_phase: None,
+        phase_runs: Arc::new(Vec::new()),
+        elapsed_ms: 0,
+        received_at: Instant::now(),
+        started_wall: std::time::SystemTime::now(),
+        builtin: record.builtin,
+        pause_message: None,
+        result_summary: None,
+        result_data: None,
+        result_view: None,
+        agents_running: 0,
+        agent_budget: record.agent_budget,
+        agents_used: 0,
+        token_budget: record.token_budget,
+        tokens_used: 0,
+        resumable: false,
+        logs: Arc::new(Vec::new()),
+        phases: Arc::new(
+            meta.phases
+                .iter()
+                .map(|p| (p.title.clone(), p.detail.clone().unwrap_or_default()))
+                .collect(),
+        ),
+        agents: Arc::new(Vec::new()),
+        script: Arc::from(record.script.as_str()),
+        args: Arc::new(record.args.clone()),
+    }
+}
+
+/// 这个会话记着、不在 `page` 名下的 run，先起的在前：Dock 重启过，或会话关了又开、换了一页。
+pub(super) fn saved_runs(
+    state: &WorkflowState,
+    session: &std::path::Path,
+    page: &str,
+) -> Vec<WorkflowRunSnap> {
+    let mut runs: Vec<_> = record::list(session)
+        .into_iter()
+        .take(WORKFLOW_MAX_FINISHED_RUNS)
+        .filter_map(|record| {
+            match state.list().into_iter().find(|r| r.run_id == record.run_id) {
+                Some(live) if live.page == page => return None,
+                Some(live) if live.status == "active" => return Some(live),
+                _ => {}
+            }
+            let elsewhere =
+                record.outcome.is_none() && record::lock(session, &record.run_id).is_none();
+            let view = RunView::load(session, &record.run_id);
+            let mut snap = snap_of(&record, page.to_string());
+            snap.revision += REVISIONS_PER_LAUNCH - 1;
+            snap.started_wall =
+                std::time::UNIX_EPOCH + std::time::Duration::from_millis(record.started_ms);
+            snap.current_phase = view.current_phase;
+            snap.phase_runs = Arc::new(view.phase_runs);
+            snap.logs = Arc::new(view.logs);
+            snap.agents_used = view.agents_used;
+            snap.tokens_used = view.tokens_used;
+            snap.elapsed_ms = view.elapsed_ms;
+            snap.agents = Arc::new(view.agents);
+            for row in Arc::make_mut(&mut snap.agents) {
+                if row.state == "running" {
+                    row.state = "cancelled".into();
+                }
+            }
+            settle(&mut snap, record.outcome.as_ref());
+            snap.resumable = !record.finished() && !elsewhere;
+            if elsewhere {
+                snap.pause_message = Some("它正在另一个 Dock 里跑".into());
+            }
+            Some(snap)
+        })
+        .collect();
+    runs.reverse();
+    runs
+}
+
+/// 记不下来不拦着跑，只是断了接不上。
+fn save_record(record: &RunRecord, session: Option<&std::path::Path>) -> bool {
+    let Some(session) = session else {
+        return false;
+    };
+    match record.save(session) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!(run_id = %record.run_id, "工作流记录没存下来，断了接不上：{e}");
+            false
+        }
+    }
 }
 
 /// `args.objective`，没有就 `args.query`（去掉首尾空白，空的不算）。
@@ -690,9 +969,14 @@ fn objective_of(args: Option<&serde_json::Value>) -> Option<String> {
     })
 }
 
-/// 引擎的结局落到快照上。
-fn settle(snap: &mut WorkflowRunSnap, outcome: &WorkflowOutcome) {
+/// 引擎的结局落到快照上。`None`：没等到结局，Dock 就退出了。
+fn settle(snap: &mut WorkflowRunSnap, outcome: Option<&WorkflowOutcome>) {
     snap.leave_phase();
+    let Some(outcome) = outcome else {
+        snap.status = "infra_paused".into();
+        snap.pause_message = Some("Dock 退出时它还没跑完，做完的子代理都存着".into());
+        return;
+    };
     match outcome {
         WorkflowOutcome::Completed { result } => {
             snap.status = "complete".into();
@@ -707,9 +991,20 @@ fn settle(snap: &mut WorkflowRunSnap, outcome: &WorkflowOutcome) {
             snap.status = format!("{}_paused", kind.as_str());
             snap.pause_message = Some(message.clone());
         }
-        WorkflowOutcome::BudgetExceeded { message } => {
-            snap.status = "failed".into();
-            snap.pause_message = Some(message.clone());
+        WorkflowOutcome::BudgetExceeded { .. } => {
+            snap.status = BUDGET_PAUSED.into();
+            snap.pause_message = Some(if snap.tokens_used >= snap.token_budget {
+                format!(
+                    "用了 {} token，到上限（{}）了，先停下来。做完的子代理都存着",
+                    token_text(snap.tokens_used),
+                    token_text(snap.token_budget)
+                )
+            } else {
+                format!(
+                    "子代理次数到上限（{}）了，先停下来。做完的都存着",
+                    snap.agent_budget
+                )
+            });
         }
         WorkflowOutcome::Cancelled => {
             snap.status = "cancelled".into();
@@ -750,7 +1045,9 @@ fn result_view(value: &serde_json::Value) -> Option<WorkflowResultView> {
 ///
 /// **整条 run 只有这一次唤醒。** 中间那些「某个子代理跑完了」既不完整也不可
 /// 行动（脚本还在往下算），推给主线程只会让它在半份结果上烧一轮。
-fn notify_done(ctx: &cordis::Context, state: &Arc<WorkflowState>, run_id: &str) {
+///
+/// `resumable`：没做完而且记在盘上，告诉模型怎么接着跑。
+fn notify_done(ctx: &cordis::Context, state: &Arc<WorkflowState>, run_id: &str, resumable: bool) {
     let Some(sub) = ctx.get::<Subagents>(SUBAGENTS) else {
         return;
     };
@@ -782,6 +1079,19 @@ fn notify_done(ctx: &cordis::Context, state: &Arc<WorkflowState>, run_id: &str) 
             body: summary.clone(),
         });
     }
+    let summary = match failures_of(&snap) {
+        Some(failures) => format!("{summary}\n\n{failures}"),
+        None => summary,
+    };
+    let summary = if resumable {
+        format!(
+            "{summary}\n\n做完的子代理结果都存着。用户要接着跑时：workflow 的 source 传 \
+             {{\"type\":\"resume\",\"resume_from_run_id\":\"{run_id}\"}}（到上限停下的会自动再给一倍，想自己定就传 agent_budget / token_budget；被限流的可以传 model 换一个）。\
+             没让接着跑就别自己接。"
+        )
+    } else {
+        summary
+    };
     // 收尾通知交给 `ctx` 那一页（起 run 的那一页，和上面的收尾卡同一页）。
     let page = Sessions::page_of(ctx).unwrap_or_else(|| crate::session::log::ROOT_IDENTITY.into());
     sub.notify_workflow_done(
@@ -795,10 +1105,52 @@ fn notify_done(ctx: &cordis::Context, state: &Arc<WorkflowState>, run_id: &str) 
     );
 }
 
-/// 把 `complete()` 的结果摊成人和模型都读得下去的文本。
+/// 哪些子代理没做成、为什么。脚本多半只当它「没有」接着往下算，不说的话主线程得自己去翻
+/// 记录（真模型跑出来过：花了两分钟翻，还是没翻到原因）。同一个原因的并在一起。
+fn failures_of(snap: &WorkflowRunSnap) -> Option<String> {
+    const MAX_REASON: usize = 300;
+    let mut by_reason: Vec<(String, Vec<&str>)> = Vec::new();
+    for row in snap.agents_in_order() {
+        if row.state != "failed" {
+            continue;
+        }
+        let reason: String = row
+            .latest_report
+            .as_deref()
+            .unwrap_or("没留下原因")
+            .chars()
+            .take(MAX_REASON)
+            .collect();
+        // 每次请求的编号不一样，不能因为它把同一个原因拆成好几条。
+        let reason = reason
+            .split("request-id")
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches(['，', ',', ' ', '\n'])
+            .to_string();
+        match by_reason.iter_mut().find(|(known, _)| *known == reason) {
+            Some((_, labels)) => labels.push(&row.label),
+            None => by_reason.push((reason, vec![&row.label])),
+        }
+    }
+    if by_reason.is_empty() {
+        return None;
+    }
+    let total: usize = by_reason.iter().map(|(_, labels)| labels.len()).sum();
+    let lines: Vec<String> = by_reason
+        .iter()
+        .map(|(reason, labels)| format!("- {}：{reason}", labels.join("、")))
+        .collect();
+    Some(format!(
+        "{total} 个子代理没做成，结果里不含它们查的那部分：\n{}",
+        lines.join("\n")
+    ))
+}
+
+/// 把脚本 `return` 的结果摊成人和模型都读得下去的文本。
 ///
-/// 原样 `to_string()` 交出去的是一整行转义过的 JSON：`deep_research.rhai` 的
-/// `complete(#{ path: …, report: … })` 会变成 `{"path":"…","report":"# Research
+/// 原样 `to_string()` 交出去的是一整行转义过的 JSON：深度研究的
+/// `return { path, report, … }` 会变成 `{"path":"…","report":"# Research
 /// result\n\n**Status…"}` —— 报告正文里的换行全成了字面量 `\n`，滚动区那张收尾
 /// 卡和主线程收到的通知都只能看见这么一条长得吓人的单行。
 fn readable_result(value: &serde_json::Value) -> String {
@@ -846,7 +1198,17 @@ fn status_text(status: &str) -> &str {
         "complete" => "完成",
         "cancelled" => "已停止",
         "failed" => "失败",
+        paused if paused.ends_with("_paused") => "停下了",
         other => other,
+    }
+}
+
+/// 给人看的 token 数：`337 万`、`8200`。
+fn token_text(count: u64) -> String {
+    if count < 10_000 {
+        count.to_string()
+    } else {
+        format!("{} 万", (count as f64 / 10_000.0).round())
     }
 }
 
@@ -897,10 +1259,14 @@ mod tests {
             agents_running: 0,
             agent_budget: 1,
             agents_used: 0,
+            token_budget: 1,
+            tokens_used: 0,
+            resumable: false,
             logs: Arc::new(Vec::new()),
             phases: Arc::new(Vec::new()),
             agents: Arc::new(Vec::new()),
             script: Arc::from(""),
+            args: Arc::default(),
         }
     }
 
@@ -961,7 +1327,7 @@ mod tests {
 
     /// `complete()` 的结果要摊成读得下去的文本，不是一整行转义 JSON。
     ///
-    /// `deep_research.rhai` 收尾写的是 `complete(#{ path: …, report: … })`。
+    /// 深度研究收尾写的是 `return { path, report, … }`。
     /// 原样 `to_string()` 交出去，报告正文里的换行全成了字面量 `\n`，收尾卡和
     /// 主线程收到的通知都只剩一条长得吓人的单行。
     #[test]
@@ -1003,9 +1369,9 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(15));
         settle(
             &mut run,
-            &WorkflowOutcome::Completed {
+            Some(&WorkflowOutcome::Completed {
                 result: serde_json::json!({ "status": "clean", "path": "/x/r.md", "report": "# 好" }),
-            },
+            }),
         );
         let titles: Vec<&str> = run.phase_runs.iter().map(|p| p.title.as_str()).collect();
         assert_eq!(titles, ["查", "修"], "再进一次不另起一条");
@@ -1022,17 +1388,66 @@ mod tests {
         assert_eq!(result_view(&serde_json::json!({ "ok": true })), None);
     }
 
-    /// 两个 dock 同时开着，各自的 `wf_1` 不能共用一个 scratch 目录。
+    /// 五个撞上同一个限流：说一次原因、点全名字，不因为请求编号不同拆成五条。
     #[test]
-    fn scratch_dirs_are_scoped_to_this_process() {
-        let a = scratch_dir("wf_1");
-        assert_eq!(a, scratch_dir("wf_1"), "同一次 run 每次都得是同一个目录");
-        assert_ne!(a, scratch_dir("wf_2"));
-        let name = a.file_name().unwrap().to_string_lossy().into_owned();
-        assert!(name.starts_with("wf_1-"), "{name}");
-        assert!(
-            name.len() > "wf_1-".len(),
-            "光有 run id 会跨进程撞车：{name}"
+    fn failed_agents_are_listed_with_their_reason() {
+        let row = |order: u64, label: &str, state: &str, report: Option<&str>| WorkflowAgentRow {
+            order,
+            agent_id: label.into(),
+            label: label.into(),
+            title: None,
+            phase: None,
+            state: state.into(),
+            tokens_used: 0,
+            duration_ms: 0,
+            latest_report: report.map(str::to_string),
+            outcome: None,
+        };
+        let mut snap = snap("wf_x", "complete", Instant::now());
+        assert_eq!(failures_of(&snap), None);
+        snap.agents = Arc::new(vec![
+            row(
+                2,
+                "乙",
+                "failed",
+                Some("LLM HTTP 429，request-id: req_2 {…}"),
+            ),
+            row(0, "好的", "done", Some("查完了")),
+            row(
+                1,
+                "甲",
+                "failed",
+                Some("LLM HTTP 429，request-id: req_1 {…}"),
+            ),
+            row(3, "丙", "failed", Some("没有角色 x")),
+        ]);
+        assert_eq!(
+            failures_of(&snap).unwrap(),
+            "3 个子代理没做成，结果里不含它们查的那部分：\n- 甲、乙：LLM HTTP 429\n- 丙：没有角色 x"
         );
+    }
+
+    /// 两个 dock 同时开着，各自起的第一条 run 不能共用一个 scratch 目录；同一条 run 接着跑
+    /// 又得回到原来那个（脚本把里面的路径交出去过）。
+    #[test]
+    fn scratch_dirs_never_collide_across_processes() {
+        let input: WorkflowToolInput = serde_json::from_value(serde_json::json!({
+            "script": "export const meta = { name: 'a', description: 'd' }"
+        }))
+        .unwrap();
+        let WorkflowSource::Script { script } = &input.source else {
+            unreachable!()
+        };
+        // 每次都从零开始，和另起一个进程一样：没有会话内的序号可以依靠。
+        let dirs: std::collections::HashSet<_> = (0..200)
+            .map(|_| {
+                let resolved = resolve_inline(script.clone()).unwrap();
+                fresh_launch(resolved, "a".into(), &input, None)
+                    .record
+                    .scratch
+            })
+            .collect();
+        assert_eq!(dirs.len(), 200);
+        assert_eq!(scratch_dir("wf_x"), scratch_dir("wf_x"));
     }
 }

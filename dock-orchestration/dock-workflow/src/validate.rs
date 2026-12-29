@@ -1,11 +1,11 @@
-use crate::host::{AgentResult, BudgetState, WorkflowHostRequest};
-use crate::{Journal, WorkflowOutcome, WorkflowRunParams, extract_meta, run_workflow};
+use crate::host::{AgentResult, BudgetState, HostError, TokenBudget, WorkflowHostRequest};
+use crate::{SavedCalls, WorkflowOutcome, WorkflowRunParams, extract_meta, run_workflow};
 
 #[derive(Debug, Clone)]
 pub struct ValidationReport {
     pub name: String,
     pub phases: usize,
-    pub outcome_ok: bool,
+    /// 走到哪了：`completed: …`，或在哪儿停下等人。
     pub outcome_summary: String,
 }
 
@@ -17,29 +17,13 @@ pub enum ValidationError {
     Run(String),
 }
 
-pub fn default_probe_args() -> serde_json::Value {
-    serde_json::json!({
-        "objective": "stub objective",
-        "query": "stub query",
-        "breadth": 2,
-        "target": "stub target",
-        "skeptic_count": 1,
-        "max_verify_attempts": 1,
-        "baseline_commit": "",
-        "test_command": "cargo test",
-        "diff_summary": "stub diff",
-        "since_commit": "abc123",
-    })
+/// 没给参数时冒烟用的：斜杠命令 `/名字 一段话` 就是这个样子。
+fn probe_args() -> serde_json::Value {
+    serde_json::json!({ "query": "stub query", "objective": "stub query" })
 }
 
+/// 对着假宿主走一条路：校验 `meta`、编译，子代理的结果照 `schema` 造。
 pub fn validate_script(
-    script: &str,
-    args: Option<serde_json::Value>,
-) -> Result<ValidationReport, ValidationError> {
-    validate_script_with_agent_budget(script, args, crate::DEFAULT_AGENT_BUDGET)
-}
-
-pub fn validate_script_with_agent_budget(
     script: &str,
     args: Option<serde_json::Value>,
     agent_budget: u64,
@@ -49,56 +33,41 @@ pub fn validate_script_with_agent_budget(
     let (host_tx, mut host_rx) = tokio::sync::mpsc::unbounded_channel();
     let host = std::thread::spawn(move || {
         use WorkflowHostRequest as R;
-        let mut agent_calls = 0u64;
+        let mut spent = 0;
         while let Some(req) = host_rx.blocking_recv() {
             match req {
-                R::ReserveAgentCalls { count, reply } => {
-                    let requested = agent_calls.saturating_add(count);
-                    if requested > agent_budget {
-                        let _ = reply.send(Err(crate::HostError::AgentCallQuotaExceeded {
-                            requested,
-                            maximum: agent_budget,
-                        }));
-                    } else {
-                        agent_calls = requested;
-                        let _ = reply.send(Ok(()));
-                    }
+                R::SpawnAgent { reply, .. } if spent == agent_budget => {
+                    let _ = reply.send(Err(HostError::BudgetExceeded(format!(
+                        "子代理调用次数用完了（上限 {agent_budget}）"
+                    ))));
                 }
-                R::ReleaseAgentCalls { count, reply } => {
-                    agent_calls = agent_calls.saturating_sub(count);
-                    let _ = reply.send(Ok(()));
-                }
-                R::SpawnAgent { reply, .. } => {
+                R::SpawnAgent { opts, reply } => {
+                    spent += 1;
+                    let output = match &opts.output_schema {
+                        Some(schema) => Stub::for_prompt(&opts.prompt).value(schema, ""),
+                        None => "stub output".into(),
+                    };
                     let _ = reply.send(Ok(AgentResult {
                         agent_id: "stub".into(),
                         success: true,
-                        output: serde_json::json!({
-                            "achieved": true,
-                            "gaps": "",
-                            "evidence": "stub evidence",
-                            "questions": ["q1", "q2"],
-                            "claims": [],
-                            "uncertainties": [],
-                            "verdicts": [],
-                            "failures": ["test_a"],
-                            "issues": "none",
-                            "stub": true
-                        }),
+                        output,
                         cancelled: false,
                         tokens_used: 1,
                         duration_ms: 1,
                     }));
                 }
                 R::BudgetQuery { reply } => {
+                    let tokens = TokenBudget {
+                        total: 10_000_000,
+                        spent,
+                        remaining: 10_000_000 - spent,
+                    };
                     let _ = reply.send(Ok(BudgetState {
-                        total: None,
-                        spent: 0,
-                        reserved: 0,
-                        remaining: None,
+                        total: agent_budget,
+                        spent,
+                        remaining: agent_budget - spent,
+                        tokens,
                     }));
-                }
-                R::RenderTemplate { reply, .. } => {
-                    let _ = reply.send(Ok("stub template".into()));
                 }
                 R::WriteScratchFile { name, reply, .. } => {
                     let _ = reply.send(Ok(format!("scratch/{name}")));
@@ -106,45 +75,145 @@ pub fn validate_script_with_agent_budget(
                 R::ReadScratchFile { reply, .. } => {
                     let _ = reply.send(Ok("stub content".into()));
                 }
-                R::GitDiffSince { reply, .. } => {
-                    let _ = reply.send(Ok("".into()));
-                }
-                R::Phase { .. } | R::Log { .. } | R::Telemetry { .. } => {}
+                R::AgentReplayed { .. } | R::Phase { .. } | R::Log { .. } => {}
             }
         }
     });
 
     let outcome = run_workflow(WorkflowRunParams {
         script: script.to_string(),
-        args: args.unwrap_or_else(default_probe_args),
-        journal: Journal::new(None),
+        args: args.unwrap_or_else(probe_args),
+        saved: SavedCalls::new(None),
         host_tx,
         cancel: tokio_util::sync::CancellationToken::new(),
         max_ops: 10_000_000,
     });
     drop(host);
 
-    let (outcome_ok, outcome_summary) = match &outcome {
-        WorkflowOutcome::Completed { result } => (
-            true,
-            format!("completed: {}", truncate(&result.to_string())),
-        ),
-        WorkflowOutcome::Paused { kind, message } => {
-            (true, format!("paused ({kind:?}): {}", truncate(message)))
+    let outcome_summary = match &outcome {
+        WorkflowOutcome::Completed { result } => {
+            format!("completed: {}", truncate(&result.to_string()))
         }
-        WorkflowOutcome::Failed { error } => (false, format!("failed: {error}")),
-        other => (false, format!("{other:?}")),
+        WorkflowOutcome::Paused { kind, message } => {
+            format!("paused ({kind:?}): {}", truncate(message))
+        }
+        WorkflowOutcome::Failed { error } => return Err(ValidationError::Run(error.clone())),
+        WorkflowOutcome::BudgetExceeded { message } => {
+            return Err(ValidationError::Run(message.clone()));
+        }
+        WorkflowOutcome::Cancelled => return Err(ValidationError::Run("已停止".into())),
     };
-    if !outcome_ok {
-        return Err(ValidationError::Run(outcome_summary));
-    }
-
     Ok(ValidationReport {
         name: meta.name,
         phases: meta.phases.len(),
-        outcome_ok,
         outcome_summary,
     })
+}
+
+/// 照 JSON Schema 造假结果：冒烟、画流程图时脚本才走得到用这些字段的地方。
+#[derive(Clone, Default)]
+pub(crate) struct Stub {
+    /// 文字写成 `{字段的标题或名字}`，不写死 `stub`。
+    pub named: bool,
+    /// 清单都是空的。
+    pub empty: bool,
+    /// 只交必填的几项。
+    pub sparse: bool,
+    /// 这几个是非题答「否」，别的都答「是」。
+    pub no: Vec<String>,
+    /// 任务里给的编号（`"id":"finding-0"`）：`id` / `…_id` 照着回，脚本才对得上哪条是哪条。
+    pub ids: Vec<String>,
+}
+
+impl Stub {
+    pub fn for_prompt(prompt: &str) -> Self {
+        Self::default().with_ids(prompt)
+    }
+
+    pub fn with_ids(mut self, prompt: &str) -> Self {
+        for (at, key) in prompt.match_indices("\"id\":") {
+            let value = prompt[at + key.len()..].trim_start().strip_prefix('"');
+            let id = value
+                .and_then(|rest| rest.split_once('"'))
+                .map(|(id, _)| id);
+            if let Some(id) = id.filter(|id| !self.ids.iter().any(|known| known == id)) {
+                self.ids.push(id.to_string());
+            }
+        }
+        self
+    }
+
+    pub fn value(&self, schema: &serde_json::Value, key: &str) -> serde_json::Value {
+        self.at(schema, key, 0, 0)
+    }
+
+    /// `nth`：在清单里排第几。
+    fn at(
+        &self,
+        schema: &serde_json::Value,
+        key: &str,
+        nth: usize,
+        depth: usize,
+    ) -> serde_json::Value {
+        use serde_json::{Value, json};
+        let is_id = |key: &str| key == "id" || key.ends_with("_id");
+        if let Some(value) = schema.get("const") {
+            return value.clone();
+        }
+        if let Some(first) = schema["enum"].as_array().and_then(|values| values.first()) {
+            return first.clone();
+        }
+        for either in ["anyOf", "oneOf"] {
+            if let Some(first) = schema[either]
+                .as_array()
+                .and_then(|options| options.first())
+            {
+                return self.at(first, key, nth, depth + 1);
+            }
+        }
+        let kind = match &schema["type"] {
+            Value::Array(kinds) => kinds.first().and_then(Value::as_str),
+            kind => kind.as_str(),
+        };
+        let properties = schema["properties"].as_object();
+        match kind.or(properties.map(|_| "object")) {
+            Some("object") if depth < 16 => properties
+                .into_iter()
+                .flatten()
+                .filter(|(key, _)| match schema["required"].as_array() {
+                    Some(required) if self.sparse => required.iter().any(|r| r == *key),
+                    _ => true,
+                })
+                .map(|(key, field)| (key.clone(), self.at(field, key, nth, depth + 1)))
+                .collect::<serde_json::Map<_, _>>()
+                .into(),
+            Some("object") => json!({}),
+            Some("array") if depth < 16 && !self.empty => {
+                let items = &schema["items"];
+                let fields = items["properties"].as_object();
+                let by_id = fields.is_some_and(|fields| fields.keys().any(|key| is_id(key)));
+                let wanted = match self.ids.len() {
+                    given if by_id && given > 0 => given,
+                    _ => schema["minItems"].as_u64().unwrap_or(0).clamp(2, 8) as usize,
+                };
+                (0..wanted)
+                    .map(|nth| self.at(items, key, nth, depth + 1))
+                    .collect()
+            }
+            Some("array") => json!([]),
+            Some("integer" | "number") => schema.get("minimum").cloned().unwrap_or(json!(1)),
+            Some("boolean") => json!(!self.no.iter().any(|no| no == key)),
+            Some("null") => Value::Null,
+            _ => match self.ids.get(nth).filter(|_| is_id(key)) {
+                Some(id) => json!(id),
+                None if self.named => {
+                    let name = schema["title"].as_str().unwrap_or(key);
+                    json!(format!("{{{}}}", name.replace(['{', '}'], "")))
+                }
+                None => json!("stub"),
+            },
+        }
+    }
 }
 
 fn truncate(s: &str) -> String {
@@ -160,138 +229,56 @@ fn truncate(s: &str) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn valid_script_passes() {
-        let report = validate_script(
-            "let meta = #{ name: \"t\", description: \"d\" };\nlet r = agent(\"work\");\ncomplete(r.output);",
-            None,
-        )
-        .unwrap();
-        assert_eq!(report.name, "t");
-        assert!(report.outcome_ok);
+    fn validate(body: &str) -> Result<ValidationReport, ValidationError> {
+        let script = format!("export const meta = {{ name: 't', description: 'd' }}\n{body}");
+        validate_script(&script, None, crate::DEFAULT_AGENT_BUDGET)
     }
 
     #[test]
-    fn missing_meta_fails() {
+    fn a_working_script_says_how_far_it_got() {
+        let report = validate("return await agent('work')").unwrap();
+        assert_eq!(report.name, "t");
+        assert_eq!(report.outcome_summary, r#"completed: "stub output""#);
+        let paused = validate("await pause('要你看一眼')").unwrap();
+        assert!(paused.outcome_summary.contains("要你看一眼"));
+    }
+
+    #[test]
+    fn what_would_break_a_real_run_is_reported() {
         assert!(matches!(
-            validate_script("let x = 1;", None),
+            validate_script("const x = 1", None, 1),
             Err(ValidationError::Meta(_))
         ));
+        let error = |body: &str| validate(body).unwrap_err().to_string();
+        assert!(error("notAFunction()").contains("第 2 行"));
+        let too_many = error("await parallel(Array.from({ length: 1025 }, () => 'x'))");
+        assert!(too_many.contains("一次最多 1024 项"), "{too_many}");
+        let over = error("await parallel(Array.from({ length: 129 }, () => 'x'))");
+        assert!(over.contains("上限 128"), "{over}");
     }
 
+    /// 没给参数时当成 `/名字 一段话`。
     #[test]
-    fn default_probe_args_exercise_bundled_and_authoring_examples() {
-        let args = default_probe_args();
+    fn without_args_it_smokes_the_slash_form() {
+        let report = validate("return [args.query, args.objective]").unwrap();
         assert!(
-            args["objective"]
-                .as_str()
-                .is_some_and(|value| !value.is_empty())
-        );
-        assert!(
-            args["query"]
-                .as_str()
-                .is_some_and(|value| !value.is_empty())
-        );
-        assert!(
-            args["target"]
-                .as_str()
-                .is_some_and(|value| !value.is_empty())
-        );
-        assert!(args["breadth"].as_u64().is_some_and(|value| value >= 2));
-        assert!(
-            args["skeptic_count"]
-                .as_u64()
-                .is_some_and(|value| value >= 1)
-        );
-        assert!(
-            args["max_verify_attempts"]
-                .as_u64()
-                .is_some_and(|value| value >= 1)
+            report.outcome_summary.contains("stub query"),
+            "{}",
+            report.outcome_summary
         );
     }
 
+    /// 脚本常按编号把结论对回去：编号照任务里给的回，不然冒烟永远走「一条都没核实」。
     #[test]
-    fn runtime_misuse_fails() {
-        let err = validate_script(
-            "let meta = #{ name: \"t\", description: \"d\" };\nnot_a_host_fn();",
-            None,
-        )
-        .unwrap_err();
-        assert!(matches!(err, ValidationError::Run(_)), "{err}");
-    }
-
-    #[test]
-    fn pause_counts_as_valid() {
-        let report = validate_script(
-            "let meta = #{ name: \"t\", description: \"d\" };\npause(\"verification\", \"needs input\");",
-            None,
+    fn ids_in_the_task_come_back_in_the_answer() {
+        let report = validate(
+            "const list = [{ id: 'f-0' }, { id: 'f-1' }, { id: 'f-2' }]\n\
+             const verdict = { type: 'object', properties: { claim_id: { type: 'string' } } }\n\
+             const schema = { type: 'object', properties: { verdicts: { type: 'array', items: verdict } } }\n\
+             const { verdicts } = await agent(JSON.stringify(list), { schema })\n\
+             return verdicts.map((v) => v.claim_id)",
         )
         .unwrap();
-        assert!(report.outcome_ok);
-    }
-
-    #[test]
-    fn engine_limits_are_reported_as_dry_run_failures() {
-        let script = format!(
-            r#"
-            let meta = #{{ name: "t", description: "d" }};
-            let jobs = [];
-            for i in 0..{} {{ jobs.push(#{{ prompt: "job" + i.to_string() }}); }}
-            parallel(jobs);
-            "#,
-            crate::MAX_PARALLEL + 1
-        );
-        let error = validate_script(&script, None).unwrap_err().to_string();
-        assert!(error.contains("parallel() accepts at most"), "got: {error}");
-
-        let script = format!(
-            r#"
-            let meta = #{{ name: "t", description: "d" }};
-            let jobs = [];
-            for i in 0..{} {{ jobs.push(#{{ prompt: "job" + i.to_string() }}); }}
-            parallel(jobs);
-            agent("synthesize");
-            "#,
-            crate::DEFAULT_AGENT_BUDGET
-        );
-        let error = validate_script(&script, None).unwrap_err().to_string();
-        assert!(
-            error.contains(&format!(
-                "agent budget exceeded: requested {}, maximum {}",
-                crate::DEFAULT_AGENT_BUDGET + 1,
-                crate::DEFAULT_AGENT_BUDGET
-            )),
-            "got: {error}"
-        );
-    }
-
-    #[test]
-    fn authoring_landmines_are_fixed_or_hinted() {
-        let concat = |terms: usize| {
-            let chain = (0..terms)
-                .map(|i| format!("\"part{i}\""))
-                .collect::<Vec<_>>()
-                .join(" + ");
-            format!(
-                "let meta = #{{ name: \"t\", description: \"d\" }};\nlet p = {chain};\ncomplete(p);"
-            )
-        };
-        assert!(validate_script(&concat(100), None).unwrap().outcome_ok);
-
-        let hinted = |script: &str, expect: &[&str]| {
-            let msg = validate_script(script, None).unwrap_err().to_string();
-            for e in expect {
-                assert!(msg.contains(e), "missing {e:?} in: {msg}");
-            }
-        };
-        hinted(&concat(300), &["maximum complexity", "`+=` statements"]);
-        hinted(
-            "let meta = #{ name: \"t\", description: \"d\" };\nlet shared = false;\ncomplete(shared);",
-            &["reserved keyword", "rename the variable"],
-        );
-        hinted(
-            "let meta = #{ name: \"t\", description: \"d\" };\nlet s = \"abc\";\ncomplete(s[0].severity);",
-            &["type 'char'", "indexing a string"],
-        );
+        assert_eq!(report.outcome_summary, r#"completed: ["f-0","f-1","f-2"]"#);
     }
 }

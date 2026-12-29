@@ -1,7 +1,7 @@
-//! `agent(output_schema:)` 的产出契约：编译 schema、校验子代理的收尾正文。
+//! 脚本里 `schema` 的产出契约：编译 schema、校验子代理的收尾正文。
 //!
-//! 没有这一层时 `output_schema` 只是拼进 prompt 的一段文字，脚本拿到的可能是
-//! 一串散文；`deep_research.rhai` 每次 `agent()` 都带 schema，随后直接
+//! 没有这一层时 `schema` 只是拼进 prompt 的一段文字，脚本拿到的可能是
+//! 一串散文；内置脚本每次 `agent()` 都带 schema，随后直接
 //! `plan.output.questions` 这样取值，取空就整条 run 歪掉。
 
 /// 契约不满足时再给一次机会。一次足够纠正"忘了包 JSON"这类失误，再多就是在

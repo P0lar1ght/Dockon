@@ -262,11 +262,11 @@ pub(super) fn tools_json(tools: &[ToolOut]) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::super::outline_script;
-    use serde_json::Value;
+    use super::super::plugin_tools;
+    use serde_json::{json, Value};
 
     fn outline(script: &str) -> Value {
-        outline_script(script).unwrap_or_else(|e| panic!("{e}"))
+        json!({ "tools": plugin_tools(script).unwrap_or_else(|e| panic!("{e}")) })
     }
 
     #[test]

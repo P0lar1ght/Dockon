@@ -1,5 +1,5 @@
 // 工作流流程图的语义：把 Dock 给的节点（rhai/outline、workflow/outline）排成一步一步、换成人话。
-// 说明都来自脚本（`// @flow`、`title`、阶段的 `detail`），这里不碰脚本文本；没写的给通用说法。
+// 说明都来自脚本（`title`、阶段的 `detail`）和 Dock 给的 `note`，这里不碰脚本文本；没写的给通用说法。
 // 纯函数，测试在 test/workflow-model.test.ts。
 import type { AgentSpec, FlowNode, FlowOutline } from "../plugins/outline";
 
@@ -14,7 +14,7 @@ type LoopNode = Extract<FlowNode, { type: "loop" }>;
 /** 日志不算步骤：只在「判断细节」里当旁注。 */
 export const significant = (node: FlowNode) => node.type !== "log";
 
-/** 走到这一步 run 就收尾了。Dock 没有 resume：`await_user` 和 `pause` 一样带话收尾。 */
+/** 走到这一步 run 就停了。`pause` 停下等人，接着跑时从它后面走。 */
 export function isTerminal(node: FlowNode): boolean {
   return node.type === "finish" || node.type === "stop" || node.type === "gate";
 }

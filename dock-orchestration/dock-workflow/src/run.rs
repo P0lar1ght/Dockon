@@ -1,4 +1,22 @@
 use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use crate::{SavedCalls, WorkflowHostRequest};
+
+pub struct WorkflowRunParams {
+    pub script: String,
+    pub args: serde_json::Value,
+    /// 上次做完的调用；新的一次给空的。
+    pub saved: SavedCalls,
+    pub host_tx: mpsc::UnboundedSender<WorkflowHostRequest>,
+    pub cancel: CancellationToken,
+    pub max_ops: u64,
+}
+
+impl WorkflowRunParams {
+    pub const DEFAULT_MAX_OPS: u64 = 100_000_000;
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -28,9 +46,9 @@ impl std::str::FromStr for PauseKind {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
             "user" => Ok(Self::User),
-            "back_off" | "backoff" => Ok(Self::BackOff),
+            "back_off" => Ok(Self::BackOff),
             "no_progress" => Ok(Self::NoProgress),
-            "verification" | "blocked" => Ok(Self::Verification),
+            "verification" => Ok(Self::Verification),
             "infra" => Ok(Self::Infra),
             other => Err(format!("unknown pause kind: {other}")),
         }

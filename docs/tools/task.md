@@ -67,3 +67,10 @@ Grok `ChannelBackend` + coordinator actor；dock `ChildRunner` isolate `"session
 - 把一个子代理切到自动批准时，它已经排着的请求一并处理掉（普通的放行、只读的拒绝）。
 
 id 参数一族一个名字：子代理这族（`send_message` / `interrupt_agent`，以及 `task` 返回的 `agent_id:`）叫 `agent_id`，作业那族叫 `job_id`。parent session id 是发起调用那一页的身份（`main` / `main#N`），所以用户 Stop / 新会话会取消本页在跑的子代理（含被 `send_message` 叫起来的后续轮），下一次 prompt 重新开放准入；这一页换了会话（`/new`、`/resume`、网关换线程）时，旧会话的子代理从页上脱离，新会话的 `list_agents` / `send_message` 看不到它们，回到原会话可按同一 id 接着聊
+
+## 模型由主模型挑（`model` / `effort`）
+
+- 名册提醒（`subagents.roster`）末尾带「可选模型」：`config.toml` 里密钥拿得到、又不是判断模型的那些，写着上下文、单价、能不能看图（`tools/task/models.rs`）。只有一个可用时不写。
+- `task` 的 `model` 只管这一个子代理；`resume_from` 时也能换，被限流的就这么接。fork 不行：它沿用来源的请求头，换了打不中缓存。
+- 谁说了算：派活时点名的 > 角色文件的 `model` > 派它的会话。
+- 点错名字当场报错并列出可用的，不悄悄换成别的。

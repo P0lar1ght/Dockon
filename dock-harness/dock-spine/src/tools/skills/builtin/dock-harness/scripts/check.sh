@@ -1,7 +1,7 @@
 #!/bin/sh
 # 用 Dock 自己的规则检查扩展：调 Dock 这个二进制的 `dock check`。
 #   sh check.sh plugin <插件目录> [--call <工具名> [<JSON 参数>]] [--pre-execute <工具名> <JSON 参数>]...
-#   sh check.sh workflow <脚本.rhai> [--args <JSON>] [--budget <N>]
+#   sh check.sh workflow <脚本.js> [--args <JSON>] [--budget <N>]
 #   sh check.sh preset <预设目录>
 # 退出码：0 通过，1 有问题，2 用法错，3 找不到 Dock。
 set -u

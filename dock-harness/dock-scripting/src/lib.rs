@@ -1,34 +1,19 @@
-//! 用 Rhai 自己的语法树看一份脚本，不靠对几个函数名做文本扫描，也不执行脚本。
-//!
-//! - `flow`：工作流的 agent 流程（阶段、子代理、并行、暂停、结束），界面画流程图用。
-//! - `tools`：插件 `host.register_tool` 的登记，插件页画「作用」用。
+//! 用 Rhai 自己的语法树看一份插件脚本，不靠对几个函数名做文本扫描，也不执行脚本：
+//! `host.register_tool` 登记了哪些工具，插件页画「作用」用。
 //!
 //! 优化关掉，避免编译器把分支折掉。`import` 解析成空模块，好让后面的语句还能看见。
 
-mod flow;
 mod tools;
 
 use rhai::ASTFlags;
 use rhai::{Engine, Expr, Expr as E, FnCallExpr, OptimizationLevel};
-use serde_json::{json, Value};
+use serde_json::Value;
 
 const MAX_SCRIPT: usize = 1024 * 1024;
 
-/// 编译 `script`，抽出工作流的 `meta`、流程图节点和 `host.register_tool` 登记。
-/// 编译失败时返回 Rhai 的错误原文。
-pub fn outline_script(script: &str) -> Result<Value, String> {
-    let ast = compile(script)?;
-    Ok(json!({
-        "meta": flow::meta_json(&ast),
-        "nodes": flow::flow_json(&ast, script),
-        "tools": tools::tools_json(&tools::tools_of(&ast)),
-    }))
-}
-
-/// 工作流脚本里缺的展示说明（阶段说明、子代理的 `title`、`// @flow`），一条一句。
-/// 只影响流程图和运行卡好不好读，不影响运行。空的就是都写齐了。
-pub fn display_hints(script: &str) -> Result<Vec<String>, String> {
-    Ok(flow::hints(&compile(script)?, script))
+/// 编译 `script`，抽出 `host.register_tool` 的登记。编译失败时返回 Rhai 的错误原文。
+pub fn plugin_tools(script: &str) -> Result<Value, String> {
+    Ok(tools::tools_json(&tools::tools_of(&compile(script)?)))
 }
 
 fn compile(script: &str) -> Result<rhai::AST, String> {
@@ -37,10 +22,8 @@ fn compile(script: &str) -> Result<rhai::AST, String> {
     }
     let mut engine = Engine::new();
     engine.set_optimization_level(OptimizationLevel::None);
-    // 调试构建的默认深度只有 32/16。内置 deep-research 的长字符串拼接会在这一层被拒，
-    // 页面上就是 “Expression exceeds maximum complexity”。
-    // 这里取工作流引擎和插件引擎里更宽的那一档，Dock 能跑的脚本就能画：
-    // dock-orchestration/dock-workflow/src/engine.rs 与 dynamic_runner/rhai_host.rs 的 sandboxed_engine。
+    // 调试构建的默认深度只有 32/16，长一点的字符串拼接就过不了。和插件引擎
+    // （dynamic_runner/rhai_host.rs 的 sandboxed_engine）用同一档：Dock 能跑的就能看。
     engine.set_max_expr_depths(128, 64);
     engine.set_max_string_size(16 * 1024 * 1024);
     engine.set_max_array_size(16 * 1024 * 1024);
@@ -50,7 +33,7 @@ fn compile(script: &str) -> Result<rhai::AST, String> {
     engine.compile(script).map_err(|e| e.to_string())
 }
 
-/// `import` 不读盘。大纲不执行脚本，模块里有什么要等真跑才知道。
+/// `import` 不读盘。这里不执行脚本，模块里有什么要等真跑才知道。
 #[derive(Clone, Copy)]
 struct EmptyModules;
 
@@ -206,7 +189,7 @@ mod tests {
 
     #[test]
     fn a_script_that_does_not_compile_is_an_error() {
-        let err = outline_script("this is not { rhai").unwrap_err();
+        let err = plugin_tools("this is not { rhai").unwrap_err();
         assert!(!err.is_empty());
     }
 }

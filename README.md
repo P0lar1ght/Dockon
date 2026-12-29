@@ -89,7 +89,7 @@
 | 已有 Claude Code / Codex 的 hooks | 用户级 `~/.dock/config.toml` 的 `[hooks]` 打开，`/hooks` 查看 | 再包一层插件 |
 | 读写文件、跑命令、抓网页 | 现成工具 | 包一层 HTTP/工具壳 |
 | 一套可复用的做事说明 | 技能（`SKILL.md`） | — |
-| 多阶段、多代理编排 | 工作流（Rhai） | — |
+| 多阶段、多代理编排 | 工作流（JS） | — |
 | 换人设、工具名单、子代理名册 | 预设 YAML | — |
 | 给别的客户端也用的外部能力 | MCP 服务器 | — |
 
@@ -122,7 +122,7 @@
 - 子代理：`task` 派活，`send_message` 插话，`interrupt_agent` 打断；对话独立落盘，关掉再回来能接着聊
 - 目标：模型自己认领目标并推进，直到 `update_goal(completed)`；可设时长与请求数预算
 - 调度：`/loop` 定时提问——按间隔、按日历时间、只跑一次，或者等某条命令的结果变了 / 文件改了再跑；可以每次新开会话、从脚本里 `dock schedule run` 触发，任务落盘、跨重启继续跑
-- 工作流：Rhai 脚本编排多阶段多代理。内置 `/code-review`（一个审查员通读 + 一个核实员逐条核对）、`/deep-research`
+- 工作流：JS 脚本编排多阶段多代理，断了能接着跑。内置 `/code-review`（一个审查员通读 + 一个核实员逐条核对）、`/deep-research`
 - 多会话同屏：`/dashboard` 并排盯多个会话，peek 面板直接给选中的会话派活
 - 插话分叉：`/btw` 开一条只读旁支问一句，答案不进主线上下文
 
@@ -361,9 +361,9 @@ npm run build
 dock/
 ├── dock-bus/             # 插件钩子与协议：cordis（插件树内核）、dock-base（线上类型与配置）、dock-guardrail（权限门、智能授权、hooks）
 ├── dock-infra/           # 基础设施：dock-sandbox（隔离与审计）、dock-memory（记忆）、dock-auth（订阅鉴权）、dock-llm（模型网关）、dock-tts（语音合成）
-├── dock-harness/         # agent 循环与工具包：dock-spine（Agent 循环、工具、MCP、会话、预设）、dock-scripting（Rhai 脚本分析）、dock-mcp（MCP 客户端）、dock-lsp、dock-web（取网页、搜索）
+├── dock-harness/         # agent 循环与工具包：dock-spine（Agent 循环、工具、MCP、会话、预设）、dock-scripting（Rhai 插件脚本分析）、dock-mcp（MCP 客户端）、dock-lsp、dock-web（取网页、搜索）
 ├── dock-integrations/    # 集成：独立进程的 MCP 服务——dock-browser（浏览器）、dock-mcp-apps（画布等 MCP Apps）
-├── dock-orchestration/   # 多会话控制面与触发：dock-workflow（Rhai 工作流引擎）、dock-triggers（定时任务与触发器）
+├── dock-orchestration/   # 多会话控制面与触发：dock-workflow（JS 工作流引擎）、dock-triggers（定时任务与触发器）
 ├── dock-surfaces/        # 接入：dock-gateway（回环 HTTP/WS）、dock-tui（终端界面）、dock-render（Markdown / Mermaid）、dock-cli（二进制 dock）
 ├── dock-core/            # dock.1 协议核心（TS）：类型化线程事件 + reducer，无 DOM
 ├── dock-gui/             # 桌面 GUI（Tauri 2 + React）

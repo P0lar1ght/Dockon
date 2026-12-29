@@ -524,7 +524,7 @@ pub fn effect_for_slash(cmd: SlashCmd, args: &str) -> Effect {
                 let mut words = args.split_whitespace();
                 let first = words.next().unwrap_or("");
                 // `stop` 带名字就直接停；不带名字仍开 overlay 让用户挑一个。
-                // `pause` / `resume` / `save` 还没接后端，一律开 overlay。
+                // `resume` 带名字直接接着跑（走下面的发送）；`pause` / `save` 没接后端，开 overlay。
                 if first == "stop" {
                     match words.next() {
                         Some(target) => Effect::StopWorkflow {
@@ -532,7 +532,7 @@ pub fn effect_for_slash(cmd: SlashCmd, args: &str) -> Effect {
                         },
                         None => Effect::ToggleWorkflows,
                     }
-                } else if matches!(first, "pause" | "resume" | "save") {
+                } else if matches!(first, "pause" | "save") || args.trim() == "resume" {
                     Effect::ToggleWorkflows
                 } else {
                     match workflow_command_arguments(args) {

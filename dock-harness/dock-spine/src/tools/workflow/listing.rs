@@ -28,9 +28,9 @@ impl ListEntry for WorkflowListing {
 
     fn listing_path(&self) -> Option<String> {
         match self.source {
-            "project" => Some(format!(".dock/workflows/{}.rhai", self.name)),
-            "user" => Some(format!("~/.dock/workflows/{}.rhai", self.name)),
-            "bundled" => Some(format!("~/.dock/bundled/workflows/{}.rhai", self.name)),
+            "project" => Some(format!(".dock/workflows/{}.js", self.name)),
+            "user" => Some(format!("~/.dock/workflows/{}.js", self.name)),
+            "bundled" => Some(format!("~/.dock/bundled/workflows/{}.js", self.name)),
             _ => None,
         }
     }
@@ -51,7 +51,7 @@ mod tests {
             description: desc.into(),
             when_to_use: None,
             source: "project",
-            path: Some(format!("/tmp/{name}.rhai")),
+            path: Some(format!("/tmp/{name}.js")),
         }
     }
 
@@ -84,7 +84,7 @@ mod tests {
             "a reasonably long description for listing",
         )];
         let text = render_listing(&workflows, 800);
-        assert!(text.contains(".dock/workflows/demo-flow.rhai"), "{text}");
+        assert!(text.contains(".dock/workflows/demo-flow.js"), "{text}");
         assert!(!text.contains("/tmp/"), "{text}");
     }
 

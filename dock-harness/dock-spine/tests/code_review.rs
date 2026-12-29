@@ -1,4 +1,4 @@
-//! 内置 code-review 工作流：用按提示词扮演审查员 / 核实员的假模型，跑真的 `code_review.rhai`，
+//! 内置 code-review 工作流：用按提示词扮演审查员 / 核实员的假模型，跑真的 `code_review.js`，
 //! 看范围、合并、核实、排序、档位和报告。
 
 use std::sync::atomic::{AtomicU32, Ordering};

@@ -1,19 +1,20 @@
 //! 一次 workflow run 的 host 服务：预算记账、并发池、scratch、进度。
 //!
-//! 引擎（`dock-orchestration/dock-workflow`）把脚本里每次 `agent()` / `parallel()` 翻成一条
-//! [`WorkflowHostRequest`]。**预算闸门完全由 host 的 `ReserveAgentCalls` 回执决
-//! 定**（`engine.rs` 的 `reserve_agent_calls`：`agent()` 预留 1，`parallel()` 一
-//! 次预留整批），引擎自己不记账，所以配额必须在这里兑现。
+//! 引擎（`dock-orchestration/dock-workflow`）把脚本里每次 `agent()` 翻成一条
+//! [`WorkflowHostRequest::SpawnAgent`]。引擎自己不记账：次数和 token 的上限都在收到它时兑现。
 //!
 //! 并发同理：`admission.rs` 对 workflow owner 的子代理直接放行（"follow the
 //! run's own pool"），那个 pool 就是这里的 [`WorkflowHost::slots`]。
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use dock_base::types::{LogEvent, NoticeKind};
-use dock_workflow::{AgentOpts, AgentResult, BudgetState, HostError, WorkflowHostRequest};
+use dock_workflow::{
+    AgentOpts, AgentResult, BudgetState, HostError, TokenBudget, WorkflowHostRequest,
+};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
@@ -35,11 +36,24 @@ use crate::tools::task::{Subagents, WorkflowSpawn};
 /// `MAX_AGENT_BUDGET` 校验，host 侧不重复校验。
 pub(super) const DEFAULT_AGENT_BUDGET: u64 = 128;
 
+/// 没传 `token_budget` 时，一条 run 最多用这么多 token（输入 + 输出，命中缓存的也算）。
+/// 到了停下来问用户，不是失败。真跑过的参照：反复找的那条 35 个子代理约 340 万，一个约 10 万。
+pub(super) const DEFAULT_TOKEN_BUDGET: u64 = 10_000_000;
+
 /// 一次 run 同时在跑的子代理上限的出厂值。
 pub const DEFAULT_MAX_CONCURRENT_AGENTS: usize = 32;
 
 /// host 收尾时最多等这么久让本次 run 的孩子落地。
 const WORKFLOW_CHILD_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// 被限流的子代理歇一会儿从断的地方接着做，最多这么多次。
+///
+/// 网关自己只重试两次、一共等两秒多，扛不住「每分钟多少次」的限流；工作流一口气起十几个，
+/// 正好最容易撞上。上游没说等多久时按 20、40、60 秒等，加起来跨得过一两个整分钟。
+const WORKFLOW_MAX_THROTTLE_WAITS: u32 = 3;
+const WORKFLOW_THROTTLE_STEP: std::time::Duration = std::time::Duration::from_secs(20);
+/// 上游说要等得比这还久（额度几小时后才重置）就不等了，如实说没做成。
+const WORKFLOW_MAX_THROTTLE_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// scratch 配额。跑飞的脚本不该能写满盘，也不该能把一个文件撑到内存装不下。
 const WORKFLOW_MAX_SCRATCH_FILES: usize = 64;
@@ -54,43 +68,10 @@ const WORKFLOW_MAX_TITLE_BYTES: usize = 512;
 const WORKFLOW_MAX_LOG_BYTES: usize = 4 * 1024;
 const WORKFLOW_MAX_LOG_LINES: usize = 50;
 
-/// 模型目录查询抽成参数，是为了可测：`lookup_model` 读的是用户自己的
-/// `config.toml`，单测里那张表是什么样没法假定。
-fn llm_override_from(
-    opts: &AgentOpts,
-    run_id: &str,
-    known_model: impl Fn(&str) -> bool,
-) -> ModelOverride {
-    let model = opts
-        .model
-        .as_deref()
-        .map(str::trim)
-        .filter(|m| !m.is_empty())
-        .and_then(|m| {
-            if known_model(m) {
-                return Some(m.to_string());
-            }
-            tracing::warn!(
-                run_id = %run_id,
-                model = %m,
-                "workflow agent(model:) 不在本机模型目录里，这个子代理仍用父会话的模型"
-            );
-            None
-        });
-    ModelOverride {
-        model,
-        effort: opts
-            .effort
-            .as_deref()
-            .map(str::trim)
-            .filter(|e| !e.is_empty())
-            .map(str::to_string),
-        // 上游那几条 wire 的字段都是 u32；脚本写得再大也按 u32 上限收。
-        max_output_tokens: opts
-            .max_output_tokens
-            .map(|n| n.min(u32::MAX as u64) as u32),
-        ..ModelOverride::default()
-    }
+/// 脚本里写的一段文字；空白的当没写。
+fn written(text: &Option<String>) -> Option<String> {
+    let text = text.as_deref().map(str::trim);
+    text.filter(|t| !t.is_empty()).map(str::to_string)
 }
 
 /// 配置值按机器并行度收窄：小机器上少跑几个，而不是照配置硬上。
@@ -123,9 +104,16 @@ pub(super) struct WorkflowHostParams {
     pub state: Arc<WorkflowState>,
     pub cancel: CancellationToken,
     pub agent_budget: u64,
+    pub token_budget: u64,
+    /// 之前几趟（接着跑）一共用了多少 token。
+    pub tokens_before: u64,
+    /// 记进度的会话目录；`None` = 不落盘。
+    pub session: Option<PathBuf>,
     /// 这次 run 同时在跑的子代理上限；更宽的 fan-out 按到达顺序排队。
     pub max_concurrent_agents: usize,
     pub scratch: PathBuf,
+    /// 没点名模型的 agent 用哪个（起 run 时给的）。
+    pub model: Option<String>,
 }
 
 /// 一次 `agent()` 调用在契约循环里要带的全部状态。
@@ -140,6 +128,8 @@ struct ContractRun {
     capability_mode: Option<CapabilityMode>,
     /// `agent(model:/effort:/max_output_tokens:)`。空 = 跟父会话的模型走。
     llm: ModelOverride,
+    /// 限流时依次换上的模型。
+    fallback_models: Vec<String>,
 }
 
 pub(super) struct WorkflowHost {
@@ -147,12 +137,43 @@ pub(super) struct WorkflowHost {
     /// 预留即扣减：一个池子，引擎在取消或预算终止时用 `ReleaseAgentCalls` 把
     /// 没用掉的还回来（`engine.rs` 的 `release_agent_calls`）。
     used: Mutex<u64>,
+    tokens: Mutex<Tokens>,
+    /// 存进度时拿着：两个子代理同时做完，后写的一定是新的那份。
+    saving: Mutex<()>,
     /// **真实**子代理调用次数（含 schema 重试）。预算算的是逻辑调用，这个计数
     /// 防的是重试把真实调用放大到预算之外。
     agent_runs: Mutex<u64>,
     /// 收到过几次 `SpawnAgent`：按请求到的先后给子代理编号。
     dispatched: std::sync::atomic::AtomicU64,
     slots: tokio::sync::Semaphore,
+    /// 被限流的模型各自歇到什么时候：别人还在歇，用同一个模型的新人就别去撞。
+    calm_until: Mutex<HashMap<String, Instant>>,
+}
+
+/// 整条 run 的 token 账。
+#[derive(Default)]
+struct Tokens {
+    /// 这一趟真跑的。
+    fresh: u64,
+    /// 直接用了存下的结果的那些，当时花了多少。
+    replayed: u64,
+}
+
+/// 这次失败是不是上游限流；里面是上游说的多久之后再来（没说就是 `None`）。
+fn throttled_for(error: Option<&str>) -> Option<Option<u64>> {
+    use dock_base::llm_error::{classify_error_text, LlmFailureKind};
+    match classify_error_text(error?) {
+        LlmFailureKind::RateLimit { retry_after_ms } => Some(retry_after_ms),
+        _ => None,
+    }
+}
+
+/// 被限流了、又没有别的模型可换，该歇多久。`None` = 歇过太多次，或者要等得太久。
+fn throttle_wait(retry_after_ms: Option<u64>, waited: u32) -> Option<std::time::Duration> {
+    let wait = retry_after_ms
+        .map(std::time::Duration::from_millis)
+        .unwrap_or(WORKFLOW_THROTTLE_STEP * (waited + 1));
+    (waited < WORKFLOW_MAX_THROTTLE_WAITS && wait <= WORKFLOW_MAX_THROTTLE_WAIT).then_some(wait)
 }
 
 /// 收 host 请求直到引擎收尾或本次 run 被取消。
@@ -177,9 +198,12 @@ pub(super) async fn run(
     let host = Arc::new(WorkflowHost {
         params,
         used: Mutex::new(0),
+        tokens: Mutex::default(),
+        saving: Mutex::new(()),
         agent_runs: Mutex::new(0),
         dispatched: Default::default(),
         slots,
+        calm_until: Mutex::default(),
     });
     let cancelled = loop {
         tokio::select! {
@@ -195,20 +219,14 @@ pub(super) async fn run(
         host.cancel_and_drain_children().await;
         return;
     }
-    // 取消之后引擎还会发请求：被取消的 agent 调用要归还预留的名额（`ReleaseAgentCalls`），
-    // 它在引擎线程上阻塞等回复。以前只回绝取消那一刻排着的就不再收，之后来的那条没人回：
-    // 引擎一直卡着，跑它的阻塞线程不结束，测试的运行时关不掉（挂过几个小时）。所以一边收掉
-    // 孩子，一边照样回复，直到引擎收尾关掉通道。
+    // 取消之后引擎还可能发请求。不回的话它干等着，跑它的阻塞线程不结束。所以一边收掉孩子，
+    // 一边照样回绝，直到引擎收尾关掉通道。
     let drain = host.cancel_and_drain_children();
     tokio::pin!(drain);
     let mut drained = false;
     loop {
         tokio::select! {
             req = rx.recv() => match req {
-                Some(WorkflowHostRequest::ReleaseAgentCalls { count, reply }) => {
-                    host.release(count);
-                    let _ = reply.send(Ok(()));
-                }
                 Some(req) => reply_cancelled(req),
                 None => {
                     mark_drained();
@@ -226,14 +244,11 @@ pub(super) async fn run(
 impl WorkflowHost {
     fn dispatch(self: Arc<Self>, req: WorkflowHostRequest) {
         match req {
-            WorkflowHostRequest::ReserveAgentCalls { count, reply } => {
-                let _ = reply.send(self.reserve(count));
-            }
-            WorkflowHostRequest::ReleaseAgentCalls { count, reply } => {
-                self.release(count);
-                let _ = reply.send(Ok(()));
-            }
             WorkflowHostRequest::SpawnAgent { opts, reply } => {
+                if let Err(over) = self.reserve() {
+                    let _ = reply.send(Err(over));
+                    return;
+                }
                 // 在这条请求入队的此刻钉死阶段：`agent()` 没写 `phase:` 就用
                 // 当前 `phase()`。不能等到 `acquire_agent_slot` 之后再读——排队
                 // 期间脚本已经可能 `phase()` 到下一段，planner 就会掉进「其它」。
@@ -250,43 +265,24 @@ impl WorkflowHost {
                     let _ = reply.send(host.spawn_agent(order, opts).await);
                 });
             }
-            WorkflowHostRequest::Phase { title, .. } => {
+            WorkflowHostRequest::Phase { title } => {
                 let title = truncate_bytes(title, WORKFLOW_MAX_PHASE_BYTES);
                 self.patch(|snap| snap.enter_phase(title));
             }
-            // 回放出来的那些之前已经记过，再记一遍就是重复。
-            WorkflowHostRequest::Log {
-                message,
-                replayed: false,
-            } => {
+            WorkflowHostRequest::AgentReplayed { opts, result } => {
+                self.agent_replayed(opts, result);
+            }
+            // 续跑时脚本从头重走，快照也是从空的重新攒：回放出来的照样记。
+            WorkflowHostRequest::Log { message } => {
                 let message = truncate_bytes(message, WORKFLOW_MAX_LOG_BYTES);
                 tracing::info!(run_id = %self.params.run_id, "workflow log: {message}");
                 self.patch(|snap| {
                     snap.note_phase(&message);
-                    let logs = Arc::make_mut(&mut snap.logs);
-                    if logs.len() >= WORKFLOW_MAX_LOG_LINES {
-                        logs.remove(0);
-                    }
-                    logs.push(message);
+                    push_log(snap, message);
                 });
             }
-            WorkflowHostRequest::Log { .. } => {}
-            // dock 没有埋点通道。丢掉是对的，但别丢得无声无息。
-            WorkflowHostRequest::Telemetry {
-                name,
-                replayed: false,
-                ..
-            } => {
-                tracing::debug!(run_id = %self.params.run_id, event = %name, "workflow telemetry dropped: dock has no telemetry sink");
-            }
-            WorkflowHostRequest::Telemetry { .. } => {}
             WorkflowHostRequest::BudgetQuery { reply } => {
                 let _ = reply.send(Ok(self.budget_state()));
-            }
-            WorkflowHostRequest::RenderTemplate { reply, .. } => {
-                let _ = reply.send(Err(HostError::Unsupported(
-                    "dock 不提供模板表，render_template 不可用".into(),
-                )));
             }
             WorkflowHostRequest::WriteScratchFile {
                 name,
@@ -304,49 +300,60 @@ impl WorkflowHost {
                     let _ = reply.send(host.read_scratch_file(&name).await);
                 });
             }
-            WorkflowHostRequest::GitDiffSince { reply, .. } => {
-                let _ = reply.send(Err(HostError::Unsupported(
-                    "dock 的仓库读写走 bash 权限门，git_diff_since 不可用".into(),
-                )));
-            }
         }
     }
 
-    /// 预留一批子代理调用。超了就回 `AgentCallQuotaExceeded`，引擎会把它翻成
-    /// `ControlToken::Budget` → `WorkflowOutcome::BudgetExceeded`。
-    fn reserve(&self, count: u64) -> Result<(), HostError> {
+    /// 用了多少 token。上一趟的总数里有没做成的，存下的结果里没有；断电的那次没来得及记总数，
+    /// 只有存下的结果。取大的那个。
+    fn tokens_used(&self) -> u64 {
+        let tokens = self.tokens.lock().unwrap();
+        self.params.tokens_before.max(tokens.replayed) + tokens.fresh
+    }
+
+    /// 用量到上限了：不再起新的。在跑的让它做完，钱已经花了。
+    fn check_tokens(&self) -> Result<(), HostError> {
+        if self.tokens_used() >= self.params.token_budget {
+            return Err(HostError::BudgetExceeded("token 用量到上限了".into()));
+        }
+        Ok(())
+    }
+
+    /// 占一个子代理名额。
+    fn reserve(&self) -> Result<(), HostError> {
+        self.check_tokens()?;
         let maximum = self.params.agent_budget;
         {
             let mut used = self.used.lock().unwrap();
-            let next = used
-                .checked_add(count)
-                .filter(|next| *next <= maximum)
-                .ok_or(HostError::AgentCallQuotaExceeded {
-                    requested: count,
-                    maximum,
-                })?;
-            *used = next;
+            if *used >= maximum {
+                return Err(HostError::BudgetExceeded(format!(
+                    "子代理调用次数用完了（上限 {maximum}）"
+                )));
+            }
+            *used += 1;
         }
         self.publish_budget();
         Ok(())
     }
 
-    fn release(&self, count: u64) {
-        {
-            let mut used = self.used.lock().unwrap();
-            *used = used.saturating_sub(count);
-        }
+    /// 没起成，名额还回去。
+    fn release(&self) {
+        *self.used.lock().unwrap() -= 1;
         self.publish_budget();
     }
 
     fn budget_state(&self) -> BudgetState {
         let used = *self.used.lock().unwrap();
         let total = self.params.agent_budget;
+        let (spent, tokens) = (self.tokens_used(), self.params.token_budget);
         BudgetState {
-            total: Some(total),
+            total,
             spent: used,
-            reserved: 0,
-            remaining: Some(total.saturating_sub(used)),
+            remaining: total.saturating_sub(used),
+            tokens: TokenBudget {
+                total: tokens,
+                spent,
+                remaining: tokens.saturating_sub(spent),
+            },
         }
     }
 
@@ -361,7 +368,7 @@ impl WorkflowHost {
 
     /// 原子写一份 scratch 文件，返回它的绝对路径。
     ///
-    /// 脚本会把这个路径直接交给用户（`deep_research.rhai` 的 `report.md` 就是），
+    /// 脚本会把这个路径直接交给用户（深度研究的 `report.md` 就是），
     /// 所以中途崩了不能留半个文件：先写临时文件再 `rename`。
     async fn write_scratch_file(&self, name: &str, content: &str) -> Result<String, HostError> {
         if content.len() > WORKFLOW_MAX_SCRATCH_FILE_BYTES {
@@ -457,6 +464,37 @@ impl WorkflowHost {
         }
     }
 
+    /// 用同一个模型的刚被限流：等到说好的时刻再往下。取消优先。
+    async fn wait_calm(&self, model: &Option<String>) -> Result<(), HostError> {
+        let model = model.clone().unwrap_or_default();
+        loop {
+            let until = self.calm_until.lock().unwrap().get(&model).copied();
+            let Some(until) = until.filter(|at| *at > Instant::now()) else {
+                return Ok(());
+            };
+            tokio::select! {
+                biased;
+                _ = self.params.cancel.cancelled() => return Err(HostError::Cancelled),
+                _ = tokio::time::sleep_until(until.into()) => {}
+            }
+        }
+    }
+
+    /// 被限流了：用这个模型的都歇到 `wait` 之后，并在进度里说一声（几个一起撞上只说一次）。
+    fn calm_down(&self, model: &Option<String>, wait: std::time::Duration) {
+        let (now, until) = (Instant::now(), Instant::now() + wait);
+        let before = {
+            let mut calm = self.calm_until.lock().unwrap();
+            let at = calm.entry(model.clone().unwrap_or_default()).or_insert(now);
+            std::mem::replace(at, until.max(*at))
+        };
+        if before <= now {
+            let name = model.as_deref().unwrap_or("会话的模型");
+            let message = format!("{name} 被限流，歇 {} 秒再接着做", wait.as_secs().max(1));
+            self.patch(|snap| push_log(snap, message));
+        }
+    }
+
     async fn spawn_agent(&self, order: u64, opts: AgentOpts) -> Result<AgentResult, HostError> {
         if self.params.cancel.is_cancelled() {
             return Err(HostError::Cancelled);
@@ -476,45 +514,33 @@ impl WorkflowHost {
             None => opts.prompt.clone(),
             Some(schema) => contract_prompt(&opts.prompt, schema),
         };
-        let label = opts
-            .label
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "workflow-agent".into());
-        let title = opts
-            .title
-            .as_deref()
-            .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
-            .filter(|t| !t.is_empty())
-            .map(|t| truncate_bytes(t, WORKFLOW_MAX_TITLE_BYTES));
+        let label = label_of(&opts);
+        let title = title_of(&opts);
         // 子代理面板、侧栏里那一行写它在做什么；没写就还是名字。
         let description = title.clone().unwrap_or_else(|| label.clone());
         // 找不到角色也先记一行再失败：界面上那一行要写着原因，不能一声不响少一个孩子。
         let subagent_type = self.subagent_type_for(opts.agent_type.as_deref());
-        // 脚本要只读就得真的只读：`deep_research.rhai` 四处 `capability_mode:
-        // "read-only"` 都是在明说"这个孩子要啃不可信的网页内容"。写错档位名
-        // 现在就报错，而不是悄悄按不设限跑。
+        // 脚本要只读就得真的只读：内置脚本处处写着 `access: 'read-only'`，是在明说「这个孩子
+        // 要啃不可信的内容」。写错档位名现在就报错，而不是悄悄按不设限跑。
         let capability_mode = match opts.capability_mode.as_deref() {
             None => None,
             Some(raw) => Some(CapabilityMode::parse(raw).ok_or_else(|| {
                 HostError::Failed(format!(
-                    "capability_mode 只能是 read-only / read-write / execute / all，收到：{raw}"
+                    "access 只能是 read-only / read-write / execute / all，收到：{raw}"
                 ))
             })?),
         };
-        let llm = self.llm_override(&opts);
-        // dock 的子代理没有独立 worktree，也不继承父会话上下文，`resume_from` 归
-        // 契约重试自己管。悄悄吞掉会让脚本以为自己隔离过了，至少记一条。
-        if opts.isolation_worktree || opts.fork_context || opts.resume_from.is_some() {
-            tracing::debug!(
-                run_id = %self.params.run_id,
-                "workflow agent() 的 isolation_worktree / fork_context / resume_from 在 dock 被忽略"
-            );
-        }
+        let llm = self.llm_override(&opts)?;
 
         // 先占位再记 running：排队中的子代理不该显示成在跑。整个契约循环共用
         // 一个位子，重试不额外占并发。
         let _slot = self.acquire_agent_slot().await?;
+        // 排队的这会儿别的做完了，用量可能已经到顶。
+        if let Err(over) = self.check_tokens() {
+            self.release();
+            return Err(over);
+        }
+        self.wait_calm(&llm.model).await?;
         let first_id = uuid::Uuid::now_v7().to_string();
         let row = self.agent_started(order, &first_id, &label, title, opts.phase.clone());
         self.patch(|snap| snap.agents_running = snap.agents_running.saturating_add(1));
@@ -531,6 +557,11 @@ impl WorkflowHost {
                         subagent_type,
                         capability_mode,
                         llm,
+                        fallback_models: opts
+                            .fallback_models
+                            .iter()
+                            .map(|m| m.trim().to_string())
+                            .collect(),
                     },
                     validator.as_ref(),
                 );
@@ -548,8 +579,24 @@ impl WorkflowHost {
         };
         self.patch(|s| s.agents_running = s.agents_running.saturating_sub(1));
         self.drain_reports(&sub);
+        if let Ok(result) = &outcome {
+            self.tokens.lock().unwrap().fresh += result.tokens_used;
+        }
         self.agent_finished(row, &outcome, opts.output_schema.as_ref());
+        self.save_view();
         outcome
+    }
+
+    /// 存一份「走到哪了」：Dock 突然退出，重启后界面还说得出做完了哪些。
+    fn save_view(&self) {
+        let Some(session) = &self.params.session else {
+            return;
+        };
+        let _saving = self.saving.lock().unwrap();
+        let view = self.params.state.view(&self.params.run_id);
+        if let Some(Err(e)) = view.map(|view| view.save(session, &self.params.run_id)) {
+            tracing::warn!(run_id = %self.params.run_id, "工作流进度没存下来：{e}");
+        }
     }
 
     /// `agent(agent_type:)` → 起它那一页预设里的子代理角色。
@@ -587,15 +634,24 @@ impl WorkflowHost {
         Ok(chosen)
     }
 
-    /// `agent(model:/effort:/max_output_tokens:)` → 子会话的采样覆写。
+    /// `agent()` 的 `model` / `effort` / `maxOutputTokens` → 子会话的采样覆写。没点名模型的用
+    /// 起 run 时给的。
     ///
-    /// **模型必须在用户自己的目录（`config.toml`）里。** 这几个键是照 grok 的
-    /// 脚本 API 写的，脚本里那个名字大概率是 grok 的模型；照单全收只会把这个
-    /// 孩子打到一个解析不出端点的 id 上，收到 404 比忽略它糟得多。认不出来的
-    /// 就退回父会话的模型，并记一条 warn 说清楚是哪一个。
-    fn llm_override(&self, opts: &AgentOpts) -> ModelOverride {
-        llm_override_from(opts, &self.params.run_id, |m| {
-            dock_base::config::lookup_model(m).is_some_and(|c| !c.decision)
+    /// **模型必须在用户自己的目录（`config.toml`）里**，写错当场报：主模型看得到有哪些可选，
+    /// 悄悄换成别的它不会知道。
+    fn llm_override(&self, opts: &AgentOpts) -> Result<ModelOverride, HostError> {
+        let model = written(&opts.model);
+        for model in model.iter().chain(&opts.fallback_models) {
+            crate::tools::task::models::check(model.trim()).map_err(HostError::Failed)?;
+        }
+        Ok(ModelOverride {
+            model: model.or_else(|| self.params.model.clone()),
+            effort: written(&opts.effort),
+            // 上游那几条 wire 的字段都是 u32；脚本写得再大也按 u32 上限收。
+            max_output_tokens: opts
+                .max_output_tokens
+                .map(|n| n.min(u32::MAX as u64) as u32),
+            ..ModelOverride::default()
         })
     }
 
@@ -611,9 +667,8 @@ impl WorkflowHost {
 
     /// 记一行「某个子代理开跑了」，返回它在 `agents` 里的下标。
     ///
-    /// `agent(phase:)` 没写就回退到脚本当前 `phase()` 的那一段：脚本已经声明过
-    /// 「现在在哪一阶段」，没必要每次 `agent()` 再抄一遍。`deep_research.rhai`
-    /// 的 planner 就是只 `phase("Plan")` 没在 `agent()` 里带 `phase`。
+    /// `agent()` 没写 `phase` 就回退到脚本当前 `phase()` 的那一段：脚本已经声明过
+    /// 「现在在哪一阶段」，没必要每次再抄一遍。
     fn agent_started(
         &self,
         order: u64,
@@ -645,6 +700,25 @@ impl WorkflowHost {
         index
     }
 
+    /// 续跑时用了上次结果的那个：进度里补一行做完的，额度也算上它（上限是整条 run 累计的）。
+    fn agent_replayed(&self, opts: AgentOpts, result: AgentResult) {
+        let order = self
+            .dispatched
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let label = label_of(&opts);
+        let row = self.agent_started(
+            order,
+            &result.agent_id,
+            &label,
+            title_of(&opts),
+            opts.phase.clone(),
+        );
+        self.tokens.lock().unwrap().replayed += result.tokens_used;
+        self.agent_finished(row, &Ok(result), opts.output_schema.as_ref());
+        *self.used.lock().unwrap() += 1;
+        self.publish_budget();
+    }
+
     /// 契约重试换了子代理 id：把进度行改挂到新的那个。
     fn rebind_agent(&self, index: usize, agent_id: &str) {
         self.patch(|snap| {
@@ -661,7 +735,9 @@ impl WorkflowHost {
         outcome: &Result<AgentResult, HostError>,
         schema: Option<&serde_json::Value>,
     ) {
+        let tokens_used = self.tokens_used();
         self.patch(|snap| {
+            snap.tokens_used = tokens_used;
             let agents = Arc::make_mut(&mut snap.agents);
             let Some(row) = agents.get_mut(index) else {
                 return;
@@ -780,10 +856,13 @@ impl WorkflowHost {
             description,
             subagent_type,
             capability_mode,
-            llm,
+            mut llm,
+            fallback_models,
         } = run;
+        let mut spare_models = fallback_models.into_iter();
         let started = Instant::now();
         let mut attempts: u32 = 0;
+        let mut throttled: u32 = 0;
         let mut total_tokens: u64 = 0;
         let mut total_duration: u64 = 0;
         let mut next_prompt = prompt;
@@ -822,6 +901,36 @@ impl WorkflowHost {
             total_duration = total_duration.saturating_add(result.duration_ms);
             if result.cancelled && self.params.cancel.is_cancelled() {
                 return Err(HostError::Cancelled);
+            }
+            // 被限流：有备用的就换，不管上游要等多久；没有才看等不等得起。
+            let limited = (!result.success && !result.cancelled)
+                .then(|| throttled_for(result.error.as_deref()))
+                .flatten();
+            let spare = limited.and_then(|_| spare_models.next());
+            let wait = limited.and_then(|after| throttle_wait(after, throttled));
+            if spare.is_some() || wait.is_some() {
+                // 不算契约重试，也不占真实调用的上限：它没做错什么，只是没排上。
+                attempts -= 1;
+                self.unbump_agent_runs();
+                if let Some(next) = spare {
+                    // 强度是给原来那个模型的，不带过去。
+                    let from = llm.model.as_deref().unwrap_or("会话的模型");
+                    let message = format!("{from} 被限流，{description} 换 {next} 接着做");
+                    self.patch(|snap| push_log(snap, message));
+                    llm.model = Some(next);
+                    llm.effort = None;
+                } else if let Some(wait) = wait {
+                    throttled += 1;
+                    self.calm_down(&llm.model, wait);
+                }
+                self.wait_calm(&llm.model).await?;
+                // 从它自己断掉的地方接着做，读过的文件、想过的都还在。
+                resume_from = Some(result.child_session_id.clone());
+                next_prompt =
+                    "刚才上游限流，你被打断了。接着做完原来的任务，按原来的要求交结果。".into();
+                child_id = uuid::Uuid::now_v7().to_string();
+                self.rebind_agent(row, &child_id);
+                continue;
             }
 
             // 失败的孩子要如实说失败。脚本会把 output 当数据继续往下算，所以
@@ -883,6 +992,34 @@ impl WorkflowHost {
         *runs += 1;
         *runs
     }
+
+    fn unbump_agent_runs(&self) {
+        let mut runs = self.agent_runs.lock().unwrap();
+        *runs = runs.saturating_sub(1);
+    }
+}
+
+fn push_log(snap: &mut super::WorkflowRunSnap, message: String) {
+    let logs = Arc::make_mut(&mut snap.logs);
+    if logs.len() >= WORKFLOW_MAX_LOG_LINES {
+        logs.remove(0);
+    }
+    logs.push(message);
+}
+
+fn label_of(opts: &AgentOpts) -> String {
+    opts.label
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "workflow-agent".into())
+}
+
+fn title_of(opts: &AgentOpts) -> Option<String> {
+    opts.title
+        .as_deref()
+        .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|t| !t.is_empty())
+        .map(|t| truncate_bytes(t, WORKFLOW_MAX_TITLE_BYTES))
 }
 
 fn agent_output_value(raw: &str) -> serde_json::Value {
@@ -1016,28 +1153,44 @@ fn reject_symlink(path: &std::path::Path, what: &str) -> Result<(), HostError> {
 fn reply_cancelled(req: WorkflowHostRequest) {
     use WorkflowHostRequest as R;
     match req {
-        R::ReserveAgentCalls { reply, .. } | R::ReleaseAgentCalls { reply, .. } => {
-            let _ = reply.send(Err(HostError::Cancelled));
-        }
         R::SpawnAgent { reply, .. } => {
             let _ = reply.send(Err(HostError::Cancelled));
         }
         R::BudgetQuery { reply } => {
             let _ = reply.send(Err(HostError::Cancelled));
         }
-        R::RenderTemplate { reply, .. }
-        | R::WriteScratchFile { reply, .. }
-        | R::ReadScratchFile { reply, .. }
-        | R::GitDiffSince { reply, .. } => {
+        R::WriteScratchFile { reply, .. } | R::ReadScratchFile { reply, .. } => {
             let _ = reply.send(Err(HostError::Cancelled));
         }
-        R::Phase { .. } | R::Log { .. } | R::Telemetry { .. } => {}
+        R::AgentReplayed { .. } | R::Phase { .. } | R::Log { .. } => {}
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 网关报出来的原话（换了编号）。没说等多久就按 20、40、60 秒等，跨得过「每分钟」的窗口。
+    #[test]
+    fn a_rate_limit_is_waited_out_but_not_forever() {
+        let wait = |error, waited| throttled_for(error).and_then(|ms| throttle_wait(ms, waited));
+        let real = "LLM HTTP 429 Too Many Requests，request-id: req_1\n{\"type\":\"error\",\"error\":\
+                    {\"type\":\"rate_limit_error\",\"message\":\"User rate limit reached on requests per min for model\"}}";
+        let waits: Vec<_> = (0..4)
+            .map(|n| wait(Some(real), n).map(|d| d.as_secs()))
+            .collect();
+        assert_eq!(waits, [Some(20), Some(40), Some(60), None]);
+        let told = wait(Some("rate_limit_exceeded: Please try again in 4s."), 0);
+        assert_eq!(told.map(|d| d.as_secs()), Some(4));
+        for other in [
+            None,
+            Some("LLM HTTP 500 Internal Server Error"),
+            Some("rate_limit_exceeded: try again in 20 minutes"),
+            Some("insufficient_quota: You exceeded your current quota"),
+        ] {
+            assert_eq!(wait(other, 0), None, "{other:?}");
+        }
+    }
 
     #[test]
     fn agent_output_parses_json_object_or_fence() {
@@ -1047,50 +1200,6 @@ mod tests {
         assert_eq!(fenced["claim"], "x");
         let plain = agent_output_value("not json");
         assert_eq!(plain, serde_json::json!("not json"));
-    }
-
-    /// `agent(model:)` 点名的模型必须是**本机目录里真有的** id。
-    ///
-    /// 这几个键是照 grok 的脚本 API 写的，脚本里那个名字大概率是 grok 的模型。
-    /// 照单全收 = 这个孩子被打到一个解析不出端点的 id 上，换来一个 404；退回
-    /// 父会话的模型至少还跑得完。
-    #[test]
-    fn an_unknown_model_falls_back_to_the_parent_session() {
-        let known = |m: &str| m == "local-fast";
-        let opts = AgentOpts {
-            model: Some("grok-4-fast".into()),
-            effort: Some("low".into()),
-            max_output_tokens: Some(4096),
-            ..AgentOpts::default()
-        };
-        let over = llm_override_from(&opts, "wf_1", known);
-        assert_eq!(over.model, None, "目录里没有的模型不该点名");
-        assert_eq!(over.effort.as_deref(), Some("low"), "强度与模型无关，照带");
-        assert_eq!(over.max_output_tokens, Some(4096));
-
-        let opts = AgentOpts {
-            model: Some(" local-fast ".into()),
-            ..AgentOpts::default()
-        };
-        let over = llm_override_from(&opts, "wf_1", known);
-        assert_eq!(over.model.as_deref(), Some("local-fast"));
-        assert!(over.effort.is_none());
-    }
-
-    /// 一个都没点名就别挂这个服务：空覆写会让子代理走一条本可以不走的分支。
-    #[test]
-    fn an_empty_override_stays_empty() {
-        let over = llm_override_from(&AgentOpts::default(), "wf_1", |_| true);
-        assert!(over.is_empty());
-        let blank = AgentOpts {
-            model: Some("   ".into()),
-            effort: Some(String::new()),
-            ..AgentOpts::default()
-        };
-        assert!(
-            llm_override_from(&blank, "wf_1", |_| true).is_empty(),
-            "空白字符串不算点名"
-        );
     }
 
     #[test]
@@ -1117,13 +1226,20 @@ mod tests {
                 state: Arc::new(WorkflowState::new()),
                 cancel: CancellationToken::new(),
                 agent_budget,
+                token_budget: DEFAULT_TOKEN_BUDGET,
+                tokens_before: 0,
+                session: None,
                 max_concurrent_agents: 1,
                 scratch,
+                model: None,
             },
             used: Mutex::new(0),
+            tokens: Mutex::default(),
+            saving: Mutex::new(()),
             dispatched: Default::default(),
             agent_runs: Mutex::new(0),
             slots: tokio::sync::Semaphore::new(1),
+            calm_until: Mutex::default(),
         }
     }
 
@@ -1215,44 +1331,26 @@ mod tests {
     #[tokio::test]
     async fn reserve_stops_at_the_agent_budget() {
         let host = host(2);
-        assert!(host.reserve(1).is_ok());
-        assert!(host.reserve(1).is_ok());
-        assert!(matches!(
-            host.reserve(1),
-            Err(HostError::AgentCallQuotaExceeded {
-                requested: 1,
-                maximum: 2
-            })
-        ));
-        // 引擎在取消 / 预算终止时把没用掉的还回来，还回来的位子能再用。
-        host.release(1);
-        assert!(host.reserve(1).is_ok());
-    }
-
-    #[tokio::test]
-    async fn a_whole_panel_is_rejected_before_any_child_launches() {
-        let host = host(4);
-        assert!(host.reserve(3).is_ok());
+        assert!(host.reserve().is_ok());
+        assert!(host.reserve().is_ok());
+        let over = host.reserve().unwrap_err();
         assert!(
-            matches!(
-                host.reserve(2),
-                Err(HostError::AgentCallQuotaExceeded {
-                    requested: 2,
-                    maximum: 4
-                })
-            ),
-            "parallel() 预留整批：放不下就整批拒绝，不能先起一半"
+            matches!(&over, HostError::BudgetExceeded(why) if why.contains("上限 2")),
+            "{over}"
         );
-        assert_eq!(*host.used.lock().unwrap(), 3, "被拒的一批不记账");
+        assert_eq!(*host.used.lock().unwrap(), 2, "被拒的不记账");
+        // 没起成的还回来，还回来的位子能再用。
+        host.release();
+        assert!(host.reserve().is_ok());
     }
 
     #[tokio::test]
     async fn budget_query_reports_the_real_numbers() {
         let host = host(10);
-        host.reserve(4).unwrap();
+        for _ in 0..4 {
+            host.reserve().unwrap();
+        }
         let state = host.budget_state();
-        assert_eq!(state.total, Some(10));
-        assert_eq!(state.spent, 4);
-        assert_eq!(state.remaining, Some(6));
+        assert_eq!((state.total, state.spent, state.remaining), (10, 4, 6));
     }
 }

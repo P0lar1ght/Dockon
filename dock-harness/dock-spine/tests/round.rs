@@ -749,7 +749,7 @@ async fn install_app_registers_capability_tools_and_mcp_fail_open() {
         .execute(dock_spine::ToolCall {
             id: "w1".into(),
             name: "workflow".into(),
-            arguments: r#"{"source":{"type":"script","script":"let meta = #{ name: \"valid-name\", description: \"d\" };\ncomplete(\"ok\");"},"validate_only":true}"#.into(),
+            arguments: r#"{"source":{"type":"script","script":"export const meta = { name: 'valid-name', description: 'd' }\nreturn 'ok'"},"validate_only":true}"#.into(),
         })
         .await;
     assert!(

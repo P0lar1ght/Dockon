@@ -116,6 +116,8 @@ pub fn get(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
                 "listings": def.listings,
                 "readOnly": def.read_only,
                 "keepAlive": def.keep_alive.unwrap_or(false),
+                "model": def.model,
+                "effort": def.effort,
                 "builtin": shipped_roles.iter().any(|r| r == role),
             })
         })
@@ -415,6 +417,16 @@ fn opt_list(v: &Value, key: &str) -> Result<Option<Option<Vec<String>>>, RpcErro
     }
 }
 
+/// 一段可以清空的文字：不传 = 保持原样（外层 `None`）；`null` 或空串 = 清掉。
+fn opt_text(v: &Value, key: &str) -> Option<Option<String>> {
+    v.get(key).map(|v| {
+        v.as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    })
+}
+
 /// `preset/update` / `preset/create` 的 `preset`：`name` `description` `icon` `order`
 /// `persona` `replacePrompt` `tools` `residentTools` `onDemandTools` `skills`
 /// `mcpServers` `plugins` `hooks` `starters` `teams` `sharedState` `agents[]`。
@@ -422,7 +434,7 @@ fn opt_list(v: &Value, key: &str) -> Result<Option<Option<Vec<String>>>, RpcErro
 /// 后来加的字段**不传就保持原样**（`existing` 里的；新建时是默认），免得不认识它们的
 /// 老客户端整份写回时把 yml 里配的清掉：`residentTools` / `onDemandTools`（预设和各
 /// 子代理都是）、`skills` / `mcpServers` / `plugins` / `hooks` / `starters` /
-/// `teams` / `sharedState`、子代理的 `keepAlive`。名单字段传 `null` = 不设名单（全部；`onDemandTools` 是全部常驻、子代理
+/// `teams` / `sharedState`、子代理的 `keepAlive` / `model` / `effort`。名单字段传 `null` = 不设名单（全部；`onDemandTools` 是全部常驻、子代理
 /// 继承预设的）；`hooks: null` = 默认（跑）。
 fn parse_edit(body: &Value, existing: Option<&AgentPreset>) -> Result<PresetEdit, RpcError> {
     let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).unwrap_or("").to_string();
@@ -469,6 +481,8 @@ fn parse_edit(body: &Value, existing: Option<&AgentPreset>) -> Result<PresetEdit
                 .get("keepAlive")
                 .and_then(Value::as_bool)
                 .or_else(|| old.and_then(|d| d.keep_alive)),
+            model: opt_text(a, "model").unwrap_or_else(|| old.and_then(|d| d.model.clone())),
+            effort: opt_text(a, "effort").unwrap_or_else(|| old.and_then(|d| d.effort.clone())),
         };
         agents.push((role, def));
     }

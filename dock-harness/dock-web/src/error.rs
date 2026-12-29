@@ -20,7 +20,7 @@ pub enum WebFetchError {
     #[error("invalid URL: {0}")]
     InvalidUrl(#[from] url::ParseError),
 
-    #[error("SSRF blocked: {host} resolves to private/internal IP {ip}{}", ssrf_recovery_hint(.host))]
+    #[error("SSRF blocked: {host} resolves to private/internal IP {ip}{}", ssrf_recovery_hint(.host, *.ip))]
     SsrfBlocked { host: String, ip: IpAddr },
 
     #[error("DNS resolution failed for {host}: {source}")]
@@ -69,12 +69,25 @@ pub enum WebFetchError {
 /// conclude the resource is inaccessible and give up. If `gh` is not on `PATH`
 /// (or the host isn't GitHub), fall back to the bare SSRF message by returning
 /// an empty string.
-fn ssrf_recovery_hint(host: &str) -> &'static str {
-    if is_github_host(host) && gh_available() {
+///
+/// 198.18.0.0/15 is a different story: on real machines it is the fake-ip range of a local
+/// proxy (Clash / Surge / sing-box), so the site is public and only the DNS answer is fake.
+/// Saying "internal" there sends both the model and the user looking in the wrong place.
+fn ssrf_recovery_hint(host: &str, ip: IpAddr) -> &'static str {
+    if is_fake_ip(ip) {
+        "。这多半不是内网：198.18.x.x 是本机代理软件（Clash、Surge 这类的 fake-ip）给的假地址，\
+         真地址要由代理去解析。请用户在 ~/.dock/config.toml 的 [toolset.web_fetch] 里写 \
+         proxy_endpoint = \"http://127.0.0.1:<代理软件的 HTTP 端口>\"，存盘就生效"
+    } else if is_github_host(host) && gh_available() {
         ". Use the `gh` CLI instead (e.g. `gh pr view` or `gh api`)."
     } else {
         ""
     }
+}
+
+/// 代理软件的 fake-ip 默认用的那一段（RFC 2544，公网上不会有）。
+fn is_fake_ip(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V4(v4) if v4.octets()[0] == 198 && v4.octets()[1] & 0xfe == 18)
 }
 
 /// Whether `host` is a GitHub / GitHub Enterprise host (one `gh` can reach).
@@ -117,6 +130,27 @@ mod tests {
             std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         assert!(gh.is_file());
+    }
+
+    #[test]
+    fn a_fake_ip_is_explained_with_the_setting_that_fixes_it() {
+        let blocked = |host: &str, ip: &str| {
+            WebFetchError::SsrfBlocked {
+                host: host.to_string(),
+                ip: ip.parse().unwrap(),
+            }
+            .to_string()
+        };
+        for host in ["example.com", "github.com"] {
+            let msg = blocked(host, "198.18.0.164");
+            assert!(
+                msg.contains("fake-ip") && msg.contains("proxy_endpoint"),
+                "{msg}"
+            );
+            assert!(!msg.contains("gh pr"), "{msg}");
+        }
+        assert!(blocked("example.com", "198.19.255.1").contains("fake-ip"));
+        assert!(!blocked("example.com", "198.20.0.1").contains("fake-ip"));
     }
 
     #[test]

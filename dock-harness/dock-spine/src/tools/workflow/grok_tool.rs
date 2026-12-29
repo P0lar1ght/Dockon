@@ -15,17 +15,17 @@ pub enum WorkflowSource {
     },
     Script {
         #[schemars(
-            description = "Inline Rhai workflow script. It must start with a pure-literal `let meta = #{ name: ..., description: ... };` map. Before authoring, read references/workflows.md of the `dock-harness` skill. Run the path-specific `validate_only` smoke check with representative args."
+            description = "Inline workflow script. It is JavaScript and starts with a pure-literal `export const meta = { name: ..., description: ... }`. Before authoring, read references/workflows-js.md of the `dock-harness` skill. Run the path-specific `validate_only` smoke check with representative args."
         )]
         script: String,
     },
     ScriptPath {
-        #[schemars(description = "Path to a .rhai workflow script on disk.")]
+        #[schemars(description = "Path to a .js workflow script on disk.")]
         script_path: String,
     },
     Resume {
         #[schemars(
-            description = "Resume a same-process paused run, continuing its original immutable source and args. A budget-limited run resumes only when `agent_budget` is passed with a higher cap. Process-restart interruptions are terminal."
+            description = "Resume a run of this session that was stopped, paused, failed, or cut off when Dock exited, by run id or name. It keeps its original script and args; agents that finished return their saved results. A run that hit a budget gets as much again unless `agent_budget` / `token_budget` is given."
         )]
         resume_from_run_id: String,
     },
@@ -47,6 +47,13 @@ pub struct WorkflowToolInput {
 
     #[serde(default)]
     #[schemars(
+        range(min = 1),
+        description = "Cap on tokens (input + output, cache hits included) for this run. At the cap no new agent starts, running ones finish, and the run pauses for the user. Defaults to 10,000,000."
+    )]
+    pub token_budget: Option<u64>,
+
+    #[serde(default)]
+    #[schemars(
         description = "JSON value bound to the script's `args` global. Use an object for named arguments."
     )]
     pub args: Option<serde_json::Value>,
@@ -56,6 +63,12 @@ pub struct WorkflowToolInput {
         description = "Run a path-specific smoke check without launching: validate metadata, compile the full script, and execute the single path selected by the supplied args and canned host results. It does not exercise every branch or prove live tools and agent outputs work."
     )]
     pub validate_only: bool,
+
+    #[serde(default)]
+    #[schemars(
+        description = "Model id for every agent in this run whose agent() call does not name one. On resume it applies to the agents still to run."
+    )]
+    pub model: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -66,9 +79,13 @@ struct WorkflowToolInputWire {
     #[serde(default)]
     agent_budget: Option<u64>,
     #[serde(default)]
+    token_budget: Option<u64>,
+    #[serde(default)]
     args: Option<serde_json::Value>,
     #[serde(default)]
     validate_only: bool,
+    #[serde(default)]
+    model: Option<String>,
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
@@ -133,8 +150,10 @@ impl<'de> serde::Deserialize<'de> for WorkflowToolInput {
         Ok(Self {
             source,
             agent_budget: wire.agent_budget,
+            token_budget: wire.token_budget,
             args: wire.args.and_then(args_from_value),
             validate_only: wire.validate_only,
+            model: nonblank(wire.model).map(|m| m.trim().to_string()),
         })
     }
 }
@@ -217,6 +236,9 @@ impl WorkflowToolInput {
                     Self::MAX_AGENT_BUDGET
                 ));
             }
+        }
+        if self.token_budget == Some(0) {
+            return Err("`token_budget` must be a positive integer".into());
         }
         let value = match &self.source {
             WorkflowSource::Name { name } => name,
@@ -309,13 +331,14 @@ pub fn render_ack(ack: WorkflowLaunchAck) -> Result<WorkflowToolOutput, (&'stati
                 .as_deref()
                 .map(|p| {
                     format!(
-                        " 可编辑脚本在 {p}。改完后用该 script_path 再开一轮；同进程暂停恢复只继续这次的原始脚本。"
+                        " 可编辑脚本在 {p}。改完后用该 script_path 再开一轮；接着跑（resume）只认这次的原始脚本。"
                     )
                 })
                 .unwrap_or_default();
             Ok(WorkflowToolOutput {
                 message: format!(
-                    "工作流 '{name}' 已在后台启动。进度看 /workflow runs，完成后会自动汇报。                     '{name}' 是给用户和 /workflow 管理用的显示名；结构化 run id 保持内部。{iterate}"
+                    "工作流 '{name}' 已在后台启动。进度看 /workflow runs，完成后会自动汇报。\
+                     '{name}' 是给用户和 /workflow 管理用的显示名；结构化 run id 保持内部。{iterate}"
                 ),
                 run_id,
                 task_id,
@@ -329,7 +352,8 @@ pub fn render_ack(ack: WorkflowLaunchAck) -> Result<WorkflowToolOutput, (&'stati
             summary,
         } => Ok(WorkflowToolOutput {
             message: format!(
-                "工作流 '{name}' 冒烟检查通过（声明 {phases} 个阶段；canned-host 路径 {summary}）。                 这次没有真正启动，也没有覆盖所有分支或真实依赖。接下来可以正式跑一次。"
+                "工作流 '{name}' 冒烟检查通过（声明 {phases} 个阶段；canned-host 路径 {summary}）。\
+                 这次没有真正启动，也没有覆盖所有分支或真实依赖。接下来可以正式跑一次。"
             ),
             run_id: String::new(),
             task_id: String::new(),
