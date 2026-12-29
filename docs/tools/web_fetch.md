@@ -86,6 +86,8 @@ proxy_endpoint = "http://127.0.0.1:7897"   # Clash Verge 的 mixed 端口，默�
 
 注意 Clash Verge 的 mihomo 核心以 **root** 跑（TUN 需要），`lsof` 用普通用户看不到它的 socket——`lsof -iTCP -sTCP:LISTEN | grep mihomo` 会是空的，那不是「没在听」，用 `nc -z` 探。
 
+> 没配时的报错会认出 198.18.0.0/15（代理软件 fake-ip 的默认段），直接说该填 `proxy_endpoint`。
+>
 > **踩过的坑（触发这次接线的原因）**：接线之前，Clash / Surge 的 TUN fake-ip 模式下 `web_fetch` / `web_search` **100% 被 SSRF 闸拦死**（`example.com` → `198.18.0.164`），而同一个 shell 里 `curl` 完全正常。`ssrf.rs` 的 `blocks_testnet_reserved_and_this_network` 至今仍断言拦 `198.18.0.1`——那条是给**直连**路径的，代理路径现在走 `skips_local_dns` 绕过。
 
 ## `web_search`
