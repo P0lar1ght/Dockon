@@ -297,7 +297,7 @@ impl Drop for ChildServices {
 async fn run_dock_child(
     parent: Context,
     store: ChildStore,
-    run: ChildRunRequest<DockChildControl>,
+    mut run: ChildRunRequest<DockChildControl>,
 ) -> ChildRunOutput {
     let wall = Instant::now();
     let id = run.request.id.clone();
@@ -342,6 +342,14 @@ async fn run_dock_child(
             false,
         );
     };
+
+    // 角色文件里写的模型。fork 出来的沿用来源冻结的请求头，换了模型前缀就全白付，不套。
+    if let (None, Some(def)) = (&fork, &def) {
+        def.fill_model(
+            &mut run.request.runtime_overrides.llm,
+            crate::agent::presets::is_agent_model,
+        );
+    }
 
     let resume = run
         .request

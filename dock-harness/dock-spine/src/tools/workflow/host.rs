@@ -254,11 +254,11 @@ impl WorkflowHost {
                 let title = truncate_bytes(title, WORKFLOW_MAX_PHASE_BYTES);
                 self.patch(|snap| snap.enter_phase(title));
             }
-            // 回放出来的那些之前已经记过，再记一遍就是重复。
-            WorkflowHostRequest::Log {
-                message,
-                replayed: false,
-            } => {
+            WorkflowHostRequest::AgentReplayed { opts, result } => {
+                self.agent_replayed(opts, result);
+            }
+            // 续跑时脚本从头重走，快照也是从空的重新攒：回放出来的照样记。
+            WorkflowHostRequest::Log { message, .. } => {
                 let message = truncate_bytes(message, WORKFLOW_MAX_LOG_BYTES);
                 tracing::info!(run_id = %self.params.run_id, "workflow log: {message}");
                 self.patch(|snap| {
@@ -270,7 +270,6 @@ impl WorkflowHost {
                     logs.push(message);
                 });
             }
-            WorkflowHostRequest::Log { .. } => {}
             // dock 没有埋点通道。丢掉是对的，但别丢得无声无息。
             WorkflowHostRequest::Telemetry {
                 name,
@@ -476,17 +475,8 @@ impl WorkflowHost {
             None => opts.prompt.clone(),
             Some(schema) => contract_prompt(&opts.prompt, schema),
         };
-        let label = opts
-            .label
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "workflow-agent".into());
-        let title = opts
-            .title
-            .as_deref()
-            .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
-            .filter(|t| !t.is_empty())
-            .map(|t| truncate_bytes(t, WORKFLOW_MAX_TITLE_BYTES));
+        let label = label_of(&opts);
+        let title = title_of(&opts);
         // 子代理面板、侧栏里那一行写它在做什么；没写就还是名字。
         let description = title.clone().unwrap_or_else(|| label.clone());
         // 找不到角色也先记一行再失败：界面上那一行要写着原因，不能一声不响少一个孩子。
@@ -594,9 +584,11 @@ impl WorkflowHost {
     /// 孩子打到一个解析不出端点的 id 上，收到 404 比忽略它糟得多。认不出来的
     /// 就退回父会话的模型，并记一条 warn 说清楚是哪一个。
     fn llm_override(&self, opts: &AgentOpts) -> ModelOverride {
-        llm_override_from(opts, &self.params.run_id, |m| {
-            dock_base::config::lookup_model(m).is_some_and(|c| !c.decision)
-        })
+        llm_override_from(
+            opts,
+            &self.params.run_id,
+            crate::agent::presets::is_agent_model,
+        )
     }
 
     fn current_phase(&self) -> Option<String> {
@@ -643,6 +635,24 @@ impl WorkflowHost {
             });
         });
         index
+    }
+
+    /// 续跑时用了上次结果的那个：进度里补一行做完的，额度也算上它（上限是整条 run 累计的）。
+    fn agent_replayed(&self, opts: AgentOpts, result: AgentResult) {
+        let order = self
+            .dispatched
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let label = label_of(&opts);
+        let row = self.agent_started(
+            order,
+            &result.agent_id,
+            &label,
+            title_of(&opts),
+            opts.phase.clone(),
+        );
+        self.agent_finished(row, &Ok(result), opts.output_schema.as_ref());
+        *self.used.lock().unwrap() += 1;
+        self.publish_budget();
     }
 
     /// 契约重试换了子代理 id：把进度行改挂到新的那个。
@@ -885,6 +895,21 @@ impl WorkflowHost {
     }
 }
 
+fn label_of(opts: &AgentOpts) -> String {
+    opts.label
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "workflow-agent".into())
+}
+
+fn title_of(opts: &AgentOpts) -> Option<String> {
+    opts.title
+        .as_deref()
+        .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|t| !t.is_empty())
+        .map(|t| truncate_bytes(t, WORKFLOW_MAX_TITLE_BYTES))
+}
+
 fn agent_output_value(raw: &str) -> serde_json::Value {
     let trimmed = raw.trim();
     if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
@@ -1031,7 +1056,7 @@ fn reply_cancelled(req: WorkflowHostRequest) {
         | R::GitDiffSince { reply, .. } => {
             let _ = reply.send(Err(HostError::Cancelled));
         }
-        R::Phase { .. } | R::Log { .. } | R::Telemetry { .. } => {}
+        R::AgentReplayed { .. } | R::Phase { .. } | R::Log { .. } | R::Telemetry { .. } => {}
     }
 }
 

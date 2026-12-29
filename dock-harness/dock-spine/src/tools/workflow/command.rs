@@ -1,5 +1,6 @@
 //! 人用的 `/workflow <名字> [参数]`：在会话里开一轮，直接跑 `workflow` 工具（不经模型）。
-//! 看运行、暂停 / 恢复 / 停止 / 保存要用终端里的运行面板。
+//! `/workflow resume <名字或 run id>` 同一条路：接着跑没做完的。
+//! 看运行、停止要用终端里的运行面板。
 
 use cordis::{plugin, Inject, Plugin};
 use dock_base::types::PreStep;
@@ -15,7 +16,8 @@ fn opens_panel(args: &str) -> bool {
     let first = args.split_whitespace().next().unwrap_or("");
     args.is_empty()
         || args.eq_ignore_ascii_case("runs")
-        || matches!(first, "pause" | "resume" | "stop" | "save")
+        || args == "resume"
+        || matches!(first, "pause" | "stop" | "save")
 }
 
 pub fn workflow_command() -> Plugin {

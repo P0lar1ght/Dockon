@@ -15,17 +15,17 @@ pub enum WorkflowSource {
     },
     Script {
         #[schemars(
-            description = "Inline Rhai workflow script. It must start with a pure-literal `let meta = #{ name: ..., description: ... };` map. Before authoring, read references/workflows.md of the `dock-harness` skill. Run the path-specific `validate_only` smoke check with representative args."
+            description = "Inline workflow script. JS starts with a pure-literal `export const meta = { name: ..., description: ... }`; legacy Rhai starts with `let meta = #{ name: ..., description: ... };`. Before authoring, read references/workflows-js.md of the `dock-harness` skill. Run the path-specific `validate_only` smoke check with representative args."
         )]
         script: String,
     },
     ScriptPath {
-        #[schemars(description = "Path to a .rhai workflow script on disk.")]
+        #[schemars(description = "Path to a .js or .rhai workflow script on disk.")]
         script_path: String,
     },
     Resume {
         #[schemars(
-            description = "Resume a same-process paused run, continuing its original immutable source and args. A budget-limited run resumes only when `agent_budget` is passed with a higher cap. Process-restart interruptions are terminal."
+            description = "Resume a run of this session that was stopped, paused, failed, or cut off when Dock exited, by run id or name. It keeps its original script and args; agents that finished return their saved results. A budget-limited run needs a higher `agent_budget`."
         )]
         resume_from_run_id: String,
     },
@@ -309,7 +309,7 @@ pub fn render_ack(ack: WorkflowLaunchAck) -> Result<WorkflowToolOutput, (&'stati
                 .as_deref()
                 .map(|p| {
                     format!(
-                        " 可编辑脚本在 {p}。改完后用该 script_path 再开一轮；同进程暂停恢复只继续这次的原始脚本。"
+                        " 可编辑脚本在 {p}。改完后用该 script_path 再开一轮；接着跑（resume）只认这次的原始脚本。"
                     )
                 })
                 .unwrap_or_default();

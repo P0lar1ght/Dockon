@@ -1594,3 +1594,322 @@ complete("done");
     wait_terminal(&h, &run_id).await;
     pump.abort();
 }
+
+// —— JS 脚本与接着跑 ——
+
+/// 回「做完 <任务>」并记下问过什么；任务在 `stuck` 里的一直不回。
+#[derive(Clone, Default)]
+struct Script {
+    asked: Arc<std::sync::Mutex<Vec<String>>>,
+    stuck: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl Script {
+    fn stuck_on(prompts: &[&str]) -> Self {
+        let script = Self::default();
+        *script.stuck.lock().unwrap() = prompts.iter().map(|p| p.to_string()).collect();
+        script
+    }
+
+    /// 从上次取走之后问过的，排好序（并着跑的先后不定）。
+    fn take_asked(&self) -> Vec<String> {
+        let mut asked = std::mem::take(&mut *self.asked.lock().unwrap());
+        asked.sort();
+        asked
+    }
+
+    async fn wait_asked(&self, prompt: &str) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !self.asked.lock().unwrap().iter().any(|p| p == prompt) {
+            assert!(tokio::time::Instant::now() < deadline, "没人问过 {prompt}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+}
+
+impl Sampler for Script {
+    fn sample<'a>(
+        &'a self,
+        request: PromptRequest,
+        _on_delta: Box<dyn FnMut(StreamDelta) + Send + 'a>,
+    ) -> BoxFuture<'a, LlmOutput> {
+        Box::pin(async move {
+            let prompt = last_user(&request.history);
+            // `[角色] 标题`、空行、任务，后面还跟着一段怎么回报的交代。
+            let task = prompt.lines().nth(2).unwrap_or_default().to_string();
+            self.asked.lock().unwrap().push(task.clone());
+            if self.stuck.lock().unwrap().contains(&task) {
+                std::future::pending::<()>().await;
+            }
+            LlmOutput {
+                text: format!("做完 {task}"),
+                ..LlmOutput::default()
+            }
+        })
+    }
+}
+
+const JS_PIPELINE: &str = r#"
+export const meta = { name: 'js-probe', description: '两份文件，各读一遍再审一遍', phases: [{ title: '读' }] }
+phase('读')
+log('开始')
+const out = await pipeline(['a', 'b'],
+  (file) => agent('读 ' + file, { label: '读者-' + file }),
+  (read, file) => agent('审 ' + file, { label: '审者-' + file, phase: '审' }),
+)
+return { status: 'done', summary: out.join('；') }
+"#;
+
+async fn call_workflow(h: &Harness, arguments: serde_json::Value) -> String {
+    let tools = h.root.require::<Tools>(TOOLS).unwrap();
+    let call = ToolCall {
+        id: "wf".into(),
+        name: WORKFLOW_TOOL_NAME.into(),
+        arguments: arguments.to_string(),
+    };
+    tools.execute(call).await.content
+}
+
+fn resume_args(target: &str) -> serde_json::Value {
+    serde_json::json!({ "source": { "type": "resume", "resume_from_run_id": target } })
+}
+
+/// 停在半路：a 审完了，b 的审稿卡着。交回 run id。
+async fn stop_halfway(h: &Harness, script: &Script) -> String {
+    let run_id = launch(h, JS_PIPELINE, 8).await;
+    script.wait_asked("审 b").await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while wf_run(h, &run_id)
+        .unwrap()
+        .agents
+        .iter()
+        .filter(|a| a.state == "done")
+        .count()
+        < 3
+    {
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let wf = h.root.require::<Workflows>(WORKFLOWS).unwrap();
+    assert!(wf.stop(&run_id).is_some());
+    assert_eq!(wait_terminal(h, &run_id).await.status, "cancelled");
+    assert_eq!(script.take_asked(), ["审 a", "审 b", "读 a", "读 b"]);
+    script.stuck.lock().unwrap().clear();
+    run_id
+}
+
+fn labels(run: &WorkflowRunSnap) -> Vec<String> {
+    let mut labels: Vec<_> = run.agents.iter().map(|a| a.label.clone()).collect();
+    labels.sort();
+    labels
+}
+
+#[tokio::test]
+async fn a_js_script_runs_like_any_other_workflow() {
+    let script = Script::default();
+    let h = boot(Arc::new(script.clone()), TaskConfig::default()).await;
+    let run_id = launch(&h, JS_PIPELINE, 8).await;
+    let run = wait_terminal(&h, &run_id).await;
+    assert_eq!(run.status, "complete", "{run:?}");
+    assert_eq!(
+        run.result_view.as_ref().unwrap().summary.as_deref(),
+        Some("做完 审 a；做完 审 b")
+    );
+    assert_eq!(labels(&run), ["审者-a", "审者-b", "读者-a", "读者-b"]);
+    let reader = run.agents.iter().find(|a| a.label == "读者-a").unwrap();
+    assert_eq!(reader.phase.as_deref(), Some("读"));
+    assert_eq!(run.logs.as_slice(), ["开始"]);
+    assert_eq!(run.agents_used, 4);
+}
+
+#[tokio::test]
+async fn a_stopped_run_continues_with_only_the_missing_agent() {
+    let script = Script::stuck_on(&["审 b"]);
+    let h = boot(Arc::new(script.clone()), TaskConfig::default()).await;
+    h.root.require::<Sessions>(SESSIONS).unwrap().attach_disk();
+    let run_id = stop_halfway(&h, &script).await;
+    let stopped = wf_run(&h, &run_id).unwrap();
+
+    let ack = call_workflow(&h, resume_args(&run_id)).await;
+    assert!(ack.contains(&run_id), "{ack}");
+    let run = wait_terminal(&h, &run_id).await;
+    assert_eq!(run.status, "complete", "{run:?}");
+    assert_eq!(script.take_asked(), ["审 b"], "做完的不该再问一遍");
+    assert_eq!(labels(&run), ["审者-a", "审者-b", "读者-a", "读者-b"]);
+    assert!(
+        run.agents.iter().all(|a| a.state == "done"),
+        "{:?}",
+        run.agents
+    );
+    assert_eq!(run.agents_used, 4, "额度按整条 run 累计");
+    assert_eq!(run.name, stopped.name, "还是同一条，不改名");
+    assert!(run.revision > stopped.revision, "界面要认它比停下那份新");
+
+    let again = call_workflow(&h, resume_args(&run_id)).await;
+    assert!(again.contains("已经做完"), "{again}");
+}
+
+/// Dock 退出再开：进程里已经没有这条 run，只剩会话目录里的记录。
+#[tokio::test]
+async fn a_run_cut_off_by_a_restart_can_be_continued() {
+    let script = Script::stuck_on(&["审 b"]);
+    let h = boot(Arc::new(script.clone()), TaskConfig::default()).await;
+    let sessions = h.root.require::<Sessions>(SESSIONS).unwrap();
+    sessions.attach_disk();
+    let run_id = stop_halfway(&h, &script).await;
+    let kept = tempfile::tempdir().unwrap();
+    let run_dir = |s: &Sessions| {
+        s.disk_session_dir()
+            .unwrap()
+            .join("workflows")
+            .join(&run_id)
+    };
+    for file in ["run.json", "calls.jsonl"] {
+        std::fs::copy(run_dir(&sessions).join(file), kept.path().join(file)).unwrap();
+    }
+    // 断电时记录里还写着在跑。
+    let record = std::fs::read_to_string(kept.path().join("run.json")).unwrap();
+    let record = record.replace("\"status\": \"cancelled\"", "\"status\": \"active\"");
+    assert!(record.contains("\"status\": \"active\""));
+    std::fs::write(kept.path().join("run.json"), record).unwrap();
+    drop(sessions);
+    drop(h);
+
+    let h = boot(Arc::new(script.clone()), TaskConfig::default()).await;
+    let sessions = h.root.require::<Sessions>(SESSIONS).unwrap();
+    sessions.attach_disk();
+    std::fs::create_dir_all(run_dir(&sessions)).unwrap();
+    for file in ["run.json", "calls.jsonl"] {
+        std::fs::copy(kept.path().join(file), run_dir(&sessions).join(file)).unwrap();
+    }
+    assert!(wf_run(&h, &run_id).is_none(), "新进程里没有它");
+    // 用户记得的是名字，不是 id。
+    let ack = call_workflow(&h, resume_args("js-probe")).await;
+    assert!(ack.contains(&run_id), "{ack}");
+    let run = wait_terminal(&h, &run_id).await;
+    assert_eq!(run.status, "complete", "{run:?}");
+    assert_eq!(script.take_asked(), ["审 b"]);
+}
+
+#[tokio::test]
+async fn a_run_out_of_budget_continues_with_a_bigger_one() {
+    let script = Script::default();
+    let h = boot(Arc::new(script.clone()), TaskConfig::default()).await;
+    h.root.require::<Sessions>(SESSIONS).unwrap().attach_disk();
+    let run_id = launch(&h, JS_PIPELINE, 3).await;
+    let run = wait_terminal(&h, &run_id).await;
+    assert_eq!(run.status, "failed");
+    assert_eq!(script.take_asked().len(), 3);
+    let mut args = resume_args(&run_id);
+    args["agent_budget"] = 8.into();
+    call_workflow(&h, args).await;
+    let run = wait_terminal(&h, &run_id).await;
+    assert_eq!(run.status, "complete", "{run:?}");
+    assert_eq!(script.take_asked().len(), 1);
+}
+
+/// 老的 Rhai 脚本也接得上（内置的代码审查、深度研究还是它写的）。
+#[tokio::test]
+async fn a_rhai_run_can_be_continued_too() {
+    let script = Script::stuck_on(&["二"]);
+    let h = boot(Arc::new(script.clone()), TaskConfig::default()).await;
+    h.root.require::<Sessions>(SESSIONS).unwrap().attach_disk();
+    let source = "let meta = #{ name: \"old\", description: \"d\" };\n\
+                  let a = agent(\"一\");\nlet b = agent(\"二\");\ncomplete(a.output + b.output);";
+    let run_id = launch(&h, source, 8).await;
+    script.wait_asked("二").await;
+    h.root
+        .require::<Workflows>(WORKFLOWS)
+        .unwrap()
+        .stop(&run_id);
+    assert_eq!(wait_terminal(&h, &run_id).await.status, "cancelled");
+    script.take_asked();
+    script.stuck.lock().unwrap().clear();
+
+    call_workflow(&h, resume_args(&run_id)).await;
+    let run = wait_terminal(&h, &run_id).await;
+    assert_eq!(run.status, "complete", "{run:?}");
+    assert_eq!(script.take_asked(), ["二"]);
+    assert_eq!(run.agents.len(), 2);
+}
+
+#[tokio::test]
+async fn what_cannot_be_continued_says_why() {
+    let script = Script::stuck_on(&["审 b"]);
+    let h = boot(Arc::new(script.clone()), TaskConfig::default()).await;
+    let memory_only = call_workflow(&h, resume_args("wf_x")).await;
+    assert!(memory_only.contains("不落盘"), "{memory_only}");
+    h.root.require::<Sessions>(SESSIONS).unwrap().attach_disk();
+    let run_id = launch(&h, JS_PIPELINE, 8).await;
+    script.wait_asked("审 b").await;
+    let running = call_workflow(&h, resume_args(&run_id)).await;
+    assert!(running.contains("还在跑"), "{running}");
+    let unknown = call_workflow(&h, resume_args("wf_x")).await;
+    assert!(unknown.contains(&run_id), "说出能接的那条：{unknown}");
+    h.root
+        .require::<Workflows>(WORKFLOWS)
+        .unwrap()
+        .stop(&run_id);
+    wait_terminal(&h, &run_id).await;
+}
+
+/// 角色文件里写了模型：派它的时候没点名就用它的，点了名听点名的，写错的退回会话的模型。
+#[tokio::test]
+async fn a_role_can_name_its_own_model() {
+    let script = Script::default();
+    let h = boot(Arc::new(script), TaskConfig::default()).await;
+    std::fs::write(
+        h._home.path().join("dock-home").join("config.toml"),
+        "[model.cheap]\napi_base_url = \"http://127.0.0.1:9/v1\"\n\
+         [model.strong]\napi_base_url = \"http://127.0.0.1:9/v1\"\n",
+    )
+    .unwrap();
+    use_custom_preset(&h, "models", &["scout", "typo"]);
+    let agents = h._home.path().join("models").join("agents");
+    for (role, model) in [("scout", "cheap"), ("typo", "chaep")] {
+        std::fs::write(
+            agents.join(format!("{role}.yml")),
+            format!("name: {role}\npersona: p\nmodel: {model}\neffort: low\n"),
+        )
+        .unwrap();
+    }
+    h.root
+        .require::<AgentPresets>(AGENT_PRESETS)
+        .unwrap()
+        .resync();
+    let run_id = launch(
+        &h,
+        "export const meta = { name: 'models', description: 'd' }\n\
+         await agent('一', { role: 'scout' })\n\
+         await agent('二', { role: 'scout', model: 'strong' })\n\
+         await agent('三', { role: 'typo' })",
+        8,
+    )
+    .await;
+    let run = wait_terminal(&h, &run_id).await;
+    assert_eq!(run.status, "complete", "{run:?}");
+    let sub = h
+        .root
+        .require::<dock_spine::Subagents>(dock_spine::SUBAGENTS)
+        .unwrap();
+    let used: Vec<_> = run
+        .agents_in_order()
+        .iter()
+        .map(|row| {
+            let snap = sub
+                .list()
+                .into_iter()
+                .find(|s| s.id == row.agent_id)
+                .unwrap();
+            (snap.model, snap.effort)
+        })
+        .collect();
+    assert_eq!(used[0], (Some("cheap".into()), Some("low".into())));
+    assert_eq!(used[1].0.as_deref(), Some("strong"));
+    assert_ne!(
+        used[1].1.as_deref(),
+        Some("low"),
+        "强度是给角色自己那个模型的"
+    );
+    assert_ne!(used[2].0.as_deref(), Some("chaep"));
+}

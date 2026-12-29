@@ -144,13 +144,53 @@ pub fn workflow_command_arguments(args: &str) -> Result<(String, String), String
         Some((n, r)) => (n, r.trim()),
         None => (args, ""),
     };
+    if name == "resume" {
+        return resume_arguments(rest);
+    }
     let json = workflow_slash_arguments(name, rest)?;
     Ok((name.to_string(), json))
+}
+
+/// `/workflow resume <名字或 run id> [--agent-budget N]`：接着跑一条没做完的。
+fn resume_arguments(rest: &str) -> Result<(String, String), String> {
+    const USAGE: &str = "用法: /workflow resume <名字或 run id> [--agent-budget 200]";
+    let (target, flags) = rest
+        .split_once(char::is_whitespace)
+        .map_or((rest, ""), |(target, flags)| (target, flags.trim()));
+    if target.is_empty() || target.starts_with("--") {
+        return Err(USAGE.into());
+    }
+    let (budget, left) = parse_named_workflow_flags(flags)?;
+    if !left.is_empty() {
+        return Err(format!("接着跑沿用原来的参数，不能再给。{USAGE}"));
+    }
+    let mut value = serde_json::json!({
+        "source": { "type": "resume", "resume_from_run_id": target }
+    });
+    if let Some(budget) = budget {
+        value["agent_budget"] = budget.into();
+    }
+    Ok((target.to_string(), value.to_string()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resume_names_a_run_and_may_raise_the_budget() {
+        let (name, json) = workflow_command_arguments("resume wf_12ab --agent-budget 200").unwrap();
+        assert_eq!(name, "wf_12ab");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&json).unwrap(),
+            serde_json::json!({
+                "source": { "type": "resume", "resume_from_run_id": "wf_12ab" },
+                "agent_budget": 200,
+            })
+        );
+        assert!(workflow_command_arguments("resume").is_err());
+        assert!(workflow_command_arguments("resume wf_1 别的参数").is_err());
+    }
 
     #[test]
     fn plain_text_becomes_query_and_objective() {

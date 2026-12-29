@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-use dock_workflow::{extract_meta, WorkflowMeta};
+use dock_workflow::{extract_meta, ScriptLang, WorkflowMeta};
 
 pub(crate) const MAX_WORKFLOW_SOURCE_BYTES: u64 = 1024 * 1024;
 const MAX_WORKFLOW_NAME_BYTES: usize = 64;
@@ -63,8 +63,13 @@ pub(crate) enum ResolveError {
     UntrustedPath { path: String, reason: String },
     #[error("workflow source exceeds {limit} bytes: {path}")]
     SourceTooLarge { path: String, limit: u64 },
-    #[error("invalid workflow filename '{0}': expected <safe-name>.rhai")]
+    #[error("invalid workflow filename '{0}': expected <safe-name>.js or <safe-name>.rhai")]
     InvalidFilename(String),
+    #[error("{filename} 里写的是{lang}：JS 脚本存成 .js（以 `export const meta = {{` 开头），Rhai 存成 .rhai")]
+    WrongExtension {
+        filename: String,
+        lang: &'static str,
+    },
     #[error("saved workflow filename '{filename}' must match meta.name '{name}'")]
     FilenameMismatch { filename: String, name: String },
     #[error("failed to read {path}: {error}")]
@@ -255,7 +260,12 @@ fn scan_directory(dir: &Path, source_label: &'static str) -> Vec<RegistryEntry> 
     let mut paths: Vec<PathBuf> = read_dir
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("rhai"))
+        .filter(|path| {
+            matches!(
+                path.extension().and_then(|ext| ext.to_str()),
+                Some("js" | "rhai")
+            )
+        })
         .collect();
     paths.sort_by(|left, right| left.file_name().cmp(&right.file_name()));
 
@@ -379,12 +389,16 @@ fn parse_workflow(script: &str, path: Option<&Path>) -> Result<WorkflowMeta, Res
     let meta = extract_meta(script)?;
     validate_workflow_name(&meta.name)?;
     if let Some(path) = path {
-        validate_workflow_filename(path, &meta.name)?;
+        validate_workflow_filename(path, &meta.name, ScriptLang::of(script))?;
     }
     Ok(meta)
 }
 
-fn validate_workflow_filename(path: &Path, name: &str) -> Result<(), ResolveError> {
+fn validate_workflow_filename(
+    path: &Path,
+    name: &str,
+    lang: ScriptLang,
+) -> Result<(), ResolveError> {
     let stem = path
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -393,10 +407,18 @@ fn validate_workflow_filename(path: &Path, name: &str) -> Result<(), ResolveErro
         .file_name()
         .map(|filename| filename.to_string_lossy().into_owned())
         .unwrap_or_default();
-    if path.extension().and_then(|ext| ext.to_str()) != Some("rhai")
-        || !is_valid_workflow_name(stem)
-    {
+    let extension = path.extension().and_then(|ext| ext.to_str());
+    if !matches!(extension, Some("js" | "rhai")) || !is_valid_workflow_name(stem) {
         return Err(ResolveError::InvalidFilename(filename));
+    }
+    if extension != Some(lang.extension()) {
+        return Err(ResolveError::WrongExtension {
+            filename,
+            lang: match lang {
+                ScriptLang::Js => " JS",
+                ScriptLang::Rhai => " Rhai",
+            },
+        });
     }
     if stem != name {
         return Err(ResolveError::FilenameMismatch {
@@ -508,7 +530,7 @@ pub(crate) fn save_project_workflow(
     let meta = parse_workflow(script, None)?;
     if meta.name != requested_name {
         return Err(ResolveError::FilenameMismatch {
-            filename: format!("{requested_name}.rhai"),
+            filename: format!("{requested_name}.{}", ScriptLang::of(script).extension()),
             name: meta.name,
         });
     }
@@ -524,7 +546,10 @@ pub(crate) fn save_project_workflow(
         path: dir.display().to_string(),
         error: error.to_string(),
     })?;
-    let canonical_target = canonical_dir.join(format!("{requested_name}.rhai"));
+    let canonical_target = canonical_dir.join(format!(
+        "{requested_name}.{}",
+        ScriptLang::of(script).extension()
+    ));
     atomic_create_new(&canonical_target, script.as_bytes()).map_err(|error| ResolveError::Io {
         path: canonical_target.display().to_string(),
         error: error.to_string(),
@@ -665,6 +690,28 @@ mod tests {
 
     fn script(name: &str) -> String {
         format!("let meta = #{{ name: \"{name}\", description: \"d\" }};\ncomplete(\"ok\");")
+    }
+
+    #[test]
+    fn a_js_file_is_found_and_must_hold_js() {
+        let dir = tempfile::tempdir().unwrap();
+        let js = "export const meta = { name: 'audit', description: 'd' }\nreturn 1";
+        std::fs::write(dir.path().join("audit.js"), js).unwrap();
+        std::fs::write(dir.path().join("old.rhai"), script("old")).unwrap();
+        // 装错后缀的不进目录；按路径点名时说得出为什么。
+        std::fs::write(dir.path().join("wrong.js"), script("wrong")).unwrap();
+        let names: Vec<_> = scan_directory(dir.path(), "user")
+            .into_iter()
+            .map(|entry| entry.meta.name)
+            .collect();
+        assert_eq!(names, ["audit", "old"]);
+        let error = resolve_by_path(Path::new("wrong.js"), dir.path(), None)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("Rhai") && error.contains(".rhai"), "{error}");
+        let saved = save_project_workflow(dir.path(), "audit", js).unwrap();
+        assert!(saved.ends_with(".dock/workflows/audit.js"), "{saved:?}");
     }
 
     #[test]

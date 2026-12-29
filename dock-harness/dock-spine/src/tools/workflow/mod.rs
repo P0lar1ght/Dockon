@@ -1,4 +1,4 @@
-//! Grok `workflow` tool + Rhai engine, mounted as Cordis `"workflows"` + `"tools"`.
+//! Grok `workflow` tool + flow-script engine (JS / Rhai), mounted as Cordis `"workflows"` + `"tools"`.
 
 mod args;
 mod command;
@@ -6,6 +6,7 @@ mod drain;
 mod grok_tool;
 mod host;
 mod listing;
+mod record;
 mod registry;
 mod schema_contract;
 
@@ -367,16 +368,17 @@ fn walk_json_strings(v: &serde_json::Value, out: &mut Vec<PathBuf>) {
     }
 }
 
-const DESC: &str = "启动工作流：一段 Rhai 脚本，把子代理编排成一次后台运行。\
-source 只能有一个：已注册 name、内联 script、script_path。\
+const DESC: &str = "启动工作流：一段脚本（JS，或老的 Rhai），把子代理编排成一次后台运行。\
+source 只能有一个：已注册 name、内联 script、script_path，或 resume（接着跑一条停下 / 失败 / \
+Dock 退出时没跑完的 run，做完的子代理直接用存下的结果）。\
 可选 args（绑到脚本 args）和 agent_budget（子代理调用上限，默认 128，最大 1024）。\
 调用立即返回；进度看 /workflow runs，完成后会自动汇报，不要轮询 job。\
-**动手写或改脚本之前先读 `dock-harness` 技能的 references/workflows.md**：脚本形状、host API、\
-方言规则、保存位置和 dock 的限制都在那儿。\
+**动手写或改脚本之前先读 `dock-harness` 技能的 references/workflows-js.md**（新脚本都用 JS；\
+改已有的 .rhai 读 references/workflows.md）：脚本形状、能用的函数、保存位置和限制都在那儿。\
 validate_only: true 只做冒烟检查（元数据、编译、一条 canned-host 路径），不证明每个分支或真实工具可用。\
 停一次在跑的 run 让用户走 /workflow stop <name>。";
 
-const PARAMS: &str = r#"{"type":"object","properties":{"source":{"description":"Exactly one workflow source.","oneOf":[{"type":"object","required":["type","name"],"properties":{"type":{"const":"name"},"name":{"type":"string"}}},{"type":"object","required":["type","script"],"properties":{"type":{"const":"script"},"script":{"type":"string"}}},{"type":"object","required":["type","script_path"],"properties":{"type":{"const":"script_path"},"script_path":{"type":"string"}}}]},"agent_budget":{"type":"integer","minimum":1,"maximum":1024},"args":{},"validate_only":{"type":"boolean"}},"required":[]}"#;
+const PARAMS: &str = r#"{"type":"object","properties":{"source":{"description":"Exactly one workflow source.","oneOf":[{"type":"object","required":["type","name"],"properties":{"type":{"const":"name"},"name":{"type":"string"}}},{"type":"object","required":["type","script"],"properties":{"type":{"const":"script"},"script":{"type":"string"}}},{"type":"object","required":["type","script_path"],"properties":{"type":{"const":"script_path"},"script_path":{"type":"string"}}},{"type":"object","required":["type","resume_from_run_id"],"properties":{"type":{"const":"resume"},"resume_from_run_id":{"type":"string","description":"run id 或名字；脚本和参数沿用原来的，额度不够才传更大的 agent_budget"}}}]},"agent_budget":{"type":"integer","minimum":1,"maximum":1024},"args":{},"validate_only":{"type":"boolean"}},"required":[]}"#;
 
 /// 历史里那份工作流目录的开头。结构化标记：会话里要认出「哪一条 reminder 是
 /// 目录副本」才谈得上判断该不该重注（压缩抹掉旧副本、`/resume` 回放旧版）。
