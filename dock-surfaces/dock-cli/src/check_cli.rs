@@ -202,7 +202,7 @@ async fn check_workflow(
             } else {
                 let _ = writeln!(
                     out,
-                    "  展示说明缺 {} 处（不影响运行；补上流程图和运行卡才读得懂，写法见 dock-harness 技能 references/workflows.md「让人看得懂」）：",
+                    "  展示说明缺 {} 处（不影响运行；补上流程图和运行卡才读得懂，写法见 dock-harness 技能 references/workflows-js.md 的例子）：",
                     hints.len()
                 );
                 for hint in &hints {
@@ -219,7 +219,7 @@ async fn check_workflow(
             let _ = writeln!(out, "✗ 工作流没通过：{e}");
             let _ = writeln!(
                 out,
-                "  按报错改脚本再跑这条命令。Rhai 的坑（`#{{}}` map、保留字、trim 原地改）见 dock-harness 技能 references/workflows.md「方言」。"
+                "  按报错改脚本再跑这条命令。写法见 dock-harness 技能 references/workflows-js.md；老的 .rhai 看 references/workflows.md「方言」。"
             );
             1
         }

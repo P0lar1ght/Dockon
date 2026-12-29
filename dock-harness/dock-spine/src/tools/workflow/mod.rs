@@ -83,6 +83,39 @@ pub fn check_workflow_script(
         .map_err(|e| e.to_string())
 }
 
+/// JS 流程脚本的 `meta`，字段名同 `rhai/outline` 的 `meta`；不是 JS 脚本回 `None`。
+///
+/// JS 脚本没有逐句的流程图（那是照 Rhai 语法树抽的），界面按它画出有哪几步。
+pub fn js_workflow_meta(script: &str) -> Option<Result<serde_json::Value, String>> {
+    if dock_workflow::ScriptLang::of(script) != dock_workflow::ScriptLang::Js {
+        return None;
+    }
+    Some(
+        dock_workflow::extract_meta(script)
+            .map(|meta| {
+                let phases: Vec<_> = meta
+                    .phases
+                    .iter()
+                    .map(|p| {
+                        serde_json::json!({
+                            "title": p.title,
+                            "detail": p.detail.as_deref().unwrap_or_default(),
+                        })
+                    })
+                    .collect();
+                serde_json::json!({
+                    "name": meta.name,
+                    "title": meta.title,
+                    "examples": meta.examples,
+                    "description": meta.description,
+                    "whenToUse": meta.when_to_use,
+                    "phases": phases,
+                })
+            })
+            .map_err(|e| e.to_string()),
+    )
+}
+
 pub fn workflow_detail(name: &str) -> Option<(WorkflowInfo, String)> {
     let cwd = crate::session::cwd::current_cwd();
     let (registry, listings) = registry::workflow_snapshot(Some(&cwd));

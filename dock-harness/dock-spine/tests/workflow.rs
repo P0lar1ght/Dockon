@@ -1913,3 +1913,22 @@ async fn a_role_can_name_its_own_model() {
     );
     assert_ne!(used[2].0.as_deref(), Some("chaep"));
 }
+
+/// 技能里的例子是模型照抄的底子：每一份都要能冒烟通过。
+#[test]
+fn the_examples_in_the_skill_run() {
+    let doc = include_str!("../src/tools/skills/builtin/dock-harness/references/workflows-js.md");
+    let examples: Vec<&str> = doc
+        .split("```js\n")
+        .skip(1)
+        .filter_map(|rest| rest.split("```").next())
+        .filter(|code| code.starts_with("export const meta"))
+        .collect();
+    assert_eq!(examples.len(), 2);
+    for script in examples {
+        for args in [None, Some(serde_json::json!({}))] {
+            dock_spine::check_workflow_script(script, args, None)
+                .unwrap_or_else(|e| panic!("{e}\n{script}"));
+        }
+    }
+}

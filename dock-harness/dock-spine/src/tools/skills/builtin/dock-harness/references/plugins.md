@@ -10,7 +10,7 @@
 | 用户已经有 Claude Code / Codex 的 hooks 配置 | 不用写插件：在 `~/.dock/config.toml` 写 `[hooks] claude_code = true`（或 `codex = true`），`/hooks` 看生效了哪些 |
 | 读写文件、跑命令、抓网页 | 现成工具（`bash` / `read_file` / `web_fetch`），不要包插件 |
 | 一套可复用的做事说明 | 技能（`.dock/skills/<name>/SKILL.md`） |
-| 多个子代理按阶段编排 | 工作流，见 `workflows.md` |
+| 多个子代理按阶段编排 | 工作流，见 `workflows-js.md` |
 | 换人设、工具名单、子代理名册 | Agent 预设，见 `presets.md` |
 | 别的语言写的重能力、要给别的客户端也用 | MCP 服务器，见 `config.md` |
 | 新模型工具 / 斜杠 / 面板 / 状态栏 / 设置卡 | 插件，本技能 |

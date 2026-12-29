@@ -1,4 +1,6 @@
-# 工作流：创作流程与 Rhai 参考
+# 工作流：Rhai 参考（老脚本）
+
+新的工作流写 JS，看 `workflows-js.md`。这份给改已有的 `.rhai` 用。
 
 工作流是确定性的 Rhai 脚本，用 `agent()`、`parallel()`、`phase()`、`complete()` 编排子代理，由 `workflow` 工具跑成一次后台运行。本文件既是创作流程，也是完整语言参考——`workflow` 工具的描述指的就是这里，参考部分对任何脚本都适用，不管它是不是按这个流程写出来的。
 
@@ -229,7 +231,7 @@ try {
 
 ### pause / await_user 在 dock 是「带话收尾」
 
-`pause(kind, message)` 和 `await_user(kind, message)` 都会让 run 以 `<kind>_paused` 状态**结束**，`message` 显示给用户。**dock 没有 resume**——引擎的 journal 不落盘，`workflow` 工具的 `resume` source 一律拒绝。所以：
+`pause(kind, message)` 和 `await_user(kind, message)` 都会让 run 以 `<kind>_paused` 状态停下，`message` 显示给用户。停下、失败的 run 能接着跑（`workflow` 的 `resume`，见 `workflows-js.md`「停了接着跑」）：接着跑时 `await_user` 放行、往下走；`pause` 会在同一处再停一次。所以：
 
 - 把它们当成「缺前提，说清楚为什么停」的收尾，比如上面例子里缺 `args.target`。
 - 不要指望用户「继续」下去，也别写「等用户回答再往下」的门——写了就是把 run 停在那儿再也回不来。需要用户参与就让 run 收尾，把问题写进 `complete()` 或 pause message，让用户带着新参数重跑。
@@ -244,7 +246,7 @@ try {
 
 ## 迭代
 
-改脚本就直接改磁盘上那份 `.rhai`，用 `validate_only: true` 冒烟，再按 `script_path` 或 `/<name>` 起一次新 run。**没有 resume**，所以每次都是完整跑一遍——把有副作用的步骤写成幂等的，或者先查状态再做。
+改脚本就直接改磁盘上那份 `.rhai`，用 `validate_only: true` 冒烟，再按 `script_path` 或 `/<name>` 起一次新 run。改过的脚本是新的一次 run，会完整跑一遍（接着跑只认启动那一刻的脚本）——把有副作用的步骤写成幂等的，或者先查状态再做。
 
 `validate_only` 会校验元数据、编译整个脚本、并执行由你的 args 和 canned host 结果（`success: true` 加一个固定的小 output 对象）选中的**那一条**路径。它能抓到这条路径上的错误，但**不会**枚举分支、不碰真实工具、不证明每个子代理产出都合 schema、也不验证任何外部副作用。所以要用有代表性的 args、护住每一个可选的 agent 结果，冒烟过了之后再问用户要不要真跑。
 
@@ -263,7 +265,7 @@ try {
 - **护住每一个 agent 产出**：`r != () && r.success && r.output.x != ()`。`parallel()` 里失败的槽位是 `()`；作为证据闸门时，要把它们算作「未验证」，而不是悄悄从分母里去掉。
 - **meta 必须是纯字面量**——`let meta = #{...}` 里不能有变量或函数调用。`meta.phases` 的 title 和 `phase()` 调用保持一致，流程图、运行卡、详情页左栏才对得上。
 - **能跑通不等于看得懂。** 脚本没报错，用户看到的却是 `job-0`、`candidate_claims.len() == 0`。交付前跑 `check.sh workflow`，把它列的展示说明补齐。
-- **别把 `pause` 当成可恢复的门**（dock 没有 resume，见上）。
+- **要停下来等用户点头再往下走，用 `await_user`**，不是 `pause`（见上）。
 - **静默截断读起来像全覆盖。** 自己加上限（`MAX_*`）的时候，把丢掉了什么 `log()` 出来。
 - **子代理不会替你守不变式，脚本才会。** 一个被告知「只看 crates/codegen 下面」的扫描员，仍然会把它发现步骤喂给它的任何东西报上来。运行依赖的每一条范围规则，都要写成对 agent 输出的纯 Rhai 检查（一个 filter，或者一个 assert 加 `log()` 记丢弃），不能只写在 prompt 里。
 
@@ -271,7 +273,7 @@ try {
 
 - `/workflow`（或 `/workflow runs`）打开运行看板；Enter 进详情页——左栏是 `meta.phases` 的阶段，右栏是该阶段的子代理行加各自最新一条 `report`。
 - `/workflow stop <name|run_id>`，或者在看板 / `/tasks` 里选中行按 `x`，取消一次在跑的 run 并收掉它的子代理。
-- **没有 pause / resume**，底栏也不列这两个键。
+- 运行面板里没有暂停键；接着跑用 `/workflow resume <名字>`。
 - 用户认的是**会话内唯一的显示名**（`review-changes`、`review-changes-2`），run id 留在内部。
 
 子代理在跑的过程中用 `send_message` 发给父级的话，会立刻进 run 快照（看板那一行的最新上报）和滚动区的卡片给**用户**看，但**不会**中途叫醒主模型；整条 run 的过程上报要等收尾时和结果一起交付。所以别为了「让主线程知道」而加额外的 agent。

@@ -10,7 +10,7 @@ metadata:
 
 你跑在 Dock 里。Dock 是一个本地 agent：内核是 Cordis 插件树，一切能力都是挂在树上的插件——
 工具、斜杠命令、系统提示的每一段、每一步前的提醒、权限门、子代理、工作流引擎都是。用户能扩展的
-四样东西也都是声明式的目录：**Agent 预设**（YAML）、**工作流**（Rhai 脚本）、**插件**（Rhai 脚本）、
+四样东西也都是声明式的目录：**Agent 预设**（YAML）、**工作流**（JS 脚本）、**插件**（Rhai 脚本）、
 **技能**（Markdown）。写对位置、写对格式，热加载就生效，不用改 Dock 的代码。
 
 本文件只做路由和共同规矩。细节在 `references/`，**用到哪份读哪份**，别一次全读。
@@ -26,7 +26,7 @@ metadata:
 | Dock 怎么实现的、某个行为从哪来、为什么系统提示 / 提醒长这样 | `references/architecture.md` |
 | 新建 / 改 Agent 预设、子代理名册、分组、共享状态 | `references/presets.md` |
 | 子代理怎么派、怎么来回说话、组员互发、能力档位 | `references/subagents.md` |
-| 多个子代理按阶段编排成一条可重跑的流程 | `references/workflows.md` |
+| 多个子代理按阶段编排成一条可重跑的流程 | `references/workflows-js.md`（改已有的 `.rhai` 看 `workflows.md`） |
 | 「以后每次 / 不许 / 必须」的硬规矩、新工具 / 斜杠 / 面板 / 状态栏 | `references/plugins.md`（再按它的表读 `references/plugins/*.md`） |
 | 一套可复用的做事说明 | `references/skills.md` |
 
@@ -89,8 +89,8 @@ metadata:
   不要写别的产品的（`Read`、`Edit`、`Bash`）。
 - id 规则：预设 / 工作流 / 技能目录 `[a-z0-9][a-z0-9-]*`；插件 2–32 位、小写字母开头；
   子代理 id 是 ascii slug 或 1–16 个汉字。
-- Rhai 不是 JS：map 是 `#{ }`、空值是 `()`、`try` 只能当语句、`s.trim()` 原地改并返回 `()`。
-  插件看 `references/plugins/rhai-pitfalls.md`，工作流看 `references/workflows.md`「方言」。
-- 工作流没有 resume，`pause` 就是带话收尾；子代理不继承你的上下文，prompt 要自足。
+- 插件用 Rhai，工作流用 JS，别混。Rhai 里 map 是 `#{ }`、空值是 `()`、`try` 只能当语句、`s.trim()` 原地改并返回 `()`。
+  插件看 `references/plugins/rhai-pitfalls.md`，老的 `.rhai` 工作流看 `references/workflows.md`「方言」。
+- 停掉、失败的工作流能接着跑，做完的子代理不重跑；用户没说就别自己接。子代理不继承你的上下文，prompt 要自足。
 - 内置预设（`code` `minimal` `cordis` `warden`）不改安装包：写 `~/.dock/presets/<id>/` 覆盖层，先问用户。
 - 「写进记忆」不等于规矩会被遵守；要保证就写插件钩子。

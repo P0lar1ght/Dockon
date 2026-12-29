@@ -97,32 +97,28 @@ def workflow(root: Path, name: str) -> Path:
         fail(f"工作流名 {name!r} 不合法：小写字母、数字、-")
     if name in ("deep-research", "code-review"):
         fail(f"{name} 是内置工作流的名字，换一个")
-    path = root / "workflows" / f"{name}.rhai"
+    path = root / "workflows" / f"{name}.js"
     write_new(
         path,
-        f"""// 工作流 {name}。参考：dock-harness 技能 references/workflows.md。
+        f"""// 工作流 {name}。参考：dock-harness 技能 references/workflows-js.md。
 // 冒烟：sh check.sh workflow <本文件> --args '{{"target": "src/"}}'
-let meta = #{{
-    name: "{name}",
-    title: "给人看的名字",
-    description: "一句话：这条流程做什么",
-    examples: ["/{name} src/"],
-    phases: [
-        #{{ title: "处理", detail: "这一步做什么，写给没看过脚本的人" }},
-    ],
-}};
-
-let target = if args == () {{ () }} else {{ args.target }};
-if target == () {{ pause("verification", "请传 args.target：要处理的范围。"); }}
-
-phase("处理");
-let r = agent("用 read_file / grep 读 " + target + " 的真实代码，再回答：……。"
-        + "没读过代码之前不要下结论。",
-    #{{ label: "处理员", title: "读代码，回答问题", capability_mode: "read-only" }});
-if r == () || !r.success {{ // @flow 没有拿到结果
-    complete(#{{ status: "failed", summary: "没有拿到结果" }});
+export const meta = {{
+  name: '{name}',
+  title: '给人看的名字',
+  description: '一句话：这条流程做什么',
+  examples: ['/{name} src/'],
+  phases: [{{ title: '处理', detail: '这一步做什么，写给没看过脚本的人' }}],
 }}
-complete(#{{ status: "done", report: r.output }});
+
+const target = args?.target ?? args?.query
+if (!target) return {{ status: 'failed', summary: '请说要处理哪里' }}
+
+phase('处理')
+const report = await agent(
+  `用 read_file / grep 读 ${{target}} 的真实代码，再回答：……。没读过代码之前不要下结论。`,
+  {{ label: '处理员', title: '读代码，回答问题', access: 'read-only' }},
+)
+return {{ status: 'done', report }}
 """,
     )
     return path

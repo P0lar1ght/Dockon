@@ -7,11 +7,30 @@
 - **ctx**：`"workflows"` + `"tools"`
 - **模型工具**：`workflow`（按需；目录 reminder 只要 `use_tool` 可达就照常列出，由自带插件 `listings` 读视图 `workflows` 排进对话）
 
-Grok Rhai 引擎（`dock-orchestration/dock-workflow`）+ 同款 oneshot ack。内置 `deep-research` / `code-review` 脚本在 `dock-harness/dock-spine/src/tools/workflow/workflows/`；磁盘扫描 bundled → 内置 → `{cwd}/.dock/workflows/<name>.rhai` → `~/.dock/workflows/`（同名不覆盖已有）。目录走历史 `<system-reminder>`（`agent/step-start` 槽位 `ORDER_STEP_START_WORKFLOWS=12`，`preamble` 条目（`refresh: changed`）；窗口 token ×4 ×**3%**，与技能共用 `src/prompt/listing.rs`），不再登记系统提示段。同样两道门：**只有主会话拿这一段**（同 `listings: true` 开关），且 `workflow` 工具必须本会话叫得动才发：在工具表上，或按需且经 `use_tool` 可达（`Tools::reachable_on`）。每个目录项登记 slash extra（`kind: tool`，`text=workflow`；不可盖 `RESERVED_SLASH` / `/skills`）：斜杠表是全局的，列所有扫过的项目里的工作流（同名按项目目录排序取第一个；在别的项目里按会报找不到），第一次扫到新项目、重扫时都先注销上一轮登记的再登。`/name` 与 `/workflow <name>` 在会话里开一轮、直接跑 `workflow`，不经模型（`PreStep::command`，见 `CLI.md`「斜杠」）：运行卡挂在这次调用上。`tools/execute` 路径靠近 workflows 目录时重扫那个项目、补斜杠；目录每个项目（`{cwd}`）各冻结一份，冻结之后才有的工作流在视图 `workflows` 的 `added` 里，自带插件 `listings` 下一步追加一条「新增工作流」（条目 `workflows.added`，尾部），只发历史里还没列过的，每一页各自知道，压缩吃掉了就补。`code` / `cordis` 允许名单含 `workflow`。普通 `register`；`code` / `cordis` 的 `on_demand_tools` 把它设成按需（不进 sampler），目录点了名，模型按精确名 `search_tool` 一次拿 schema 再经 `use_tool` 启动。
+引擎在 `dock-orchestration/dock-workflow`，两种脚本语言共用一套宿主接口：**JS**（QuickJS，`src/js/`，新脚本都写它）和 **Rhai**（派生自 grok，内置的两份还是它）。看第一条语句认语言（`export const meta` / `let meta`），后缀要对得上（`.js` / `.rhai`）。内置 `deep-research` / `code-review` 脚本在 `dock-harness/dock-spine/src/tools/workflow/workflows/`；磁盘扫描 bundled → 内置 → `{cwd}/.dock/workflows/<name>.rhai` → `~/.dock/workflows/`（同名不覆盖已有）。目录走历史 `<system-reminder>`（`agent/step-start` 槽位 `ORDER_STEP_START_WORKFLOWS=12`，`preamble` 条目（`refresh: changed`）；窗口 token ×4 ×**3%**，与技能共用 `src/prompt/listing.rs`），不再登记系统提示段。同样两道门：**只有主会话拿这一段**（同 `listings: true` 开关），且 `workflow` 工具必须本会话叫得动才发：在工具表上，或按需且经 `use_tool` 可达（`Tools::reachable_on`）。每个目录项登记 slash extra（`kind: tool`，`text=workflow`；不可盖 `RESERVED_SLASH` / `/skills`）：斜杠表是全局的，列所有扫过的项目里的工作流（同名按项目目录排序取第一个；在别的项目里按会报找不到），第一次扫到新项目、重扫时都先注销上一轮登记的再登。`/name` 与 `/workflow <name>` 在会话里开一轮、直接跑 `workflow`，不经模型（`PreStep::command`，见 `CLI.md`「斜杠」）：运行卡挂在这次调用上。`tools/execute` 路径靠近 workflows 目录时重扫那个项目、补斜杠；目录每个项目（`{cwd}`）各冻结一份，冻结之后才有的工作流在视图 `workflows` 的 `added` 里，自带插件 `listings` 下一步追加一条「新增工作流」（条目 `workflows.added`，尾部），只发历史里还没列过的，每一页各自知道，压缩吃掉了就补。`code` / `cordis` 允许名单含 `workflow`。普通 `register`；`code` / `cordis` 的 `on_demand_tools` 把它设成按需（不进 sampler），目录点了名，模型按精确名 `search_tool` 一次拿 schema 再经 `use_tool` 启动。
 
-创作手册是内置技能 **`dock-harness`** 的 `references/workflows.md`（`src/tools/skills/builtin/dock-harness/`，编译期嵌入、启动物化到 `$DOCK_HOME/bundled/skills/`）：脚本形状、方言、host API、dock 与 grok 的差异、踩过的坑都在那一份，`workflow` 工具的描述直接指着它。改了这里的行为就同步改它——工具描述让模型「动手前先读」，那份读物过期就是在教错。用户敲 `/create-workflow` 走同一份。
+创作手册是内置技能 **`dock-harness`** 的 `references/workflows-js.md`（Rhai 是 `workflows.md`）（`src/tools/skills/builtin/dock-harness/`，编译期嵌入、启动物化到 `$DOCK_HOME/bundled/skills/`）：脚本形状、方言、host API、dock 与 grok 的差异、踩过的坑都在那一份，`workflow` 工具的描述直接指着它。改了这里的行为就同步改它——工具描述让模型「动手前先读」，那份读物过期就是在教错。用户敲 `/create-workflow` 走同一份。
 
-`source` 只有三种：`name` / `script` / `script_path`。**没有 `resume`**——引擎的 journal 不落盘（见本文末尾），所以那条分支只会回一个错，工具 schema 里也不再登记它。
+`source` 四种：`name` / `script` / `script_path` / `resume`（见「断了接着跑」）。
+
+### JS 引擎（`dock-workflow/src/js/`）
+
+- 脚本能用的全在 `prelude.js`：`agent` `parallel` `pipeline` `phase` `log` `pause` `budget` `writeScratch` `readScratch` `args`。它们包着 Rust 递进来的几个原语，原语脚本拿不到。
+- `agent()` 是真的 Promise，几条链并着走。没做成抛 `AgentError`；`parallel` / `pipeline` 里变 `null` 并留日志，**脚本自己的错照样抛**，不会变成一堆 `null` 的「成功」。
+- 没有文件、命令、网络、时间、随机数：只会指挥 agent，才能照着重走一遍。
+- 死循环、内存由引擎叫停；漏写 `await` 会报错。额度用完时在跑的先跑完、存下，再收场。
+- 冒烟（`validate_only`）的假结果照 `schema` 造。
+- 流程图是照 Rhai 语法树抽的，JS 脚本在界面上只画 `meta.phases` 那几步。
+
+### 断了接着跑
+
+每条 run 在会话目录留 `workflows/<run id>/`：`run.json`（脚本、参数、额度、结局）和 `calls.jsonl`（做完的调用）。`resume_from_run_id` 收 run id 或名字，脚本从头重走，做完的直接用存下的结果。
+
+- **怎么认同一次调用**：JS 按内容认（同样的请求、第几次发，`saved.rs`），因为并着跑的先后每次不同；Rhai 按序号认（`journal.rs`），它的 `parallel` 要整批做完才记。
+- **没做成的重跑**，而且它重跑完之后才起的也重跑（JS）：它们当时看到的可能是失败留下的样子。
+- 额度按整条 run 累计；scratch 目录沿用原来的。
+- 上一趟派出的子代理没收干净之前不许接（按 run id 收，会误伤新的）。
+- 会话不落盘（旁问页）就不记，接不上。
 
 ### Host（`src/tools/workflow/host.rs`）
 
@@ -55,7 +74,7 @@ workflow 子代理有两条会通到主线程的路，**都被按 owner 拦住�
 
 子代理发给父级的消息立刻进两处给**用户**看的通道：run 快照（overlay 那一行的 `latest_report` + 进度流）和滚动区 `LogEvent::Notice` 卡片。`Notice` **不进** `model_history`，所以看得见不等于叫醒主模型。run 收尾时**一条** `WorkflowDone` 信箱带着最终结果与全部过程上报（按发生顺序、每条截断到 600 字、最多 64 条，丢掉的在通知里如实报数）叫醒主线程，兑现工具描述里「完成后会自动汇报」；滚动区另有一张收尾卡。带的是**每一条**上报而不是每行的 `latest_report`——后者是覆盖写的，同一个孩子报第二次就把第一次挤掉了。每条上报署的是行上的 label（`调研员-1`），不是子代理 UUID。
 
-scratch 在 `~/.dock/scratch/<run_id>-<进程标记>/`：run id 是**会话内**序号（`wf_1`、`wf_2`…），两个 dock 同时开着会各自从 `wf_1` 起，光按 run id 建目录会让两次无关的 run 共用一个 scratch（互相读到对方的 `report.md`，配额也算在一起）。旧目录不自动删——那个路径是当着用户面给出去的。文件名必须是单个相对路径组件、拒符号链接、64 文件 / 单文件 10MB / 总量 64MB 配额、先写临时文件再 rename，读写都在 `spawn_blocking` 里。`render_template` 与 `git_diff_since` 返回 `Unsupported`（dock 没有模板表；仓库读写走 bash 权限门）。
+scratch 在 `~/.dock/scratch/<run_id>/`：run id 自带随机段（`wf_3f9a1c2b`），两个 dock 同时开着也不会撞。旧目录不自动删——那个路径是当着用户面给出去的。文件名必须是单个相对路径组件、拒符号链接、64 文件 / 单文件 10MB / 总量 64MB 配额、先写临时文件再 rename，读写都在 `spawn_blocking` 里。`render_template` 与 `git_diff_since` 返回 `Unsupported`（dock 没有模板表；仓库读写走 bash 权限门）。
 
 快照表只留最近 32 条**已结束**的 run（活跃的一条不动）：`WorkflowState` 活得和进程一样久，不淘汰的话跑一整天的会话会把每次 run 的上报和日志都攒着。被淘汰的 run 停不了也查不到。
 
@@ -122,4 +141,4 @@ run 归**起它的那一页**（工具调用时的 `exec_ctx`；桌面端每个�
 
 子代理归到哪一阶段：先看 `agent(phase:)`，没写就回退到脚本当时 `phase()` 的那一段。两者都没有的才落到末尾的「其它」；脚本完全没声明阶段时左栏整个收掉。
 
-**没有 pause/resume**，底栏不列这两个键。两条都卡在引擎上：`Paused` 只能由脚本自己发起（`dock-orchestration/dock-workflow` 的 `engine.rs` 把 `pause()` / `needs_input()` 翻成 `ControlToken::Pause`），host 侧只有取消，没有「按一下停在这儿」；resume 要把 `Journal::new(Some(path))` 落盘再 `Journal::load` 回来，那是一份新的落盘格式。引擎是冻结副本，不为本仓需求改。
+**没有「按一下停在这儿」**：停下只能由脚本自己发起（`pause()`）或整条停掉，两种都能接着跑（`/workflow resume <名字>`）。运行面板的底栏还没有接着跑的键。
