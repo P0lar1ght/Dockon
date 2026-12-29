@@ -427,6 +427,13 @@ export interface WorkflowRun {
   durationMs: number;
   agentBudget: number;
   agentsUsed: number;
+  /** token 上限和已经用掉的（输入 + 输出，命中缓存的也算）；老网关不报是 0。 */
+  tokenBudget: number;
+  tokensUsed: number;
+  /** 没做完、能接着跑（`workflow/resume`）。 */
+  resumable: boolean;
+  /** 是到了上限才停下的：接着跑会再给一倍。 */
+  outOfBudget: boolean;
   agents: WorkflowAgentRow[];
   /** 脚本 `log()` 的最近几条，新的在后。 */
   logs: string[];
@@ -525,6 +532,10 @@ export function parseWorkflowRun(raw: Record<string, unknown>): WorkflowRun | nu
     durationMs: num(raw.durationMs),
     agentBudget: num(raw.agentBudget),
     agentsUsed: num(raw.agentsUsed),
+    tokenBudget: num(raw.tokenBudget),
+    tokensUsed: num(raw.tokensUsed),
+    resumable: raw.resumable === true,
+    outOfBudget: raw.outOfBudget === true,
     agents,
     logs: (Array.isArray(raw.logs) ? raw.logs : []).map(str),
     result: str(raw.result) || null,

@@ -25,7 +25,7 @@ pub enum WorkflowSource {
     },
     Resume {
         #[schemars(
-            description = "Resume a run of this session that was stopped, paused, failed, or cut off when Dock exited, by run id or name. It keeps its original script and args; agents that finished return their saved results. A budget-limited run needs a higher `agent_budget`."
+            description = "Resume a run of this session that was stopped, paused, failed, or cut off when Dock exited, by run id or name. It keeps its original script and args; agents that finished return their saved results. A run that hit a budget gets as much again unless `agent_budget` / `token_budget` is given."
         )]
         resume_from_run_id: String,
     },
@@ -44,6 +44,13 @@ pub struct WorkflowToolInput {
         description = "Absolute cumulative cap on logical child-agent calls for this run. Every agent() and every parallel() item consumes one slot; schema retries do not. Defaults to 128 and may be set from 1 through 1,024. A panel that would exceed the remaining budget is rejected before any of its children launch."
     )]
     pub agent_budget: Option<u64>,
+
+    #[serde(default)]
+    #[schemars(
+        range(min = 1),
+        description = "Cap on tokens (input + output, cache hits included) for this run. At the cap no new agent starts, running ones finish, and the run pauses for the user. Defaults to 10,000,000."
+    )]
+    pub token_budget: Option<u64>,
 
     #[serde(default)]
     #[schemars(
@@ -71,6 +78,8 @@ struct WorkflowToolInputWire {
     source: Option<serde_json::Value>,
     #[serde(default)]
     agent_budget: Option<u64>,
+    #[serde(default)]
+    token_budget: Option<u64>,
     #[serde(default)]
     args: Option<serde_json::Value>,
     #[serde(default)]
@@ -141,6 +150,7 @@ impl<'de> serde::Deserialize<'de> for WorkflowToolInput {
         Ok(Self {
             source,
             agent_budget: wire.agent_budget,
+            token_budget: wire.token_budget,
             args: wire.args.and_then(args_from_value),
             validate_only: wire.validate_only,
             model: nonblank(wire.model).map(|m| m.trim().to_string()),
@@ -226,6 +236,9 @@ impl WorkflowToolInput {
                     Self::MAX_AGENT_BUDGET
                 ));
             }
+        }
+        if self.token_budget == Some(0) {
+            return Err("`token_budget` must be a positive integer".into());
         }
         let value = match &self.source {
             WorkflowSource::Name { name } => name,

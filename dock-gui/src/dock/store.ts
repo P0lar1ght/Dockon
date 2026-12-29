@@ -695,7 +695,7 @@ export class DockStore {
   /** 停下一条在跑的后台任务；停下后 Dock 推 `job/updated`。 */
   killJob = (threadId: string, jobId: string) => this.client.call("job/kill", { threadId, jobId }).catch(this.fail);
 
-  /** 开着的会话铺一次工作流 run 的现状。旧 Dock 没有这个方法就当没有 run。 */
+  /** 铺一次工作流 run 的现状。旧 Dock 没有这个方法、不认关着的会话，就当没有 run。 */
   private async loadWorkflows(id: string) {
     if (!this.client.capabilities.workflows) return;
     try {
@@ -863,6 +863,8 @@ export class DockStore {
     }
     if (open)
       await Promise.all([this.loadEnv(id), this.loadSubagents(id), this.loadWorkflows(id), this.loadJobs(id), this.loadTurnChanges(id)]);
+    // 关着的会话也要看得到断在半路的工作流：Dock 从会话目录里读。
+    else await this.loadWorkflows(id);
   }
 
   private async loadEnv(id: string) {
@@ -1759,6 +1761,16 @@ export class DockStore {
 
   /** 停下一条在跑的工作流 run（连同它派的子代理）。 */
   stopWorkflow = (threadId: string, runId: string) => this.client.call("workflow/stop", { threadId, runId }).catch(this.fail);
+
+  /** 接着跑一条没做完的 run（关着的会话先开页）；起不了的原因照网关说的提示。 */
+  resumeWorkflow = async (threadId: string, runId: string) => {
+    try {
+      if (!this.isOpen(threadId)) await this.ensureOpen(threadId);
+      await this.client.call("workflow/resume", { threadId, runId });
+    } catch (e) {
+      this.fail(e);
+    }
+  };
 
   /** 网关认不认插话（`turnSteer`）：旧版 Dock 的 turn/steer 是停掉再发，不给「立即插话」。 */
   canSteer = () => !!this.client.capabilities.turnSteer;

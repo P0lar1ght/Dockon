@@ -14,7 +14,7 @@ type LoopNode = Extract<FlowNode, { type: "loop" }>;
 /** 日志不算步骤：只在「判断细节」里当旁注。 */
 export const significant = (node: FlowNode) => node.type !== "log";
 
-/** 走到这一步 run 就收尾了。Dock 没有 resume：`await_user` 和 `pause` 一样带话收尾。 */
+/** 走到这一步 run 就停了。`pause` 停下等人，接着跑时从它后面走。 */
 export function isTerminal(node: FlowNode): boolean {
   return node.type === "finish" || node.type === "stop" || node.type === "gate";
 }

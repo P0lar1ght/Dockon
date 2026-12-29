@@ -79,7 +79,7 @@ return {
 | `phase(标题)` / `log(…)` | 换到下一步 / 给用户报一行进度（不进模型上下文） |
 | `args` | 启动时给的参数，没给是 `{}`。`/名字 一段话` 时是 `{ query, objective }` |
 | `await pause(要说的话)` | 停下来等用户；用户让接着跑时从这一句往下走 |
-| `await budget()` | `{ total, spent, remaining }`，子代理调用次数 |
+| `await budget()` | `{ total, spent, remaining, tokens: { total, spent, remaining } }`：子代理调用次数，和整条 run 的 token |
 | `await writeScratch(名, 内容)` / `readScratch(名)` | 写 / 读这条 run 自己的草稿文件，前者返回绝对路径。报告写这儿 |
 | `return 结果` | 收尾。界面认 `status` `summary` `path` `report`；大块结构化数据放 `data`，只给界面，不进对话 |
 
@@ -97,9 +97,17 @@ return {
 
 写错选项名会直接报错。
 
+## 界面上的流程图
+
+插件页和运行卡的「看流程」是拿假结果把脚本走几遍画出来的：派了谁、哪些同时跑、哪几步在重复、交回空清单或没给参数时在哪儿就结束。要画得好看：
+
+- `label` 写成「角色-区别」，`title` 说它在做什么，`meta.phases` 每步写 `detail`；`dock check workflow` 会列出缺在哪一行。
+- `schema` 里给顶层和字段写 `title`：图上「交出什么」和提示词里的占位都用它。
+- 参数给默认值（`args?.files ?? []`）。直接 `args.files.map(…)` 在没给参数时会报错，图也就到那儿为止。
+
 ## 停了接着跑
 
-做完的子代理结果都存在会话目录里。停掉、失败、额度用完、Dock 退出，都能接着跑：`workflow` 传 `{ source: { type: "resume", resume_from_run_id: "<run id 或名字>" } }`，或用户敲 `/workflow resume <名字>`。额度用完的要给更大的 `agent_budget`；被限流的可以给 `model` 换一个，只影响还没做的。
+做完的子代理结果都存在会话目录里。停掉、失败、到了上限、Dock 退出，都能接着跑：`workflow` 传 `{ source: { type: "resume", resume_from_run_id: "<run id 或名字>" } }`，或用户敲 `/workflow resume <名字>`。到上限停下的自动再给一倍，想自己定就传 `agent_budget` / `token_budget`；被限流的可以给 `model` 换一个，只影响还没做的。桌面端的运行卡上也有「接着跑」。
 
 - 脚本从头再走一遍，已经做完的那几个直接用存下的结果，不重新花钱。
 - 没做成的会重跑；它重跑之后才起的那些也重跑，因为它们当时看到的可能是失败的样子。
@@ -115,7 +123,8 @@ return {
 - **能用 `pipeline` 就别用两个 `parallel`**：两个 `parallel` 中间，快的都在等最慢的那个。只有后一步真的要看到前一步的全部结果（去重、排序）才隔开。
 - **子代理看不到这场对话**，也看不到别的子代理。任务写完整：目标、范围、要交什么。
 - **别信「没发现问题」**：在任务里要求先读真实代码；要紧的结论另派一个去证伪。
-- **循环要有头**：反复找的那种，记住见过的，连着两轮没有新的就停，并看一眼 `budget()`。
+- **循环要有头**：反复找的那种，记住见过的，连着两轮没有新的就停，再加一个最多几轮，并看一眼 `budget()`。每轮都有新的时它会一直跑：真跑过一条 9 分钟起了 35 个、用了 340 万 token 还没停。
+- **起 run 时按任务给 `token_budget`**：默认 1000 万是兜底，到了会停下来问用户，做完的不丢。上面那条平均一个子代理约 10 万，照个数估；不打算让它一直跑的，给小一点。
 
 ```js
 export const meta = { name: 'hunt', title: '反复找', description: '找到连着两轮没有新的为止' }

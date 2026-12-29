@@ -42,7 +42,7 @@ dock-harness/                Harness：agent 循环 + 提示词 / 上下文工�
   dock-web/                  联网引擎（取网页、多来源搜索、SSRF 策略）；spine 的 tools/web.rs 接成 `web_fetch` / `web_search`，插件的 http_request 用同一份 SSRF
   dock-mcp/                  MCP 客户端引擎（协议、三种传输、OAuth、elicitation、tools/call）；spine 的 tools/mcp 接成 `mcp-client`
 dock-orchestration/          Orchestrator + Triggers：多会话控制面（机制），策略用 Rhai 写
-  dock-workflow/             Rhai 工作流引擎（派生自 grok-build xai-workflow，见其 README）；宿主在 dock-spine 的 tools/workflow
+  dock-workflow/             工作流引擎：JS（QuickJS）和 Rhai（派生自 grok-build xai-workflow，见其 README）；宿主在 dock-spine 的 tools/workflow
   dock-triggers/             定时任务引擎（六种触发、schedules.json、跨进程认领）；spine 的 tools/cron.rs 挂成 "cron"
   dock-orchestrator/         多会话原语（起会话、发消息、列 / 停会话树、并发排队）+ Rhai host.session_* + 模型工具 project_task；插件 crate，dock-cli 挂
 dock-integrations/           集成：独立进程的 MCP 服务（`dock mcp <名>` 拉起，按 MCP 接进来；spine 不链接）

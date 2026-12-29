@@ -83,37 +83,13 @@ pub fn check_workflow_script(
         .map_err(|e| e.to_string())
 }
 
-/// JS 流程脚本的 `meta`，字段名同 `rhai/outline` 的 `meta`；不是 JS 脚本回 `None`。
-///
-/// JS 脚本没有逐句的流程图（那是照 Rhai 语法树抽的），界面按它画出有哪几步。
-pub fn js_workflow_meta(script: &str) -> Option<Result<serde_json::Value, String>> {
-    if dock_workflow::ScriptLang::of(script) != dock_workflow::ScriptLang::Js {
-        return None;
-    }
-    Some(
-        dock_workflow::extract_meta(script)
-            .map(|meta| {
-                let phases: Vec<_> = meta
-                    .phases
-                    .iter()
-                    .map(|p| {
-                        serde_json::json!({
-                            "title": p.title,
-                            "detail": p.detail.as_deref().unwrap_or_default(),
-                        })
-                    })
-                    .collect();
-                serde_json::json!({
-                    "name": meta.name,
-                    "title": meta.title,
-                    "examples": meta.examples,
-                    "description": meta.description,
-                    "whenToUse": meta.when_to_use,
-                    "phases": phases,
-                })
-            })
-            .map_err(|e| e.to_string()),
-    )
+/// JS 流程脚本的流程图 `{ meta, nodes }`，样子同 `rhai/outline`；不是 JS 脚本回 `None`。
+/// 是对着假结果走一遍记下来的（不真起子代理）；给了 `args` 就照那次的参数走。
+pub fn js_workflow_outline(
+    script: &str,
+    args: Option<&serde_json::Value>,
+) -> Option<Result<serde_json::Value, String>> {
+    dock_workflow::outline_js(script, args).map(|drawn| drawn.map_err(|e| e.to_string()))
 }
 
 pub fn workflow_detail(name: &str) -> Option<(WorkflowInfo, String)> {
@@ -174,6 +150,51 @@ impl Workflows {
 
     pub fn catalog(&self) -> Vec<WorkflowInfo> {
         scan_catalog().into_iter().map(WorkflowInfo::from).collect()
+    }
+
+    /// 会话目录 `session` 里记着、进程里已经没有了的 run（Dock 重启过），先起的在前。
+    /// `page` 是它现在开在哪一页，关着的给空串。
+    pub fn saved_runs(&self, session: &Path, page: &str) -> Vec<WorkflowRunSnap> {
+        drain::saved_runs(&self.state, session, page)
+    }
+
+    /// 接着跑 `page` 上一条没做完的 run（id 或名字），不经模型。交回 run id。
+    pub async fn resume(&self, page: Context, needle: &str) -> Result<String, String> {
+        let input = serde_json::json!({
+            "source": { "type": "resume", "resume_from_run_id": needle }
+        });
+        let ack = self
+            .launch(grok_tool::WorkflowLaunchRequest {
+                input: serde_json::from_value(input).map_err(|e| e.to_string())?,
+                cwd: crate::session::cwd::session_cwd(&page),
+                page: Some(page),
+                tool_call_id: None,
+            })
+            .await
+            .map_err(|(_, detail)| detail.to_string())?;
+        render_ack(ack)
+            .map(|out| out.run_id)
+            .map_err(|(_, detail)| detail)
+    }
+
+    /// 交给后台起一条，等到「起了」或「起不了」。
+    async fn launch(
+        &self,
+        request: grok_tool::WorkflowLaunchRequest,
+    ) -> Result<grok_tool::WorkflowLaunchAck, (&'static str, &'static str)> {
+        let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+        self.handle.0.send((request, ack_tx)).map_err(|_| {
+            (
+                "workflow_channel_closed",
+                "the session may be shutting down",
+            )
+        })?;
+        ack_rx.await.map_err(|_| {
+            (
+                "workflow_launch_no_ack",
+                "the session dropped the launch channel before answering",
+            )
+        })
     }
 
     /// 停掉一次运行中的 run。`needle` 可以是 run id，也可以是显示名。
@@ -404,14 +425,15 @@ fn walk_json_strings(v: &serde_json::Value, out: &mut Vec<PathBuf>) {
 const DESC: &str = "启动工作流：一段脚本（JS，或老的 Rhai），把子代理编排成一次后台运行。\
 source 只能有一个：已注册 name、内联 script、script_path，或 resume（接着跑一条停下 / 失败 / \
 Dock 退出时没跑完的 run，做完的子代理直接用存下的结果）。\
-可选 args（绑到脚本 args）和 agent_budget（子代理调用上限，默认 128，最大 1024）。\
+可选 args（绑到脚本 args）、agent_budget（子代理调用上限，默认 128，最大 1024）和 \
+token_budget（整条 run 的 token 上限，默认 1000 万；到了停下来问用户，不丢已做完的）。\
 调用立即返回；进度看 /workflow runs，完成后会自动汇报，不要轮询 job。\
 **动手写或改脚本之前先读 `dock-harness` 技能的 references/workflows-js.md**（新脚本都用 JS；\
 改已有的 .rhai 读 references/workflows.md）：脚本形状、能用的函数、保存位置和限制都在那儿。\
 validate_only: true 只做冒烟检查（元数据、编译、一条 canned-host 路径），不证明每个分支或真实工具可用。\
 停一次在跑的 run 让用户走 /workflow stop <name>。";
 
-const PARAMS: &str = r#"{"type":"object","properties":{"source":{"description":"Exactly one workflow source.","oneOf":[{"type":"object","required":["type","name"],"properties":{"type":{"const":"name"},"name":{"type":"string"}}},{"type":"object","required":["type","script"],"properties":{"type":{"const":"script"},"script":{"type":"string"}}},{"type":"object","required":["type","script_path"],"properties":{"type":{"const":"script_path"},"script_path":{"type":"string"}}},{"type":"object","required":["type","resume_from_run_id"],"properties":{"type":{"const":"resume"},"resume_from_run_id":{"type":"string","description":"run id 或名字；脚本和参数沿用原来的，额度不够才传更大的 agent_budget"}}}]},"agent_budget":{"type":"integer","minimum":1,"maximum":1024},"args":{},"validate_only":{"type":"boolean"},"model":{"type":"string","description":"这条 run 里 agent() 没点名模型的都用它（「可选模型」里的 id）；接着跑时给，就换给还没做的那些"}},"required":[]}"#;
+const PARAMS: &str = r#"{"type":"object","properties":{"source":{"description":"Exactly one workflow source.","oneOf":[{"type":"object","required":["type","name"],"properties":{"type":{"const":"name"},"name":{"type":"string"}}},{"type":"object","required":["type","script"],"properties":{"type":{"const":"script"},"script":{"type":"string"}}},{"type":"object","required":["type","script_path"],"properties":{"type":{"const":"script_path"},"script_path":{"type":"string"}}},{"type":"object","required":["type","resume_from_run_id"],"properties":{"type":{"const":"resume"},"resume_from_run_id":{"type":"string","description":"run id 或名字；脚本和参数沿用原来的；到上限停下的自动再给一倍，想自己定才传 agent_budget / token_budget"}}}]},"agent_budget":{"type":"integer","minimum":1,"maximum":1024},"token_budget":{"type":"integer","minimum":1,"description":"整条 run 最多用多少 token（输入 + 输出，命中缓存的也算）。反复找、一口气起很多个的，按任务给小一点"},"args":{},"validate_only":{"type":"boolean"},"model":{"type":"string","description":"这条 run 里 agent() 没点名模型的都用它（「可选模型」里的 id）；接着跑时给，就换给还没做的那些"}},"required":[]}"#;
 
 /// 历史里那份工作流目录的开头。结构化标记：会话里要认出「哪一条 reminder 是
 /// 目录副本」才谈得上判断该不该重注（压缩抹掉旧副本、`/resume` 回放旧版）。
@@ -571,27 +593,15 @@ async fn run_workflow_tool(ctx: &cordis::Context, call: ToolCall) -> ToolResult 
             "Error: workflow_not_available: workflows is not mounted",
         );
     };
-    let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
-    if wf
-        .handle
-        .0
-        .send((
-            grok_tool::WorkflowLaunchRequest {
-                input,
-                cwd: crate::session::cwd::current_cwd(),
-                page: crate::tools::registry::exec_ctx(),
-                tool_call_id: Some(call.id.clone()),
-            },
-            ack_tx,
-        ))
-        .is_err()
-    {
-        return tool_result(
-            call,
-            "Error: workflow_channel_closed: the session may be shutting down",
-        );
-    }
-    match ack_rx.await {
+    let launched = wf
+        .launch(grok_tool::WorkflowLaunchRequest {
+            input,
+            cwd: crate::session::cwd::current_cwd(),
+            page: crate::tools::registry::exec_ctx(),
+            tool_call_id: Some(call.id.clone()),
+        })
+        .await;
+    match launched {
         Ok(ack) => match render_ack(ack) {
             Ok(out) => tool_result(
                 call,
@@ -599,10 +609,7 @@ async fn run_workflow_tool(ctx: &cordis::Context, call: ToolCall) -> ToolResult 
             ),
             Err((code, detail)) => tool_result(call, format!("Error: {code}: {detail}")),
         },
-        Err(_) => tool_result(
-            call,
-            "Error: workflow_launch_no_ack: the session dropped the launch channel before answering",
-        ),
+        Err((code, detail)) => tool_result(call, format!("Error: {code}: {detail}")),
     }
 }
 

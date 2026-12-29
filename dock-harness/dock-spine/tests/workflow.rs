@@ -206,11 +206,15 @@ async fn agent_budget_blocks_the_second_agent() {
     let run_id = launch(&h, TWO_AGENTS, 1).await;
     let run = wait_terminal(&h, &run_id).await;
 
-    assert_eq!(run.status, "failed", "预算耗尽的 run 不该跑完：{run:?}");
+    // 停下来问用户，不算失败。
+    assert_eq!(
+        run.status, "budget_paused",
+        "预算耗尽的 run 不该跑完：{run:?}"
+    );
     let message = run.pause_message.unwrap_or_default();
     assert!(
-        message.contains("budget"),
-        "失败原因要说清是预算：{message}"
+        message.contains("子代理次数到上限（1）"),
+        "停下的原因要说清是预算：{message}"
     );
     assert_eq!(run.agent_budget, 1);
     assert_eq!(run.agents_used, 1, "被拒的那次不记账");
@@ -1627,11 +1631,14 @@ impl Script {
     }
 }
 
+/// [`Script`] 每次采样报这么多 token。
+const TOKENS_PER_CALL: u64 = 1_000;
+
 impl Sampler for Script {
     fn sample<'a>(
         &'a self,
         request: PromptRequest,
-        _on_delta: Box<dyn FnMut(StreamDelta) + Send + 'a>,
+        mut on_delta: Box<dyn FnMut(StreamDelta) + Send + 'a>,
     ) -> BoxFuture<'a, LlmOutput> {
         Box::pin(async move {
             let prompt = last_user(&request.history);
@@ -1641,6 +1648,16 @@ impl Sampler for Script {
             if self.stuck.lock().unwrap().contains(&task) {
                 std::future::pending::<()>().await;
             }
+            on_delta(StreamDelta::Usage {
+                tokens: dock_base::usage::TokenUsage {
+                    prompt_tokens: TOKENS_PER_CALL - 100,
+                    completion_tokens: 100,
+                    ..Default::default()
+                },
+                official: true,
+                model: "m".into(),
+                cost_usd_ticks: None,
+            });
             LlmOutput {
                 text: format!("做完 {task}"),
                 ..LlmOutput::default()
@@ -1764,14 +1781,15 @@ async fn a_run_cut_off_by_a_restart_can_be_continued() {
             .join("workflows")
             .join(&run_id)
     };
-    for file in ["run.json", "calls.jsonl"] {
+    for file in ["run.json", "calls.jsonl", "view.json"] {
         std::fs::copy(run_dir(&sessions).join(file), kept.path().join(file)).unwrap();
     }
-    // 断电时记录里还写着在跑。
-    let record = std::fs::read_to_string(kept.path().join("run.json")).unwrap();
-    let record = record.replace("\"status\": \"cancelled\"", "\"status\": \"active\"");
-    assert!(record.contains("\"status\": \"active\""));
-    std::fs::write(kept.path().join("run.json"), record).unwrap();
+    // 断电时还没有结局。
+    let record = std::fs::read(kept.path().join("run.json")).unwrap();
+    let mut record: serde_json::Value = serde_json::from_slice(&record).unwrap();
+    let outcome = record.as_object_mut().unwrap().remove("outcome");
+    assert_eq!(outcome.unwrap()["outcome"], "cancelled");
+    std::fs::write(kept.path().join("run.json"), record.to_string()).unwrap();
     drop(sessions);
     drop(h);
 
@@ -1779,16 +1797,122 @@ async fn a_run_cut_off_by_a_restart_can_be_continued() {
     let sessions = h.root.require::<Sessions>(SESSIONS).unwrap();
     sessions.attach_disk();
     std::fs::create_dir_all(run_dir(&sessions)).unwrap();
-    for file in ["run.json", "calls.jsonl"] {
+    for file in ["run.json", "calls.jsonl", "view.json"] {
         std::fs::copy(kept.path().join(file), run_dir(&sessions).join(file)).unwrap();
     }
     assert!(wf_run(&h, &run_id).is_none(), "新进程里没有它");
+    // 界面照记录画：做完的还在，说得出为什么停、能接着跑，还挂在原来那次调用上。
+    let workflows = h.root.require::<Workflows>(WORKFLOWS).unwrap();
+    let session = sessions.existing_session_dir().unwrap();
+    let saved = workflows.saved_runs(&session, "main").remove(0);
+    assert_eq!((saved.run_id.as_str(), saved.resumable), (&*run_id, true));
+    assert_eq!(saved.tool_call_id.as_deref(), Some("wf"));
+    let why = saved.pause_message.as_deref().unwrap();
+    assert!(why.contains("Dock 退出"), "{why}");
+    let done = saved.agents.iter().filter(|a| a.state == "done").count();
+    assert_eq!(done, 3, "{:?}", saved.agents);
+    assert!(saved.agents.iter().all(|a| a.state != "running"));
+    assert_eq!(saved.phases[0].0, "读");
+    // 终端和桌面端同时开着：别的 Dock 正在跑它（锁在它手上），这边不许再跑一份。
+    let lock = std::fs::File::create(run_dir(&sessions).join("lock")).unwrap();
+    lock.try_lock().unwrap();
+    let elsewhere = workflows.saved_runs(&session, "main").remove(0);
+    assert!(!elsewhere.resumable);
+    let refused = call_workflow(&h, resume_args("js-probe")).await;
+    for said in [elsewhere.pause_message.as_deref().unwrap(), &refused] {
+        assert!(said.contains("另一个 Dock"), "{said}");
+    }
+    drop(lock);
     // 用户记得的是名字，不是 id。
     let ack = call_workflow(&h, resume_args("js-probe")).await;
     assert!(ack.contains(&run_id), "{ack}");
     let run = wait_terminal(&h, &run_id).await;
     assert_eq!(run.status, "complete", "{run:?}");
     assert_eq!(script.take_asked(), ["审 b"]);
+    assert!(run.revision > saved.revision, "界面要认它比停下那份新");
+    assert!(
+        workflows.saved_runs(&session, "main").is_empty(),
+        "进程里有了就不重复"
+    );
+}
+
+/// 跑完的重启后也画得出来：结果在记录里。
+#[tokio::test]
+async fn a_finished_run_is_still_shown_after_a_restart() {
+    let h = boot(Arc::new(Script::default()), TaskConfig::default()).await;
+    let sessions = h.root.require::<Sessions>(SESSIONS).unwrap();
+    sessions.attach_disk();
+    let run_id = launch(&h, JS_PIPELINE, 8).await;
+    let live = wait_terminal(&h, &run_id).await;
+    let workflows = h.root.require::<Workflows>(WORKFLOWS).unwrap();
+    let session = sessions.existing_session_dir().unwrap();
+    assert!(workflows.saved_runs(&session, "main").is_empty());
+    // Dock 没重启，会话关了又开：换了一页，也要看得到。
+    let reopened = workflows.saved_runs(&session, "main#7").remove(0);
+    assert_eq!(
+        (reopened.page.as_str(), &*reopened.run_id),
+        ("main#7", &*run_id)
+    );
+    // 换一个 run id 就当进程里没有它。
+    let dir = session.join("workflows");
+    let moved = dir.join("wf_moved");
+    std::fs::rename(dir.join(&run_id), &moved).unwrap();
+    let record = std::fs::read_to_string(moved.join("run.json")).unwrap();
+    std::fs::write(
+        moved.join("run.json"),
+        record.replace(run_id.as_str(), "wf_moved"),
+    )
+    .unwrap();
+
+    let saved = workflows.saved_runs(&session, "main").remove(0);
+    assert_eq!(saved.status, "complete");
+    assert_eq!(saved.result_view, live.result_view);
+    assert_eq!(saved.tokens_used, 4 * TOKENS_PER_CALL);
+    assert!(!saved.resumable, "做完的不用接着跑");
+}
+
+/// token 到了上限：在跑的做完、存下，不再起新的；说「接着跑」就是再给一份。
+#[tokio::test]
+async fn a_run_stops_to_ask_at_its_token_cap() {
+    let script = Script::default();
+    let h = boot(Arc::new(script.clone()), TaskConfig::default()).await;
+    h.root.require::<Sessions>(SESSIONS).unwrap().attach_disk();
+    let source = "export const meta = { name: 'cap', description: 'd' }\n\
+                  await parallel(['a', 'b'].map((x) => ({ prompt: x })))\n\
+                  const left = (await budget()).tokens.remaining\n\
+                  await agent('c')\nawait agent('d')\nreturn `剩 ${left}`";
+    let ack = call_workflow(
+        &h,
+        serde_json::json!({
+            "source": { "type": "script", "script": source },
+            "token_budget": 2 * TOKENS_PER_CALL,
+        }),
+    )
+    .await;
+    let ack: serde_json::Value = serde_json::from_str(&ack).unwrap();
+    let run_id = ack["run_id"].as_str().unwrap().to_string();
+    let run = wait_terminal(&h, &run_id).await;
+    assert_eq!(run.status, "budget_paused", "{run:?}");
+    let why = run.pause_message.as_deref().unwrap();
+    assert!(why.contains("token") && why.contains("上限"), "{why}");
+    assert_eq!(run.tokens_used, 2 * TOKENS_PER_CALL);
+    assert!(run.resumable);
+    assert_eq!(script.take_asked(), ["a", "b"]);
+
+    // 给得比已经用掉的还少，接不了，说清楚。
+    let mut small = resume_args(&run_id);
+    small["token_budget"] = TOKENS_PER_CALL.into();
+    let refused = call_workflow(&h, small).await;
+    assert!(refused.contains("不够接着跑"), "{refused}");
+
+    let workflows = h.root.require::<Workflows>(WORKFLOWS).unwrap();
+    let resumed = workflows.resume(h.root.clone(), &run_id).await;
+    assert_eq!(resumed.as_deref(), Ok(run_id.as_str()));
+    let run = wait_terminal(&h, &run_id).await;
+    assert_eq!(run.status, "complete", "{run:?}");
+    assert_eq!(run.token_budget, 4 * TOKENS_PER_CALL, "再给一倍");
+    assert_eq!(run.tokens_used, 4 * TOKENS_PER_CALL, "几趟加起来算");
+    assert_eq!(script.take_asked(), ["c", "d"]);
 }
 
 #[tokio::test]
@@ -1798,13 +1922,12 @@ async fn a_run_out_of_budget_continues_with_a_bigger_one() {
     h.root.require::<Sessions>(SESSIONS).unwrap().attach_disk();
     let run_id = launch(&h, JS_PIPELINE, 3).await;
     let run = wait_terminal(&h, &run_id).await;
-    assert_eq!(run.status, "failed");
+    assert_eq!(run.status, "budget_paused");
     assert_eq!(script.take_asked().len(), 3);
-    let mut args = resume_args(&run_id);
-    args["agent_budget"] = 8.into();
-    call_workflow(&h, args).await;
+    call_workflow(&h, resume_args(&run_id)).await;
     let run = wait_terminal(&h, &run_id).await;
     assert_eq!(run.status, "complete", "{run:?}");
+    assert_eq!(run.agent_budget, 6, "没说给多少就再给一倍");
     assert_eq!(script.take_asked().len(), 1);
 }
 

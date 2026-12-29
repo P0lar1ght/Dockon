@@ -14,7 +14,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use dock_base::types::{LogEvent, NoticeKind};
-use dock_workflow::{AgentOpts, AgentResult, BudgetState, HostError, WorkflowHostRequest};
+use dock_workflow::{
+    AgentOpts, AgentResult, BudgetState, HostError, TokenBudget, WorkflowHostRequest,
+};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
@@ -35,6 +37,10 @@ use crate::tools::task::{Subagents, WorkflowSpawn};
 /// 上限由 [`super::grok_tool::WorkflowToolInput::validate`] 对着
 /// `MAX_AGENT_BUDGET` 校验，host 侧不重复校验。
 pub(super) const DEFAULT_AGENT_BUDGET: u64 = 128;
+
+/// 没传 `token_budget` 时，一条 run 最多用这么多 token（输入 + 输出，命中缓存的也算）。
+/// 到了停下来问用户，不是失败。真跑过的参照：反复找的那条 35 个子代理约 340 万，一个约 10 万。
+pub(super) const DEFAULT_TOKEN_BUDGET: u64 = 10_000_000;
 
 /// 一次 run 同时在跑的子代理上限的出厂值。
 pub const DEFAULT_MAX_CONCURRENT_AGENTS: usize = 32;
@@ -133,6 +139,11 @@ pub(super) struct WorkflowHostParams {
     pub state: Arc<WorkflowState>,
     pub cancel: CancellationToken,
     pub agent_budget: u64,
+    pub token_budget: u64,
+    /// 之前几趟（接着跑）一共用了多少 token。
+    pub tokens_before: u64,
+    /// 记进度的会话目录；`None` = 不落盘。
+    pub session: Option<PathBuf>,
     /// 这次 run 同时在跑的子代理上限；更宽的 fan-out 按到达顺序排队。
     pub max_concurrent_agents: usize,
     pub scratch: PathBuf,
@@ -163,6 +174,9 @@ pub(super) struct WorkflowHost {
     /// 预留即扣减：一个池子，引擎在取消或预算终止时用 `ReleaseAgentCalls` 把
     /// 没用掉的还回来（`engine.rs` 的 `release_agent_calls`）。
     used: Mutex<u64>,
+    tokens: Mutex<Tokens>,
+    /// 存进度时拿着：两个子代理同时做完，后写的一定是新的那份。
+    saving: Mutex<()>,
     /// **真实**子代理调用次数（含 schema 重试）。预算算的是逻辑调用，这个计数
     /// 防的是重试把真实调用放大到预算之外。
     agent_runs: Mutex<u64>,
@@ -171,6 +185,15 @@ pub(super) struct WorkflowHost {
     slots: tokio::sync::Semaphore,
     /// 被限流的模型各自歇到什么时候：别人还在歇，用同一个模型的新人就别去撞。
     calm_until: Mutex<HashMap<String, Instant>>,
+}
+
+/// 整条 run 的 token 账。
+#[derive(Default)]
+struct Tokens {
+    /// 这一趟真跑的。
+    fresh: u64,
+    /// 直接用了存下的结果的那些，当时花了多少。
+    replayed: u64,
 }
 
 /// 这次失败是不是上游限流；是的话该歇多久。`None` = 不是限流，或者要等得太久。
@@ -207,6 +230,8 @@ pub(super) async fn run(
     let host = Arc::new(WorkflowHost {
         params,
         used: Mutex::new(0),
+        tokens: Mutex::default(),
+        saving: Mutex::new(()),
         agent_runs: Mutex::new(0),
         dispatched: Default::default(),
         slots,
@@ -338,9 +363,25 @@ impl WorkflowHost {
         }
     }
 
+    /// 用了多少 token。上一趟的总数里有没做成的，存下的结果里没有；断电的那次没来得及记总数，
+    /// 只有存下的结果。取大的那个。
+    fn tokens_used(&self) -> u64 {
+        let tokens = self.tokens.lock().unwrap();
+        self.params.tokens_before.max(tokens.replayed) + tokens.fresh
+    }
+
+    /// 用量到上限了：不再起新的。在跑的让它做完，钱已经花了。
+    fn check_tokens(&self) -> Result<(), HostError> {
+        if self.tokens_used() >= self.params.token_budget {
+            return Err(HostError::BudgetExceeded);
+        }
+        Ok(())
+    }
+
     /// 预留一批子代理调用。超了就回 `AgentCallQuotaExceeded`，引擎会把它翻成
     /// `ControlToken::Budget` → `WorkflowOutcome::BudgetExceeded`。
     fn reserve(&self, count: u64) -> Result<(), HostError> {
+        self.check_tokens()?;
         let maximum = self.params.agent_budget;
         {
             let mut used = self.used.lock().unwrap();
@@ -368,11 +409,17 @@ impl WorkflowHost {
     fn budget_state(&self) -> BudgetState {
         let used = *self.used.lock().unwrap();
         let total = self.params.agent_budget;
+        let (spent, tokens) = (self.tokens_used(), self.params.token_budget);
         BudgetState {
             total: Some(total),
             spent: used,
             reserved: 0,
             remaining: Some(total.saturating_sub(used)),
+            tokens: Some(TokenBudget {
+                total: tokens,
+                spent,
+                remaining: tokens.saturating_sub(spent),
+            }),
         }
     }
 
@@ -563,6 +610,14 @@ impl WorkflowHost {
         // 先占位再记 running：排队中的子代理不该显示成在跑。整个契约循环共用
         // 一个位子，重试不额外占并发。
         let _slot = self.acquire_agent_slot().await?;
+        // 排队的这会儿别的做完了，用量可能已经到顶。Rhai 不在这儿拦：它一批里有一个被拦，
+        // 整批做好的都不记。
+        if self.params.strict_model {
+            if let Err(over) = self.check_tokens() {
+                self.release(1);
+                return Err(over);
+            }
+        }
         self.wait_calm(&llm.model).await?;
         let first_id = uuid::Uuid::now_v7().to_string();
         let row = self.agent_started(order, &first_id, &label, title, opts.phase.clone());
@@ -598,8 +653,24 @@ impl WorkflowHost {
         };
         self.patch(|s| s.agents_running = s.agents_running.saturating_sub(1));
         self.drain_reports(&sub);
+        if let Ok(result) = &outcome {
+            self.tokens.lock().unwrap().fresh += result.tokens_used;
+        }
         self.agent_finished(row, &outcome, opts.output_schema.as_ref());
+        self.save_view();
         outcome
+    }
+
+    /// 存一份「走到哪了」：Dock 突然退出，重启后界面还说得出做完了哪些。
+    fn save_view(&self) {
+        let Some(session) = &self.params.session else {
+            return;
+        };
+        let _saving = self.saving.lock().unwrap();
+        let view = self.params.state.view(&self.params.run_id);
+        if let Some(Err(e)) = view.map(|view| view.save(session, &self.params.run_id)) {
+            tracing::warn!(run_id = %self.params.run_id, "工作流进度没存下来：{e}");
+        }
     }
 
     /// `agent(agent_type:)` → 起它那一页预设里的子代理角色。
@@ -721,6 +792,7 @@ impl WorkflowHost {
             title_of(&opts),
             opts.phase.clone(),
         );
+        self.tokens.lock().unwrap().replayed += result.tokens_used;
         self.agent_finished(row, &Ok(result), opts.output_schema.as_ref());
         *self.used.lock().unwrap() += 1;
         self.publish_budget();
@@ -742,7 +814,9 @@ impl WorkflowHost {
         outcome: &Result<AgentResult, HostError>,
         schema: Option<&serde_json::Value>,
     ) {
+        let tokens_used = self.tokens_used();
         self.patch(|snap| {
+            snap.tokens_used = tokens_used;
             let agents = Arc::make_mut(&mut snap.agents);
             let Some(row) = agents.get_mut(index) else {
                 return;
@@ -1277,12 +1351,17 @@ mod tests {
                 state: Arc::new(WorkflowState::new()),
                 cancel: CancellationToken::new(),
                 agent_budget,
+                token_budget: DEFAULT_TOKEN_BUDGET,
+                tokens_before: 0,
+                session: None,
                 max_concurrent_agents: 1,
                 scratch,
                 model: None,
                 strict_model: true,
             },
             used: Mutex::new(0),
+            tokens: Mutex::default(),
+            saving: Mutex::new(()),
             dispatched: Default::default(),
             agent_runs: Mutex::new(0),
             slots: tokio::sync::Semaphore::new(1),

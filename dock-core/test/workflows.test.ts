@@ -90,6 +90,13 @@ const parsed = (status: string, extra: Record<string, unknown> = {}) => {
 };
 const agent = (agentId: string, phase: string | null, status: string) => ({ agentId, label: agentId, phase, status });
 
+test('用量和能不能接着跑；老网关不报就当不能', () => {
+  const r = parsed('paused', { tokenBudget: 10_000_000, tokensUsed: 10_200_000, resumable: true, outOfBudget: true });
+  assert.deepEqual([r.tokenBudget, r.tokensUsed, r.resumable, r.outOfBudget], [10_000_000, 10_200_000, true, true]);
+  const old = parsed('paused');
+  assert.deepEqual([old.tokenBudget, old.tokensUsed, old.resumable, old.outOfBudget], [0, 0, false, false]);
+});
+
 test('分步：走过的、正在走的、还没到的；结论取这一步最后一条日志', () => {
   const r = parsed('running', {
     phases: [{ title: '拆', detail: '拆问题' }, { title: '查' }, { title: '写' }],

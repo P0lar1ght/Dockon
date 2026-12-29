@@ -57,7 +57,7 @@ export function WorkflowPane({ item }: { item: WorkflowScript }) {
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {item.path && <p className="shrink-0 truncate px-4 pt-2 font-mono text-[11px] text-ink-4">{item.path}</p>}
           {editor ? (
-            <editor.Editor path={`${item.name}.rhai`} initial={item.script} line={jump} onChange={() => {}} onSave={() => {}} />
+            <editor.Editor path={item.path?.split("/").pop() ?? `${item.name}.rhai`} initial={item.script} line={jump} onChange={() => {}} onSave={() => {}} />
           ) : (
             <pre className="thin-scroll min-h-0 flex-1 overflow-auto px-4 py-3 font-mono text-[12.5px] text-ink">{item.script}</pre>
           )}

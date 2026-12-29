@@ -63,7 +63,8 @@ Dock 有终端（`dock`）和桌面端两个界面，背后是同一个 agent。
   `~/.dock/skills/`（全局）或 `~/.agents/skills/`（全局，Codex 等工具共用），下一轮就能用。
   桌面端 设置 › 技能 能看全文、关掉、卸载。
 - `/<工作流名> [参数]` 运行 workflow 脚本（放 `.dock/workflows/` 或
-  `~/.dock/workflows/`）；`/deep-research <查询>` 是内置的深度调研，`/code-review [范围或关注点]` 是内置的代码审查。
+  `~/.dock/workflows/`）；`/deep-research <查询>` 是内置的深度调研，`/code-review [范围或关注点]` 是内置的代码审查。停下、失败、到了用量上限
+  或 Dock 退出时没跑完的，`/workflow resume <名字>` 或点运行卡上的「接着跑」，做完的子代理不重跑。
 
 ## 浏览器与桌面控制
 

@@ -78,11 +78,19 @@ impl ScriptLang {
 }
 
 pub use engine::{History, WorkflowRunParams, run_workflow};
-pub use host::{AgentOpts, AgentResult, BudgetState, HostError, WorkflowHostRequest};
+pub use host::{AgentOpts, AgentResult, BudgetState, HostError, TokenBudget, WorkflowHostRequest};
 pub use journal::{Journal, JournalEntry, JournalError};
 pub use meta::{MetaError, PhaseMeta, WorkflowMeta, extract_meta};
 pub use run::{PauseKind, WorkflowOutcome};
 pub use saved::SavedCalls;
+/// JS 流程脚本的流程图 `{ meta, nodes }`；不是 JS 脚本回 `None`。给了 `args` 就照那次的参数走。
+pub fn outline_js(
+    script: &str,
+    args: Option<&serde_json::Value>,
+) -> Option<Result<serde_json::Value, MetaError>> {
+    (ScriptLang::of(script) == ScriptLang::Js).then(|| js::outline::outline(script, args))
+}
+
 pub use validate::{
     ValidationError, ValidationReport, validate_script, validate_script_with_agent_budget,
 };

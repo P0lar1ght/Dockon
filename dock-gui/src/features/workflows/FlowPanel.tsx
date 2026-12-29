@@ -28,7 +28,7 @@ export function FlowPanel({ kind, sessionId, onClose, lead, controls }: PanelPro
         <IconButton icon={X} label="关闭流程" fold="end" size={14} onClick={onClose} className="size-7 text-ink-4" />
       </PanelHeader>
       <div className="thin-scroll min-h-0 flex-1 overflow-auto px-5 py-4">
-        {sessionId && run ? <RunFlow threadId={sessionId} runId={runId} /> : <p className="pt-8 text-center text-[13px] text-ink-4">当前会话里没有这次运行：切回起它的那个会话看；Dock 重启后记录也会清掉。</p>}
+        {sessionId && run ? <RunFlow threadId={sessionId} runId={runId} /> : <p className="pt-8 text-center text-[13px] text-ink-4">当前会话里没有这次运行：切回起它的那个会话看。</p>}
       </div>
     </aside>
   );

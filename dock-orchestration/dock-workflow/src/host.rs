@@ -51,6 +51,16 @@ pub struct BudgetState {
     pub spent: u64,
     pub reserved: u64,
     pub remaining: Option<u64>,
+    /// 整条 run 的 token 用量（输入 + 输出，命中缓存的也算）。宿主不管用量时没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<TokenBudget>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct TokenBudget {
+    pub total: u64,
+    pub spent: u64,
+    pub remaining: u64,
 }
 
 #[derive(Debug, Clone, thiserror::Error)]

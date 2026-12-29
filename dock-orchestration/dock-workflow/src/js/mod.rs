@@ -22,6 +22,8 @@ use crate::run::{PauseKind, WorkflowOutcome};
 use crate::saved::SavedCalls;
 use crate::{MAX_HOST_CALLS, with_js_hint};
 
+pub(crate) mod outline;
+
 const PRELUDE: &str = include_str!("prelude.js");
 const SCRIPT_NAME: &str = "workflow.js";
 const MEMORY_LIMIT: usize = 256 * 1024 * 1024;
@@ -30,6 +32,8 @@ const STACK_LIMIT: usize = 1024 * 1024;
 /// QuickJS 大约每走这么多步问一次中断处理器。
 const OPS_PER_TICK: u64 = 10_000;
 const META_MAX_OPS: u64 = 1_000_000;
+/// 被停掉时，最多等在跑的 agent 这么久：刚做完的那个，结果可能还在路上。
+const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// 第一条语句（跳过注释）是不是 `export const meta`。JS 流程脚本靠它和 Rhai 区分。
 pub(crate) fn is_js(script: &str) -> bool {
@@ -59,6 +63,9 @@ struct Run {
     saved: RefCell<SavedCalls>,
     cancel: CancellationToken,
     calls: Cell<u64>,
+    /// 要名额、起跑时拿着：一起起的几个照脚本里的先后一个个来，不然谁先要到名额谁先起跑，
+    /// 界面上的先后就乱了。
+    starting: tokio::sync::Mutex<()>,
     /// 已经发出去、还没回来的 agent。
     live: Cell<usize>,
     /// 脚本自己不能接着跑下去的原因（暂停、额度用完……）。脚本 catch 不到。
@@ -74,12 +81,13 @@ impl Run {
         std::future::pending().await
     }
 
-    /// 额度用完时先让已经起跑的跑完、结果存下，再收场：它们的钱已经花了，续跑时用得上。
+    /// 不是出错停下的，先等已经起跑的都交回、存下，再收场：它们的钱已经花了，续跑时用得上。
+    /// 被停掉时宿主会叫停它们，很快就都回来。
     fn settle(&self) {
         let ready = match &*self.end.borrow() {
             None => false,
-            Some(WorkflowOutcome::BudgetExceeded { .. }) => self.live.get() == 0,
-            Some(_) => true,
+            Some(WorkflowOutcome::Failed { .. }) => true,
+            Some(_) => self.live.get() == 0,
         };
         if ready {
             self.ended.notify_one();
@@ -90,11 +98,26 @@ impl Run {
         &self,
         build: impl FnOnce(oneshot::Sender<Result<T, HostError>>) -> WorkflowHostRequest,
     ) -> Result<T, HostError> {
+        let reply = self.send(build).await;
+        self.wait(reply).await
+    }
+
+    async fn send<T>(
+        &self,
+        build: impl FnOnce(oneshot::Sender<Result<T, HostError>>) -> WorkflowHostRequest,
+    ) -> oneshot::Receiver<Result<T, HostError>> {
         let (tx, rx) = oneshot::channel();
         if self.host.send(build(tx)).is_err() {
             return self.stop(self.lost("workflow host channel closed")).await;
         }
-        match rx.await {
+        rx
+    }
+
+    async fn wait<T>(
+        &self,
+        reply: oneshot::Receiver<Result<T, HostError>>,
+    ) -> Result<T, HostError> {
+        match reply.await {
             Ok(reply) => reply,
             Err(_) => self.stop(self.lost("workflow host dropped reply")).await,
         }
@@ -147,6 +170,7 @@ impl Run {
             return reply;
         }
 
+        let starting = self.starting.lock().await;
         match self
             .ask(|reply| WorkflowHostRequest::ReserveAgentCalls { count: 1, reply })
             .await
@@ -163,8 +187,10 @@ impl Run {
         }
         self.live.set(self.live.get() + 1);
         let reply = self
-            .ask(|reply| WorkflowHostRequest::SpawnAgent { opts, reply })
+            .send(|reply| WorkflowHostRequest::SpawnAgent { opts, reply })
             .await;
+        drop(starting);
+        let reply = self.wait(reply).await;
         self.live.set(self.live.get() - 1);
         let answer = match reply {
             Ok(result) => {
@@ -191,7 +217,7 @@ impl Run {
             HostError::Cancelled => self.stop(WorkflowOutcome::Cancelled).await,
             HostError::BudgetExceeded => {
                 self.stop(WorkflowOutcome::BudgetExceeded {
-                    message: "子代理调用次数用完了".into(),
+                    message: "token 用量到上限了".into(),
                 })
                 .await
             }
@@ -280,7 +306,10 @@ pub(crate) struct JsRun {
 }
 
 pub(crate) fn run(params: JsRun) -> WorkflowOutcome {
-    let runtime = match tokio::runtime::Builder::new_current_thread().build() {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+    {
         Ok(runtime) => runtime,
         Err(e) => {
             return WorkflowOutcome::Failed {
@@ -305,6 +334,7 @@ async fn drive(params: JsRun) -> WorkflowOutcome {
         saved: RefCell::new(params.saved),
         cancel: params.cancel.clone(),
         calls: Cell::new(0),
+        starting: Default::default(),
         live: Cell::new(0),
         end: RefCell::new(None),
         ended: Notify::new(),
@@ -318,7 +348,16 @@ async fn drive(params: JsRun) -> WorkflowOutcome {
             let promise = eval(&ctx, source).catch(&ctx).map_err(explain)?;
             tokio::select! {
                 biased;
-                _ = params.cancel.cancelled() => Ok(WorkflowOutcome::Cancelled),
+                _ = params.cancel.cancelled() => {
+                    run.end.borrow_mut().get_or_insert(WorkflowOutcome::Cancelled);
+                    let _ = tokio::time::timeout(STOP_GRACE, async {
+                        while run.live.get() > 0 {
+                            run.ended.notified().await;
+                        }
+                    })
+                    .await;
+                    Ok(WorkflowOutcome::Cancelled)
+                }
                 _ = run.ended.notified() => Ok(run
                     .end
                     .borrow_mut()
@@ -381,6 +420,19 @@ impl Engine {
             exhausted,
         })
     }
+}
+
+/// 只读一遍脚本用的：同样的上限，不起 agent，也就用不着异步。
+fn sync_context(max_ops: u64) -> rquickjs::Result<rquickjs::Context> {
+    let runtime = rquickjs::Runtime::new()?;
+    runtime.set_memory_limit(MEMORY_LIMIT);
+    runtime.set_max_stack_size(STACK_LIMIT);
+    let mut left = (max_ops / OPS_PER_TICK).max(1);
+    runtime.set_interrupt_handler(Some(Box::new(move || {
+        left = left.saturating_sub(1);
+        left == 0
+    })));
+    rquickjs::Context::full(&runtime)
 }
 
 fn install<'js>(ctx: &Ctx<'js>, run: &Rc<Run>, args: &str) -> rquickjs::Result<()> {

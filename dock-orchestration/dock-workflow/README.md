@@ -1,7 +1,13 @@
 # dock-workflow
 
-Rhai 脚本驱动的工作流引擎：脚本里的 `agent()` / `parallel()` / `phase()` / `log()` / `pause()` 等
+脚本驱动的工作流引擎：脚本里的 `agent()` / `parallel()` / `phase()` / `log()` / `pause()` 等
 翻成宿主请求（`WorkflowHostRequest`），由 Dock 的工作流宿主（`dock-spine` 的 `tools/workflow`）执行。
+
+两种脚本语言，看第一条语句认，宿主分不出来：
+
+- **JS**（`src/js/`，QuickJS，经 `rquickjs`）：新脚本都写它。`prelude.js` 是脚本看得到的全部接口；`outline.rs`
+  让脚本对着假宿主走一遍，画出流程图；`saved.rs` 按内容认做完的调用，续跑直接用。
+- **Rhai**（`src/engine.rs`、`src/journal.rs`）：上游那一套，内置的两份脚本还是它写的。
 
 ## 来源
 

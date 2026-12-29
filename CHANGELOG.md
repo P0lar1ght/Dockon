@@ -8,6 +8,19 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **工作流能用 JS 写了**：`export const meta = …` 开头的 `.js`，用 `agent()`、`parallel()`、`pipeline()` 指挥子代理。老的 `.rhai` 照常能跑。
+- **工作流断了能接着跑**：停掉、失败、到了上限、Dock 退出都行，做完的子代理不重跑。桌面端点运行卡上的「接着跑」，终端敲
+  `/workflow resume <名字>`，或直接跟它说。重启 Dock 后运行卡也还在。
+- **工作流有用量上限**：默认 1000 万 token，到了停下来问你，不会一直烧。用 `--token-budget` 改。
+- **主模型能给子代理挑模型**：`task`、工作流里的 `agent()` 都能写 `model` 和 `effort`，角色文件（`agents/*.yml`）里也能写。
+  工作流里的子代理被限流会歇一会儿从断的地方接着做，写了备用模型就换过去。
+
+### 修复
+
+- 开着代理软件（fake-ip）时抓网页被拒，报错说清是假地址、该填哪个设置，不再说成内网。
+
 ### 变更
 
 - **项目全名改叫 Dockon**，仓库搬到 [P0lar1ght/Dockon](https://github.com/P0lar1ght/Dockon)：光叫 Dock 搜不到。旧地址会自动跳转，

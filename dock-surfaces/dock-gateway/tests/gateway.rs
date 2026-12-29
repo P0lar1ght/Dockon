@@ -6332,16 +6332,70 @@ complete(#{ report: "done", data: #{ kind: "probe", n: 2 } });
         stopped["result"]["stopped"], false,
         "已经结束的停不了：{stopped}"
     );
-    let foreign = rpc
+    for method in ["workflow/stop", "workflow/resume"] {
+        let foreign = rpc
+            .call(method, json!({ "threadId": "live", "runId": run_id }))
+            .await;
+        assert_eq!(
+            foreign["error"]["details"]["code"], "not_found",
+            "{method}: {foreign}"
+        );
+    }
+    assert_eq!(runs[0]["resumable"], false, "做完的不用接着跑");
+    let again = rpc
         .call(
-            "workflow/stop",
-            json!({ "threadId": "live", "runId": run_id }),
+            "workflow/resume",
+            json!({ "threadId": id, "runId": run_id }),
         )
         .await;
     assert_eq!(
-        foreign["error"]["details"]["code"], "not_found",
-        "{foreign}"
+        again["error"]["details"]["code"], "cannot_resume",
+        "{again}"
     );
+
+    // 到了上限停下的：界面点「接着跑」，不经模型，卡片还挂在原来那次调用上。
+    let capped = r#"
+export const meta = { name: 'capped', description: 'd' }
+const a = await agent('first', { label: 'a' })
+return a + (await agent('second', { label: 'b' }))
+"#;
+    let launched = tools
+        .execute_on(
+            &page,
+            ToolCall {
+                id: "call-capped".into(),
+                name: "workflow".into(),
+                arguments: json!({
+                    "source": { "type": "script", "script": capped },
+                    "agent_budget": 1,
+                })
+                .to_string(),
+            },
+        )
+        .await;
+    assert!(launched.content.contains("run_id"), "{}", launched.content);
+    let paused = notes_until(&mut rpc, Duration::from_secs(10), |n| {
+        run_status_is(n, "paused")
+    })
+    .await;
+    let run = &paused.last().unwrap()["params"]["run"];
+    assert_eq!(run["resumable"], true, "{run}");
+    assert_eq!(run["outOfBudget"], true, "{run}");
+    let resumed = rpc
+        .call(
+            "workflow/resume",
+            json!({ "threadId": id, "runId": run["runId"] }),
+        )
+        .await;
+    assert_eq!(resumed["result"]["ok"], true, "{resumed}");
+    let done = notes_until(&mut rpc, Duration::from_secs(10), |n| {
+        run_status_is(n, "completed")
+    })
+    .await;
+    let run = &done.last().unwrap()["params"]["run"];
+    assert_eq!(run["name"], "capped");
+    assert_eq!(run["toolCallId"], "call-capped", "{run}");
+    assert_eq!(run["agentBudget"], 2, "再给一倍");
 }
 
 /// `vcs/diff`：受信连接在项目目录里拿到一条只读 diff 命令的输出（code-review 的批注靠它画到

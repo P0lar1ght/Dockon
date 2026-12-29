@@ -1,8 +1,7 @@
 // 一个线程起的工作流 run（`workflow/updated` / `workflow/list`）。纯函数、不可变更新。
 //
-// run 只活在 Dock 的内存里：Dock 重启后 `workflow/list` 是空的，客户端只剩对话流里
-// 那次 `workflow` 调用和收尾卡。run 派的子代理照常在 `subagents.ts` 里（`toolCallId`
-// 为 `null`），按 `agents[].agentId` 对上。
+// Dock 重启后 `workflow/list` 从会话目录里的记录补，没跑完的能接着跑。run 派的子代理照常在
+// `subagents.ts` 里（`toolCallId` 为 `null`），按 `agents[].agentId` 对上。
 
 import type { DockEvent, WorkflowAgentRow, WorkflowRun } from './events.ts';
 import { parseWorkflowRun } from './events.ts';

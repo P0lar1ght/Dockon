@@ -18,9 +18,9 @@
 - 脚本能用的全在 `prelude.js`：`agent` `parallel` `pipeline` `phase` `log` `pause` `budget` `writeScratch` `readScratch` `args`。它们包着 Rust 递进来的几个原语，原语脚本拿不到。
 - `agent()` 是真的 Promise，几条链并着走。没做成抛 `AgentError`；`parallel` / `pipeline` 里变 `null` 并留日志，**脚本自己的错照样抛**，不会变成一堆 `null` 的「成功」。
 - 没有文件、命令、网络、时间、随机数：只会指挥 agent，才能照着重走一遍。
-- 死循环、内存由引擎叫停；漏写 `await` 会报错。额度用完时在跑的先跑完、存下，再收场。
+- 死循环、内存由引擎叫停；漏写 `await` 会报错。到上限时在跑的先跑完、存下，再收场。
 - 冒烟（`validate_only`）的假结果照 `schema` 造。
-- 流程图是照 Rhai 语法树抽的，JS 脚本在界面上只画 `meta.phases` 那几步。
+- 流程图见下面「展示」：对着假结果走一遍记下来，不解析语法。
 
 ### 限流
 
@@ -28,20 +28,23 @@
 
 ### 断了接着跑
 
-每条 run 在会话目录留 `workflows/<run id>/`：`run.json`（脚本、参数、额度、结局）和 `calls.jsonl`（做完的调用）。`resume_from_run_id` 收 run id 或名字，脚本从头重走，做完的直接用存下的结果。
+每条 run 在会话目录留 `workflows/<run id>/`：`run.json`（脚本、参数、额度、结局、挂在哪次调用上）、`calls.jsonl`（做完的调用）和 `view.json`（走到哪了：阶段、子代理行、日志、用量，每做完一个子代理写一次）。`resume_from_run_id` 收 run id 或名字，脚本从头重走，做完的直接用存下的结果。
 
 - **怎么认同一次调用**：JS 按内容认（同样的请求、第几次发，`saved.rs`），因为并着跑的先后每次不同；Rhai 按序号认（`journal.rs`），它的 `parallel` 要整批做完才记。
 - **没做成的重跑**，而且它重跑完之后才起的也重跑（JS）：它们当时看到的可能是失败留下的样子。
 - `workflow` 的 `model` 是这条 run 里没点名的 agent 的默认模型；接着跑时给，就换给还没做的那些。
-- 额度按整条 run 累计；scratch 目录沿用原来的。
+- 额度按整条 run 累计；scratch 目录沿用原来的。到上限停下、又没说给多少的，用完的那样翻一倍：用户说「接着跑」就是答应再给一份，原样接上只会当场又停。
+- 三个入口走同一条路（`Workflows::launch`）：模型的 `resume`、`/workflow resume`、界面的「接着跑」（网关 `workflow/resume`，不经模型）。界面点的还挂在原来那次调用上。
+- Dock 重启后，`saved_runs` 从记录里把这个会话的 run 补给界面，做完的也在；没写下结局的算「Dock 退出时没跑完」。关着的会话也读得到。
 - 上一趟派出的子代理没收干净之前不许接（按 run id 收，会误伤新的）。
 - 会话不落盘（旁问页）就不记，接不上。
 
 ### Host（`src/tools/workflow/host.rs`）
 
-一次 run 一个 `WorkflowHost`，引擎的十一条 `WorkflowHostRequest` 都在它的 `dispatch`。三条不变式：
+一次 run 一个 `WorkflowHost`，引擎的请求都在它的 `dispatch`。几条不变式：
 
-- **预算**：`agent_budget`（默认 128，上限 1024）由 `ReserveAgentCalls` 兑现。引擎自己不记账（`agent()` 预留 1、`parallel()` 一次预留整批），超了回 `AgentCallQuotaExceeded`，引擎翻成 `WorkflowOutcome::BudgetExceeded`。预留即扣减，一个池子，引擎负责把没用掉的 release 回来。schema 重试不扣预算，另有 `budget × 2` 的真实调用闸门。
+- **次数**：`agent_budget`（默认 128，上限 1024）由 `ReserveAgentCalls` 兑现。引擎自己不记账（`agent()` 预留 1、`parallel()` 一次预留整批），超了回 `AgentCallQuotaExceeded`，引擎翻成 `WorkflowOutcome::BudgetExceeded`。预留即扣减，一个池子，引擎负责把没用掉的 release 回来。schema 重试不扣预算，另有 `budget × 2` 的真实调用闸门。
+- **用量**：`token_budget`（默认 1000 万，输入 + 输出，命中缓存的也算）。预留时、排到并发位时（只 JS，Rhai 的并行一批里拦一个会丢整批）各看一次；到了不再起新的，在跑的做完。按做完的子代理算，所以会超出去一些，最多是当时在跑的那几个。两种到顶都是 `budget_paused`（停下来问），不是失败。
 - **并发**：每 run 一个 Semaphore，大小取 `TaskConfig::workflow_max_concurrent_agents`（默认 32）并 clamp 到机器并行度。workflow 的子代理**不走会话限流**（`admission.rs` 对 workflow owner 直接放行），只受这个池约束。
 - **取消**：子代理的 owner 带真实 run id，并共用 run 的 `CancellationToken`。host 循环退出后按 run id 取消并等 20 秒排空。
 - **不递归**：`workflow` 工具在 `depth > 0` 时回 `workflow_depth_exceeded`。宽口径角色（`general-purpose`）的工具集里就有 `workflow`，而 workflow 子代理默认就是这个角色——不挡的话每一层都拿一份全新的 `agent_budget` 与一个全新的并发池，run 级预算正好管不住。
@@ -63,14 +66,19 @@
 - **脚本里新增的**：`meta.title` / `meta.examples`（引擎校验长度）、`agent(title:)`、注释 `// @flow 说明`
   （行尾或紧挨着的上一行；`if` / `for` / `while` / `switch` / `catch` / 收尾那几种才读，别的注释不读）。
   `output_schema` 顶层和数组字段的 `title` 是 JSON Schema 自带的键。
-- **静态图**（`dock-scripting` 的 `flow.rs`）：节点带 `note`，子代理带 `title` / `output` / `overNotes`。
+- **静态图**：节点带 `note`，子代理带 `title` / `output` / `overNotes`。两种语言出来的样子一样。
+  - Rhai（`dock-scripting` 的 `flow.rs`）：照语法树抽，逐句都有。
+  - JS（`dock-workflow/src/js/outline.rs` + `outline.js`）：对着假宿主走几遍，记下它要做的事；不真起子代理、不碰盘，
+    步数和指令数有上限。运行卡照那次的参数走，目录里的给占位参数。同时在等的算一批（并行）；一批里只有编号不同的并成
+    「每一项一个」；连着重复的收成循环；交回空清单、没给参数时半路就结束的，画成「什么时候 → 到此结束」；没走到的阶段照
+    `meta.phases` 补上。运行时才知道的值写成 `{字段名}`。
 - **运行时**（`WorkflowRunSnap`）：
   - `phase_runs`：走过的每一步、用时、这一步最后一条 `log()`（界面当结论）；同名的再进一次接着算；
   - 子代理行的 `title`、`outcome`（按 schema 里写了 `title` 的数组数出来，如「6 条论据」）；
   - `order` / `agents_in_order()`：按脚本派它们的先后排。`parallel` 的几个抢着起跑，行的先后不可靠；
   - `result_view`：`complete` 的 `status` / `path` / `summary` / `report`。
   - 子代理的描述（子代理面板、侧栏）有 `title` 用 `title`，没有用 `label`。
-- **查漏**：`dock check workflow` 列出缺在哪一行（`dock_scripting::display_hints`），不影响通过与否；`validate_only` 不列。
+- **查漏**：`dock check workflow` 列出缺在哪一行（Rhai 是 `dock_scripting::display_hints`，JS 照走出来的图查），不影响通过与否；`validate_only` 不列。
   内置两份脚本和技能里的例子由 `dock-scripting` 的测试守着：一条都不许缺。
 
 ### 主线程只在收尾时被叫醒一次
@@ -146,4 +154,4 @@ run 归**起它的那一页**（工具调用时的 `exec_ctx`；桌面端每个�
 
 子代理归到哪一阶段：先看 `agent(phase:)`，没写就回退到脚本当时 `phase()` 的那一段。两者都没有的才落到末尾的「其它」；脚本完全没声明阶段时左栏整个收掉。
 
-**没有「按一下停在这儿」**：停下只能由脚本自己发起（`pause()`）或整条停掉，两种都能接着跑（`/workflow resume <名字>`）。运行面板的底栏还没有接着跑的键。
+**没有「按一下停在这儿」**：停下只能由脚本自己发起（`pause()`）、到了上限、或整条停掉，都能接着跑：桌面端点运行卡上的「接着跑」，终端敲 `/workflow resume <名字>`（运行面板的底栏还没有这个键）。

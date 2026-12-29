@@ -90,6 +90,7 @@ impl WorkflowRunSnapshot {
                 | "back_off_paused"
                 | "no_progress_paused"
                 | "infra_paused"
+                | "budget_paused"
                 | "blocked"
                 | "failed"
                 | "cancelled"

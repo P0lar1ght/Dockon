@@ -53,7 +53,7 @@ impl Default for Setup {
         Self {
             args: json!({}),
             history: None,
-            budget: 100,
+            budget: 1_000,
             cancel: CancellationToken::new(),
             max_ops: WorkflowRunParams::DEFAULT_MAX_OPS,
         }
@@ -349,6 +349,16 @@ fn forgetting_await_is_reported() {
     );
 }
 
+/// 界面按宿主收到的先后给子代理排行：一起起的几个也要照脚本里的先后。
+#[test]
+fn agents_started_together_reach_the_host_in_script_order() {
+    let (outcome, seen) = run(
+        "const names = Array.from({ length: 200 }, (_, i) => String(i))\n\
+         await parallel(names.map((prompt) => ({ prompt })))\nreturn names",
+    );
+    assert_eq!(json!(seen.asked), result(outcome));
+}
+
 /// 额度用完时在跑的先跑完、存下，再收场；脚本 catch 不到，也不会接着起新的。
 #[test]
 fn running_out_of_budget_lets_running_agents_finish_and_be_saved() {
@@ -400,6 +410,51 @@ fn cancelling_stops_a_run_that_is_waiting_for_an_agent() {
         cancel.cancel();
     });
     assert!(matches!(outcome, WorkflowOutcome::Cancelled), "{outcome:?}");
+}
+
+/// 点停止那一刻刚做完的，结果还在路上：也要存下，接着跑时不重做。暂停同理。
+#[test]
+fn what_finishes_as_the_run_stops_is_still_saved() {
+    let pausing = "const slow = agent('a')\nawait agent('b')\nawait pause('等一下')\nreturn slow";
+    for (script, by_user) in [("return await agent('a')", true), (pausing, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("calls.jsonl");
+        let setup = Setup {
+            history: Some(path.clone()),
+            ..Setup::default()
+        };
+        let cancel = setup.cancel.clone();
+        let (outcome, _) = run_with(setup, script, move |opts, reply| {
+            if opts.prompt == "b" {
+                let _ = reply.send(ok("B".into()));
+                return;
+            }
+            if by_user {
+                cancel.cancel();
+            }
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(80));
+                let _ = reply.send(ok("A".into()));
+            });
+        });
+        assert!(
+            matches!(
+                outcome,
+                WorkflowOutcome::Cancelled | WorkflowOutcome::Paused { .. }
+            ),
+            "{outcome:?}"
+        );
+        let (outcome, seen) = run_with(
+            Setup {
+                history: Some(path),
+                ..Setup::default()
+            },
+            script,
+            |_, _| {},
+        );
+        assert_eq!(seen.asked, [""; 0], "{script}");
+        assert!(matches!(outcome, WorkflowOutcome::Completed { .. }));
+    }
 }
 
 #[test]
@@ -606,10 +661,17 @@ fn a_dry_run_reports_a_real_budget() {
         "{HEAD}const before = await budget()\nawait agent('x')\nreturn [before, await budget()]"
     );
     let report = crate::validate_script_with_agent_budget(&script, None, 5).unwrap();
-    assert_eq!(
-        report.outcome_summary,
-        r#"completed: [{"remaining":5,"reserved":0,"spent":0,"total":5},{"remaining":4,"reserved":0,"spent":1,"total":5}]"#
-    );
+    for seen in [
+        r#""remaining":5,"reserved":0,"spent":0,"tokens""#,
+        r#""remaining":4,"reserved":0,"spent":1,"tokens""#,
+        r#""total":5}"#,
+    ] {
+        assert!(
+            report.outcome_summary.contains(seen),
+            "{seen} 不在 {}",
+            report.outcome_summary
+        );
+    }
 }
 
 #[test]
@@ -627,5 +689,155 @@ fn a_dry_run_makes_up_answers_that_fit_the_schema() {
     assert_eq!(
         report.outcome_summary,
         r#"completed: {"level":"high","n":2}"#
+    );
+}
+
+/// 走一遍抽出来的流程图，写成一行一步好比对。
+fn drawn(script: &str, args: Option<serde_json::Value>) -> Vec<String> {
+    fn lines(nodes: &serde_json::Value, out: &mut Vec<String>, indent: &str) {
+        for node in nodes.as_array().unwrap() {
+            let text = |key: &str| node[key].as_str().unwrap_or_default().to_string();
+            let who = |spec: &serde_json::Value| {
+                let each = if spec["over"][0].is_string() {
+                    "×每项"
+                } else {
+                    ""
+                };
+                format!("{}{each}", spec["label"].as_str().unwrap())
+            };
+            let line = match node["type"].as_str().unwrap() {
+                "phase" => format!("# {}", text("title")),
+                "agent" => who(&node["agent"]),
+                "parallel" => {
+                    let all = node["agents"].as_array().unwrap().iter().map(who);
+                    format!("同时：{}", all.collect::<Vec<_>>().join("、"))
+                }
+                "branch" => format!("{} → {}", text("note"), node["yes"][0]["type"]),
+                "finish" => format!("结束 {}", node["status"]),
+                "gate" => format!("停：{}", text("message")),
+                "stop" => format!("报错：{}", text("text")),
+                "loop" => "循环".into(),
+                "file" => format!("{} {}", text("op"), text("name")),
+                _ => continue,
+            };
+            out.push(format!("{indent}{line}"));
+            if node["type"] == "loop" {
+                lines(&node["body"], out, "  ");
+            }
+        }
+    }
+    let outline = crate::outline_js(script, args.as_ref()).unwrap().unwrap();
+    let mut out = Vec::new();
+    lines(&outline["nodes"], &mut out, "");
+    out
+}
+
+const REVIEW: &str = r#"
+export const meta = { name: 'review', description: 'd', phases: [{ title: '评审' }, { title: '核对' }] }
+if (!args?.target) return { status: 'failed', summary: '请说要评审哪份改动' }
+const LIST = { type: 'object', properties: { bugs: { title: '问题', type: 'array', items: {
+  type: 'object', properties: { file: { type: 'string' } } } } } }
+phase('评审')
+const found = await parallel(['安全', '性能'].map((aspect) => ({
+  prompt: `看 ${args.target} 的${aspect}`, label: `评审员-${aspect}`, schema: LIST })))
+const bugs = found.flatMap((f) => f.bugs)
+log(`${bugs.length} 条`)
+if (!bugs.length) return { status: 'clean' }
+phase('核对')
+await parallel(bugs.map((bug, i) => () => agent(`证伪 ${bug.file}`, { label: `质疑者-${i + 1}` })))
+await writeScratch('report.md', '…')
+return { status: 'issues' }
+"#;
+
+#[test]
+fn a_script_is_drawn_by_walking_it_once() {
+    assert_eq!(
+        drawn(REVIEW, None),
+        [
+            "没给参数 → \"finish\"",
+            "# 评审",
+            "同时：评审员-安全、评审员-性能",
+            "交回的是空的 → \"finish\"",
+            "# 核对",
+            "同时：质疑者-{序号}×每项",
+            "write report.md",
+            "结束 [\"issues\"]",
+        ]
+    );
+    let outline = crate::outline_js(REVIEW, None).unwrap().unwrap();
+    let first = &outline["nodes"][2]["agents"][0];
+    assert_eq!(first["prompt"], "看 {target} 的安全");
+    assert_eq!(first["line"], 7, "点它能跳到源码那一行");
+    assert_eq!(first["schema"][0]["type"], "object[]");
+    let checker = &outline["nodes"].as_array().unwrap().iter().rev();
+    let checker = checker.clone().find(|n| n["type"] == "parallel").unwrap();
+    assert_eq!(checker["agents"][0]["prompt"], "证伪 {file}");
+}
+
+#[test]
+fn repeated_rounds_are_drawn_as_one_loop() {
+    let script = format!(
+        "{HEAD}const seen = new Set()\nfor (let round = 1; round <= 4; round++) {{\n\
+         phase('找')\nawait agent(round > 1 ? '再找' : '第一次找', {{ label: `猎手-${{round}}` }})\n\
+         log(round > 1 ? '又一轮' : '开始')\n\
+         phase('记')\nawait agent('记下来', {{ label: '书记' }})\n}}\nreturn 'ok'"
+    );
+    assert_eq!(
+        drawn(&script, None),
+        [
+            "循环",
+            "  # 找",
+            "  猎手-{序号}",
+            "  # 记",
+            "  书记",
+            "结束 []"
+        ]
+    );
+}
+
+#[test]
+fn pipelines_pauses_and_unreached_phases_are_drawn() {
+    let script = "export const meta = { name: 'p', description: 'd', \
+                  phases: [{ title: '读' }, { title: '修' }, { title: '审' }] }\n\
+                  const n = await pipeline(['a', 'b'],\n\
+                  (f) => agent('读 ' + f, { label: '读者-' + f, phase: '读' }),\n\
+                  (r, f) => agent('审 ' + f, { label: '审者', phase: '审' }))\n\
+                  if (n.includes('坏')) { phase('修'); await agent('修') }\n\
+                  await pause('看一眼再继续')\nawait agent('收尾', { label: '收尾' })";
+    assert_eq!(
+        drawn(script, None),
+        [
+            "# 读",
+            "同时：读者-a、读者-b",
+            "# 修",
+            "# 审",
+            "同时：审者、审者",
+            "停：看一眼再继续",
+            "收尾",
+            "结束 []",
+        ]
+    );
+}
+
+#[test]
+fn drawing_survives_scripts_that_choke_on_made_up_data() {
+    // 占位是文字，`args.files.map` 会抛错；没给参数时有默认值，那条路走得通。
+    let script = format!(
+        "{HEAD}await parallel((args.files ?? ['a', 'b']).map((f) => ({{ prompt: f, label: f }})))"
+    );
+    assert_eq!(drawn(&script, None), ["同时：a、b", "结束 []"]);
+    let given = serde_json::json!({ "files": ["x", "y", "z"] });
+    assert_eq!(drawn(&script, Some(given)), ["同时：x、y、z", "结束 []"]);
+    // 不会停的脚本也要画得出来。
+    let endless = format!("{HEAD}for (;;) await agent('再来', {{ label: '永动' }})");
+    assert_eq!(drawn(&endless, None), ["循环", "  永动"]);
+    let stuck = format!("{HEAD}await agent('先', {{ label: '先' }})\nfor (;;) {{}}");
+    assert_eq!(drawn(&stuck, None), ["先"]);
+    let thrown = format!(
+        "{HEAD}if (!args.x) throw new Error('要给 x')\nawait agent('好', {{ label: '好' }})"
+    );
+    assert_eq!(
+        drawn(&thrown, None),
+        ["没给参数 → \"stop\"", "好", "结束 []"]
     );
 }

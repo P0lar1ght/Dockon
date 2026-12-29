@@ -91,6 +91,7 @@ pub async fn dispatch(
         protocol::WORKFLOW_OUTLINE => workflow::run_outline(&gateway, params),
         protocol::RHAI_OUTLINE => workflow::outline(params),
         protocol::WORKFLOW_STOP => workflow::stop(&gateway, params),
+        protocol::WORKFLOW_RESUME => workflow::resume(&gateway, params).await,
         // 功能插件登记的方法（`"gateway.methods"`）。
         _ => methods::call(gateway, method, params).await,
     }
@@ -123,6 +124,7 @@ fn opens_on_demand(method: &str) -> bool {
             | protocol::SLASH_EXECUTE
             | protocol::THREAD_FORK
             | protocol::SUBAGENT_PROMOTE
+            | protocol::WORKFLOW_RESUME
     )
 }
 
@@ -214,6 +216,7 @@ pub const CORE_METHODS: &[&str] = &[
     protocol::WORKFLOW_OUTLINE,
     protocol::RHAI_OUTLINE,
     protocol::WORKFLOW_STOP,
+    protocol::WORKFLOW_RESUME,
     protocol::JOB_LIST,
     protocol::JOB_OUTPUT,
     protocol::JOB_KILL,

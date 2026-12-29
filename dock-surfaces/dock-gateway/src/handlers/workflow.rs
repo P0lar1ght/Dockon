@@ -1,5 +1,7 @@
 //! `workflow/*`：一个线程起的工作流 run。只认起它的那一页（`threadId`），别的线程
-//! 拿着 run id 也查不到、停不了。run 只在内存里，Dock 重启后没有。
+//! 拿着 run id 也查不到、停不了。Dock 重启过的，从会话目录里的记录补。
+
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 
@@ -39,41 +41,37 @@ pub fn catalog(params: Value) -> Result<Value, RpcError> {
     Ok(json!({ "workflows": workflows }))
 }
 
-/// 一份脚本的流程图。Rhai 照语法树抽，逐句都有；JS 只有 `meta` 里写的那几步。
-fn outline_of(script: &str) -> Result<Value, String> {
-    let Some(meta) = dock_spine::js_workflow_meta(script) else {
+/// 一份脚本的流程图。Rhai 照语法树抽；JS 对着假结果走一遍（不真起子代理），给了 `args` 就
+/// 照那次的参数走。
+fn outline_of(script: &str, args: Option<&Value>) -> Result<Value, String> {
+    let Some(drawn) = dock_spine::js_workflow_outline(script, args) else {
         return dock_scripting::outline_script(script);
     };
-    let meta = meta?;
-    let nodes: Vec<Value> = meta["phases"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|phase| json!({ "type": "phase", "title": phase["title"] }))
-        .collect();
-    Ok(json!({ "meta": meta, "nodes": nodes, "tools": [] }))
+    let mut outline = drawn?;
+    outline["tools"] = json!([]);
+    Ok(outline)
 }
 
-/// `rhai/outline { script }` → `{ meta, nodes, tools }`，见 [`outline_of`]。不执行脚本。
+/// `rhai/outline { script }` → `{ meta, nodes, tools }`，见 [`outline_of`]。
 pub fn outline(params: Value) -> Result<Value, RpcError> {
     let script = params
         .get("script")
         .and_then(Value::as_str)
         .ok_or_else(|| RpcError::invalid_params("script 不能为空"))?;
-    outline_of(script).map_err(RpcError::invalid_params)
+    outline_of(script, None).map_err(RpcError::invalid_params)
 }
 
-/// 脚本里缺的展示说明（同一套语法树分析）。`dock check workflow` 用它告诉写脚本的人补哪里。
+/// 脚本里缺的展示说明。`dock check workflow` 用它告诉写脚本的人补哪里。
 pub fn display_hints(script: &str) -> Vec<String> {
-    if let Some(meta) = dock_spine::js_workflow_meta(script) {
-        return meta.map(|meta| js_hints(&meta)).unwrap_or_default();
+    match dock_spine::js_workflow_outline(script, None) {
+        Some(outline) => outline.map(|o| js_hints(&o)).unwrap_or_default(),
+        None => dock_scripting::display_hints(script).unwrap_or_default(),
     }
-    dock_scripting::display_hints(script).unwrap_or_default()
 }
 
-/// JS 脚本能从 `meta` 里看出来缺的那几样。
-fn js_hints(meta: &Value) -> Vec<String> {
+fn js_hints(outline: &Value) -> Vec<String> {
     let blank = |v: &Value| v.as_str().is_none_or(|s| s.trim().is_empty());
+    let meta = &outline["meta"];
     let phases = meta["phases"].as_array().cloned().unwrap_or_default();
     let mut hints = Vec::new();
     if blank(&meta["title"]) {
@@ -89,52 +87,74 @@ fn js_hints(meta: &Value) -> Vec<String> {
             phase["title"].as_str().unwrap_or_default()
         ));
     }
+    let mut agents = Vec::new();
+    agents_in(&outline["nodes"], &mut agents);
+    let mut lines: Vec<u64> = agents
+        .iter()
+        .filter(|agent| blank(&agent["title"]))
+        .filter_map(|agent| agent["line"].as_u64())
+        .collect();
+    lines.sort_unstable();
+    lines.dedup();
+    for line in lines {
+        hints.push(format!(
+            "第 {line} 行派的子代理没写 title：说一句它在做什么"
+        ));
+    }
     hints
+}
+
+/// 流程图里的每个子代理，循环里的也算。
+fn agents_in<'a>(nodes: &'a Value, found: &mut Vec<&'a Value>) {
+    for node in nodes.as_array().into_iter().flatten() {
+        match node["type"].as_str() {
+            Some("agent") => found.push(&node["agent"]),
+            Some("parallel") => found.extend(node["agents"].as_array().into_iter().flatten()),
+            Some("loop") => agents_in(&node["body"], found),
+            _ => {}
+        }
+    }
 }
 
 /// `workflow/outline { threadId, runId }` → `{ meta, nodes, tools }`：这条 run 启动时那份脚本的
 /// 流程图（同 `rhai/outline`）。只认起它的那一页。
 pub fn run_outline(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
-    let page = threads::resolve_param(gateway, &params)?;
-    let run_id = params
-        .get("runId")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| RpcError::invalid_params("runId 不能为空"))?;
-    let run = workflows::run(gateway.ctx(), run_id)
-        .filter(|r| r.page == page.identity)
-        .ok_or_else(|| RpcError::app("not_found", format!("这个线程没有工作流 {run_id}")))?;
-    outline_of(&run.script).map_err(|e| RpcError::app("invalid_script", e))
+    let run = workflows::run_param(gateway, &params)?;
+    outline_of(&run.script, Some(&run.args)).map_err(|e| RpcError::app("invalid_script", e))
 }
 
-/// `workflow/list { threadId }` → `{ runs }`，先起的在前。
+/// `workflow/list { threadId }` → `{ runs }`，先起的在前。会话关着时只有盘上记着的。
 pub fn list(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
-    let page = threads::resolve_param(gateway, &params)?;
-    let runs: Vec<Value> = workflows::runs_of(gateway.ctx(), &page.identity)
-        .iter()
-        .map(workflows::info)
-        .collect();
+    let runs = workflows::runs_of(gateway, &threads::thread_param(&params))?;
+    let runs: Vec<Value> = runs.iter().map(workflows::info).collect();
     Ok(json!({ "runs": runs }))
 }
 
 /// `workflow/stop { threadId, runId }`：停下一条在跑的 run（连同它派的子代理）。
 /// 已经结束的什么都不做（`stopped: false`）。
 pub fn stop(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
+    let run = workflows::run_param(gateway, &params)?;
+    let stopped = service(gateway)?.stop(&run.run_id).is_some();
+    Ok(json!({ "ok": true, "stopped": stopped }))
+}
+
+/// `workflow/resume { threadId, runId }`：接着跑一条停下 / 失败 / Dock 退出时没跑完的 run，
+/// 不经模型。到上限停下的，说「接着跑」就是再给一倍。起不了说清为什么（`cannot_resume`）。
+pub async fn resume(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
+    let run = workflows::run_param(gateway, &params)?;
     let page = threads::resolve_param(gateway, &params)?;
-    let run_id = params
-        .get("runId")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| RpcError::invalid_params("runId 不能为空"))?;
-    let run = workflows::run(gateway.ctx(), run_id)
-        .filter(|r| r.page == page.identity)
-        .ok_or_else(|| RpcError::app("not_found", format!("这个线程没有工作流 {run_id}")))?;
-    let wf = gateway
+    service(gateway)?
+        .resume(page.ctx, &run.run_id)
+        .await
+        .map_err(|why| RpcError::app("cannot_resume", why))?;
+    Ok(json!({ "ok": true }))
+}
+
+fn service(gateway: &GatewayHandle) -> Result<Arc<Workflows>, RpcError> {
+    gateway
         .ctx()
         .get::<Workflows>(WORKFLOWS)
-        .ok_or_else(|| RpcError::app("unavailable", "workflows service is not mounted"))?;
-    let stopped = wf.stop(&run.run_id).is_some();
-    Ok(json!({ "ok": true, "stopped": stopped }))
+        .ok_or_else(|| RpcError::app("unavailable", "workflows service is not mounted"))
 }
 
 #[cfg(test)]
@@ -142,18 +162,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_js_script_shows_its_declared_phases() {
+    fn a_js_script_is_drawn_and_told_what_it_did_not_explain() {
         let script = "export const meta = { name: 'a', description: 'd', phases: [\n\
-                      { title: '读', detail: '读文件' }, { title: '审' }] }\nawait agent('x')";
+                      { title: '读', detail: '读文件' }, { title: '审' }] }\n\
+                      phase('读')\nawait agent('x', { title: '读一遍' })\n\
+                      phase('审')\nfor (const _ of [1, 2]) await agent('y')";
         let outline = outline(json!({ "script": script })).unwrap();
         assert_eq!(outline["meta"]["phases"][0]["detail"], "读文件");
-        assert_eq!(
-            outline["nodes"],
-            json!([{ "type": "phase", "title": "读" }, { "type": "phase", "title": "审" }])
-        );
+        assert_eq!(outline["tools"], json!([]));
+        let nodes = outline["nodes"].as_array().unwrap().iter();
+        let kinds: Vec<_> = nodes.map(|n| n["type"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["phase", "agent", "phase", "loop", "finish"]);
         let hints = display_hints(script);
-        assert_eq!(hints.len(), 2, "{hints:?}");
+        assert_eq!(hints.len(), 3, "{hints:?}");
         assert!(hints[0].contains("title") && hints[1].contains("「审」"));
+        assert!(hints[2].contains("第 6 行"), "{hints:?}");
     }
 
     #[test]

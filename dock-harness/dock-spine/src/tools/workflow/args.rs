@@ -9,6 +9,14 @@ const MAX_AGENT_BUDGET: u64 = WorkflowToolInput::MAX_AGENT_BUDGET;
 pub(crate) struct NamedWorkflowArgs {
     pub args: serde_json::Value,
     pub agent_budget: Option<u64>,
+    pub token_budget: Option<u64>,
+}
+
+/// 斜杠命令开头的那几个 `--xxx`。
+#[derive(Debug, Default, PartialEq)]
+struct Flags {
+    agent_budget: Option<u64>,
+    token_budget: Option<u64>,
 }
 
 #[derive(serde::Deserialize)]
@@ -44,11 +52,13 @@ fn parse_agent_budget(value: u64) -> Result<u64, String> {
 
 pub(crate) fn parse_named_workflow_args(input: &str) -> Result<NamedWorkflowArgs, String> {
     let input = input.trim();
-    let (flag_budget, input) = parse_named_workflow_flags(input)?;
+    let (flags, input) = parse_named_workflow_flags(input)?;
+    let (flag_budget, token_budget) = (flags.agent_budget, flags.token_budget);
     if input.is_empty() {
         return Ok(NamedWorkflowArgs {
             args: serde_json::Value::Null,
             agent_budget: flag_budget,
+            token_budget,
         });
     }
     if let Ok(args @ serde_json::Value::Object(_)) =
@@ -62,32 +72,57 @@ pub(crate) fn parse_named_workflow_args(input: &str) -> Result<NamedWorkflowArgs
         return Ok(NamedWorkflowArgs {
             args,
             agent_budget: flag_budget.or(known.agent_budget),
+            token_budget,
         });
     }
     Ok(NamedWorkflowArgs {
         args: serde_json::json!({ "query": input, "objective": input }),
         agent_budget: flag_budget,
+        token_budget,
     })
 }
 
-fn parse_named_workflow_flags(mut input: &str) -> Result<(Option<u64>, &str), String> {
-    let mut agent_budget = None;
+fn parse_named_workflow_flags(mut input: &str) -> Result<(Flags, &str), String> {
+    let mut flags = Flags::default();
     loop {
         if let Some((value, remaining)) = parse_leading_arg(input, "agent-budget")? {
-            if agent_budget.is_some() {
+            if flags.agent_budget.is_some() {
                 return Err("set `--agent-budget` once".into());
             }
             let budget = value
                 .parse::<u64>()
                 .map_err(|_| "`--agent-budget` must be a positive integer".to_string())?;
-            agent_budget = Some(parse_agent_budget(budget)?);
+            flags.agent_budget = Some(parse_agent_budget(budget)?);
+            input = remaining;
+        } else if let Some((value, remaining)) = parse_leading_arg(input, "token-budget")? {
+            if flags.token_budget.is_some() {
+                return Err("set `--token-budget` once".into());
+            }
+            flags.token_budget = Some(parse_tokens(value)?);
             input = remaining;
         } else if let Some((_, remaining)) = parse_leading_arg(input, "effort")? {
             input = remaining;
         } else {
-            return Ok((agent_budget, input));
+            return Ok((flags, input));
         }
     }
+}
+
+/// `2000万`、`20m`、`800k`、`20000000`。
+fn parse_tokens(value: &str) -> Result<u64, String> {
+    let (digits, unit) = match value.char_indices().next_back() {
+        Some((at, '万')) => (&value[..at], 10_000.0),
+        Some((at, 'm' | 'M')) => (&value[..at], 1_000_000.0),
+        Some((at, 'k' | 'K')) => (&value[..at], 1_000.0),
+        _ => (value, 1.0),
+    };
+    digits
+        .parse::<f64>()
+        .map(|count| count * unit)
+        .ok()
+        .filter(|count| *count >= 1.0 && count.is_finite())
+        .map(|count| count as u64)
+        .ok_or_else(|| format!("`--token-budget` 要写成 2000万、20m 或 20000000（收到 {value}）"))
 }
 
 fn parse_leading_arg<'a>(input: &'a str, name: &str) -> Result<Option<(&'a str, &'a str)>, String> {
@@ -131,6 +166,9 @@ pub fn workflow_slash_arguments(name: &str, typed: &str) -> Result<String, Strin
     if let Some(budget) = parsed.agent_budget {
         value["agent_budget"] = serde_json::json!(budget);
     }
+    if let Some(budget) = parsed.token_budget {
+        value["token_budget"] = serde_json::json!(budget);
+    }
     Ok(value.to_string())
 }
 
@@ -151,24 +189,28 @@ pub fn workflow_command_arguments(args: &str) -> Result<(String, String), String
     Ok((name.to_string(), json))
 }
 
-/// `/workflow resume <名字或 run id> [--agent-budget N]`：接着跑一条没做完的。
+/// `/workflow resume <名字或 run id> [--agent-budget N] [--token-budget N]`：接着跑一条没做完的。
 fn resume_arguments(rest: &str) -> Result<(String, String), String> {
-    const USAGE: &str = "用法: /workflow resume <名字或 run id> [--agent-budget 200]";
+    const USAGE: &str =
+        "用法: /workflow resume <名字或 run id> [--agent-budget 200] [--token-budget 2000万]";
     let (target, flags) = rest
         .split_once(char::is_whitespace)
         .map_or((rest, ""), |(target, flags)| (target, flags.trim()));
     if target.is_empty() || target.starts_with("--") {
         return Err(USAGE.into());
     }
-    let (budget, left) = parse_named_workflow_flags(flags)?;
+    let (budgets, left) = parse_named_workflow_flags(flags)?;
     if !left.is_empty() {
         return Err(format!("接着跑沿用原来的参数，不能再给。{USAGE}"));
     }
     let mut value = serde_json::json!({
         "source": { "type": "resume", "resume_from_run_id": target }
     });
-    if let Some(budget) = budget {
+    if let Some(budget) = budgets.agent_budget {
         value["agent_budget"] = budget.into();
+    }
+    if let Some(budget) = budgets.token_budget {
+        value["token_budget"] = budget.into();
     }
     Ok((target.to_string(), value.to_string()))
 }
@@ -188,6 +230,9 @@ mod tests {
                 "agent_budget": 200,
             })
         );
+        let (_, json) = workflow_command_arguments("resume 审 --token-budget 2000万").unwrap();
+        assert!(json.contains("\"token_budget\":20000000"), "{json}");
+        assert!(workflow_command_arguments("resume 审 --token-budget 很多").is_err());
         assert!(workflow_command_arguments("resume").is_err());
         assert!(workflow_command_arguments("resume wf_1 别的参数").is_err());
     }

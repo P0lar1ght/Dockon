@@ -1,4 +1,4 @@
-use crate::host::{AgentResult, BudgetState, WorkflowHostRequest};
+use crate::host::{AgentResult, BudgetState, TokenBudget, WorkflowHostRequest};
 use crate::{History, ScriptLang, WorkflowOutcome, WorkflowRunParams, extract_meta, run_workflow};
 
 #[derive(Debug, Clone)]
@@ -71,7 +71,7 @@ pub fn validate_script_with_agent_budget(
                 }
                 R::SpawnAgent { opts, reply } if js => {
                     let output = match &opts.output_schema {
-                        Some(schema) => stub_for(schema, 0),
+                        Some(schema) => Stub::default().value(schema, ""),
                         None => "stub output".into(),
                     };
                     let _ = reply.send(Ok(AgentResult {
@@ -110,6 +110,11 @@ pub fn validate_script_with_agent_budget(
                         spent: agent_calls,
                         reserved: 0,
                         remaining: Some(agent_budget.saturating_sub(agent_calls)),
+                        tokens: Some(TokenBudget {
+                            total: 10_000_000,
+                            spent: agent_calls,
+                            remaining: 10_000_000 - agent_calls,
+                        }),
                     }));
                 }
                 R::RenderTemplate { reply, .. } => {
@@ -163,44 +168,60 @@ pub fn validate_script_with_agent_budget(
     })
 }
 
-/// 照 JSON Schema 造一份像样的假结果，冒烟时脚本才走得到用这些字段的地方。
-fn stub_for(schema: &serde_json::Value, depth: usize) -> serde_json::Value {
-    use serde_json::{Value, json};
-    if let Some(value) = schema.get("const") {
-        return value.clone();
+/// 照 JSON Schema 造假结果：冒烟、画流程图时脚本才走得到用这些字段的地方。
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Stub {
+    /// 文字写成 `{字段的标题或名字}`，不写死 `stub`。
+    pub named: bool,
+    /// 清单都是空的，是非都是「否」。
+    pub empty: bool,
+}
+
+impl Stub {
+    pub fn value(self, schema: &serde_json::Value, name: &str) -> serde_json::Value {
+        self.at(schema, name, 0)
     }
-    if let Some(first) = schema["enum"].as_array().and_then(|values| values.first()) {
-        return first.clone();
-    }
-    for key in ["anyOf", "oneOf"] {
-        if let Some(first) = schema[key].as_array().and_then(|options| options.first()) {
-            return stub_for(first, depth + 1);
+
+    fn at(self, schema: &serde_json::Value, name: &str, depth: usize) -> serde_json::Value {
+        use serde_json::{Value, json};
+        if let Some(value) = schema.get("const") {
+            return value.clone();
         }
-    }
-    let kind = match &schema["type"] {
-        Value::Array(kinds) => kinds.first().and_then(Value::as_str),
-        kind => kind.as_str(),
-    };
-    match kind.or(schema.get("properties").map(|_| "object")) {
-        Some("object") if depth < 16 => schema["properties"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(name, field)| (name.clone(), stub_for(field, depth + 1)))
-            .collect::<serde_json::Map<_, _>>()
-            .into(),
-        Some("object") => json!({}),
-        Some("array") if depth < 16 => {
-            let wanted = schema["minItems"].as_u64().unwrap_or(0).clamp(2, 8);
-            (0..wanted)
-                .map(|_| stub_for(&schema["items"], depth + 1))
-                .collect()
+        if let Some(first) = schema["enum"].as_array().and_then(|values| values.first()) {
+            return first.clone();
         }
-        Some("array") => json!([]),
-        Some("integer" | "number") => schema.get("minimum").cloned().unwrap_or(json!(1)),
-        Some("boolean") => json!(true),
-        Some("null") => Value::Null,
-        _ => json!("stub"),
+        for key in ["anyOf", "oneOf"] {
+            if let Some(first) = schema[key].as_array().and_then(|options| options.first()) {
+                return self.at(first, name, depth + 1);
+            }
+        }
+        let kind = match &schema["type"] {
+            Value::Array(kinds) => kinds.first().and_then(Value::as_str),
+            kind => kind.as_str(),
+        };
+        let name = schema["title"].as_str().unwrap_or(name);
+        match kind.or(schema.get("properties").map(|_| "object")) {
+            Some("object") if depth < 16 => schema["properties"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(key, field)| (key.clone(), self.at(field, key, depth + 1)))
+                .collect::<serde_json::Map<_, _>>()
+                .into(),
+            Some("object") => json!({}),
+            Some("array") if depth < 16 && !self.empty => {
+                let wanted = schema["minItems"].as_u64().unwrap_or(0).clamp(2, 8);
+                (0..wanted)
+                    .map(|_| self.at(&schema["items"], name, depth + 1))
+                    .collect()
+            }
+            Some("array") => json!([]),
+            Some("integer" | "number") => schema.get("minimum").cloned().unwrap_or(json!(1)),
+            Some("boolean") => json!(!self.empty),
+            Some("null") => Value::Null,
+            _ if self.named => json!(format!("{{{}}}", name.replace(['{', '}'], ""))),
+            _ => json!("stub"),
+        }
     }
 }
 

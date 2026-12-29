@@ -1288,6 +1288,7 @@ mod tests {
                     spent: 0,
                     reserved: 0,
                     remaining: None,
+                    tokens: None,
                 }));
             }
         });
@@ -1905,6 +1906,7 @@ mod tests {
                     spent: 123,
                     reserved: 100,
                     remaining: Some(777),
+                    tokens: None,
                 }));
             }
             _ => {}

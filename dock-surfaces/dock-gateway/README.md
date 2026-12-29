@@ -834,17 +834,18 @@ MCP 服务器给工具挂的 `ui://` 界面（见 `docs/tools/mcp.md`「MCP Apps
 ### 工作流（能力 `workflows`）
 
 模型用 `workflow` 起的 run，挂在起它的那一页：只有那一页的订阅者收到推送。
-`workflow/list`、`workflow/stop`、`workflow/outline` 只认那一页的 `threadId`。
+`workflow/list`、`workflow/stop`、`workflow/resume`、`workflow/outline` 只认起它的那个 `threadId`。
 `workflow/catalog`、`rhai/outline` 不看会话；`workflow/catalog` 带整段脚本，只认受信连接。
-run 只在 Dock 内存里（不落盘），Dock 重启后 `workflow/list` 是空的。它派的子代理照常走「子代理」一节（`toolCallId` 为 `null`）。
+run 记在会话目录里，Dock 重启后、会话关着时 `workflow/list` 也有（存记录之前的老 run 没有）。它派的子代理照常走「子代理」一节（`toolCallId` 为 `null`）。
 
 | 方法 / 推送 | 作用 |
 |---|---|
 | `workflow/catalog { cwd? }` | 能启动的脚本 `{ workflows: [{ name, description, whenToUse, source, path, script }] }`。不需要开会话；`cwd` 是绝对路径时带上该项目的 `.dock/workflows` |
-| `rhai/outline { script }` | 用 Rhai 语法树抽出 `{ meta, nodes, tools }`，不执行，见下。编译失败回 `invalid_params` |
+| `rhai/outline { script }` | 一份脚本的 `{ meta, nodes, tools }`，见下。Rhai 照语法树抽，不执行；JS 工作流对着假结果走一遍，不真起子代理。编译失败回 `invalid_params` |
 | `workflow/outline { threadId?, runId }` | 这条 run 启动时那份脚本的 `{ meta, nodes, tools }`（内联脚本、重名 run 也行） |
 | `workflow/list { threadId? }` | 这个线程起的 run `{ runs: [Run] }`，先起的在前 |
 | `workflow/stop { threadId?, runId }` | 停下在跑的 run（连同它派的子代理）；已结束的回 `stopped: false` |
+| `workflow/resume { threadId?, runId }` | 接着跑一条 `resumable` 的 run，不经模型；做完的子代理直接用存下的结果，到上限停下的再给一倍。关着的会话先开页。起不了回 `cannot_resume`，`message` 说为什么 |
 | 推送 `workflow/updated { run }` | run 出现了或变了（阶段、子代理行、日志、收尾）；只推不记，`seq` 为 0 |
 
 - `rhai/outline` 的结果：
@@ -871,6 +872,8 @@ run 只在 Dock 内存里（不落盘），Dock 重启后 `workflow/list` 是空
   - `phaseRuns: [{ title, note, durationMs }]`：走过的每一步，按第一次进去的先后；`note` 是这一步里最后一条 `log()`，
     `durationMs` 正在走的算到那次推送，再进一次接着加；
   - `startedAt`（毫秒）、`durationMs`（在跑时算到那次推送，结束就定住）、`agentBudget`、`agentsUsed`；
+  - `tokenBudget`、`tokensUsed`：整条 run 的 token 上限和已用（输入 + 输出，命中缓存的也算，只算做完的子代理）；
+  - `resumable`：没做完、记在盘上，能 `workflow/resume`；`outOfBudget`：是到了上限才停下的；
   - `agents: [{ agentId, label, title, phase, status, durationMs, tokensUsed, latestReport, outcome }]`，按脚本派它们的先后；
     `status` 同子代理行的 `running` / `completed` / `failed` / `cancelled`，`latestReport` 截到 2000 字（失败时是原因），
     `title` 是它在做什么，`outcome` 是交回了什么（「6 条论据」），没有是 `null`；
