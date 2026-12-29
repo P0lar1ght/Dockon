@@ -1,8 +1,10 @@
 pub mod engine;
 pub mod host;
 pub mod journal;
+mod js;
 pub mod meta;
 pub mod run;
+pub mod saved;
 pub mod validate;
 
 pub const MAX_WORKFLOW_NAME_LEN: usize = 64;
@@ -37,11 +39,50 @@ pub(crate) fn with_rhai_hint(msg: String) -> String {
     format!("{msg}\nhint: {hint}")
 }
 
-pub use engine::{WorkflowRunParams, run_workflow};
+/// 从 Rhai 或别家脚本带过来的写法，在 JS 流程脚本里对应什么。
+pub(crate) fn with_js_hint(msg: String) -> String {
+    let hint = if msg.contains("complete is not defined") {
+        "没有 complete()：用顶层 `return 结果` 交回结果。"
+    } else if msg.contains("setTimeout is not defined") {
+        "没有定时器：agent() 自己会等到做完。"
+    } else if msg.contains("require is not defined") || msg.contains("process is not defined") {
+        "流程脚本里没有 Node 的接口：读文件、跑命令交给 agent() 去做。"
+    } else {
+        return msg;
+    };
+    format!("{msg}\n提示：{hint}")
+}
+
+/// 流程脚本用哪种语言写的。看第一条语句，不看文件名。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptLang {
+    Js,
+    Rhai,
+}
+
+impl ScriptLang {
+    pub fn of(script: &str) -> Self {
+        if js::is_js(script) {
+            Self::Js
+        } else {
+            Self::Rhai
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Js => "js",
+            Self::Rhai => "rhai",
+        }
+    }
+}
+
+pub use engine::{History, WorkflowRunParams, run_workflow};
 pub use host::{AgentOpts, AgentResult, BudgetState, HostError, WorkflowHostRequest};
 pub use journal::{Journal, JournalEntry, JournalError};
 pub use meta::{MetaError, PhaseMeta, WorkflowMeta, extract_meta};
 pub use run::{PauseKind, WorkflowOutcome};
+pub use saved::SavedCalls;
 pub use validate::{
     ValidationError, ValidationReport, validate_script, validate_script_with_agent_budget,
 };

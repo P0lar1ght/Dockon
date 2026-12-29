@@ -17,7 +17,7 @@ pub struct WorkflowMeta {
     /// 几条能直接照抄的用法（`/code-review #42`），界面列成「试试」。
     #[serde(default)]
     pub examples: Vec<String>,
-    #[serde(default)]
+    #[serde(default, alias = "whenToUse")]
     pub when_to_use: Option<String>,
     #[serde(default)]
     pub phases: Vec<PhaseMeta>,
@@ -35,7 +35,9 @@ pub struct PhaseMeta {
 pub enum MetaError {
     #[error("script failed to parse: {0}")]
     Parse(String),
-    #[error("first statement must be `let meta = #{{ ... }};`")]
+    #[error(
+        "first statement must be `export const meta = {{ ... }}` (JS) or `let meta = #{{ ... }};` (Rhai)"
+    )]
     MetaNotFirst,
     #[error("meta is not a valid map: {0}")]
     InvalidShape(String),
@@ -58,6 +60,15 @@ pub enum MetaError {
 const META_PROBE_MAX_OPS: u64 = 100_000;
 
 pub fn extract_meta(script: &str) -> Result<WorkflowMeta, MetaError> {
+    let meta = match crate::ScriptLang::of(script) {
+        crate::ScriptLang::Js => crate::js::extract_meta(script)?,
+        crate::ScriptLang::Rhai => extract_rhai_meta(script)?,
+    };
+    validate_meta(&meta)?;
+    Ok(meta)
+}
+
+fn extract_rhai_meta(script: &str) -> Result<WorkflowMeta, MetaError> {
     if !first_statement_is_meta(script) {
         return Err(MetaError::MetaNotFirst);
     }
@@ -81,11 +92,7 @@ pub fn extract_meta(script: &str) -> Result<WorkflowMeta, MetaError> {
         .get_value::<rhai::Map>("meta")
         .ok_or(MetaError::MetaNotFirst)?;
 
-    let meta: WorkflowMeta = rhai::serde::from_dynamic(&meta_dyn.into())
-        .map_err(|e| MetaError::InvalidShape(e.to_string()))?;
-
-    validate_meta(&meta)?;
-    Ok(meta)
+    rhai::serde::from_dynamic(&meta_dyn.into()).map_err(|e| MetaError::InvalidShape(e.to_string()))
 }
 
 fn validate_meta(meta: &WorkflowMeta) -> Result<(), MetaError> {
@@ -190,25 +197,23 @@ fn valid_workflow_name(name: &str) -> bool {
 }
 
 fn first_statement_is_meta(script: &str) -> bool {
+    skip_comments(script)
+        .is_some_and(|rest| rest.starts_with("let meta") || rest.starts_with("const meta"))
+}
+
+/// 从第一条语句开始的那一段（两种语言的注释写法一样）。注释没闭合是 `None`。
+pub(crate) fn skip_comments(script: &str) -> Option<&str> {
     let mut rest = script;
     loop {
         rest = rest.trim_start();
         if let Some(after) = rest.strip_prefix("//") {
-            rest = after.split_once('\n').map(|(_, r)| r).unwrap_or("");
-            continue;
+            rest = after.split_once('\n').map_or("", |(_, r)| r);
+        } else if let Some(after) = rest.strip_prefix("/*") {
+            rest = after.split_once("*/")?.1;
+        } else {
+            return Some(rest);
         }
-        if let Some(after) = rest.strip_prefix("/*") {
-            match after.split_once("*/") {
-                Some((_, r)) => {
-                    rest = r;
-                    continue;
-                }
-                None => return false,
-            }
-        }
-        break;
     }
-    rest.starts_with("let meta") || rest.starts_with("const meta")
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 use crate::host::{AgentResult, BudgetState, WorkflowHostRequest};
-use crate::{Journal, WorkflowOutcome, WorkflowRunParams, extract_meta, run_workflow};
+use crate::{History, ScriptLang, WorkflowOutcome, WorkflowRunParams, extract_meta, run_workflow};
 
 #[derive(Debug, Clone)]
 pub struct ValidationReport {
@@ -46,6 +46,7 @@ pub fn validate_script_with_agent_budget(
 ) -> Result<ValidationReport, ValidationError> {
     let meta = extract_meta(script)?;
 
+    let js = ScriptLang::of(script) == ScriptLang::Js;
     let (host_tx, mut host_rx) = tokio::sync::mpsc::unbounded_channel();
     let host = std::thread::spawn(move || {
         use WorkflowHostRequest as R;
@@ -67,6 +68,20 @@ pub fn validate_script_with_agent_budget(
                 R::ReleaseAgentCalls { count, reply } => {
                     agent_calls = agent_calls.saturating_sub(count);
                     let _ = reply.send(Ok(()));
+                }
+                R::SpawnAgent { opts, reply } if js => {
+                    let output = match &opts.output_schema {
+                        Some(schema) => stub_for(schema, 0),
+                        None => "stub output".into(),
+                    };
+                    let _ = reply.send(Ok(AgentResult {
+                        agent_id: "stub".into(),
+                        success: true,
+                        output,
+                        cancelled: false,
+                        tokens_used: 1,
+                        duration_ms: 1,
+                    }));
                 }
                 R::SpawnAgent { reply, .. } => {
                     let _ = reply.send(Ok(AgentResult {
@@ -109,7 +124,8 @@ pub fn validate_script_with_agent_budget(
                 R::GitDiffSince { reply, .. } => {
                     let _ = reply.send(Ok("".into()));
                 }
-                R::Phase { .. } | R::Log { .. } | R::Telemetry { .. } => {}
+                R::AgentReplayed { .. } | R::Phase { .. } | R::Log { .. } | R::Telemetry { .. } => {
+                }
             }
         }
     });
@@ -117,7 +133,7 @@ pub fn validate_script_with_agent_budget(
     let outcome = run_workflow(WorkflowRunParams {
         script: script.to_string(),
         args: args.unwrap_or_else(default_probe_args),
-        journal: Journal::new(None),
+        history: History::fresh(script, None),
         host_tx,
         cancel: tokio_util::sync::CancellationToken::new(),
         max_ops: 10_000_000,
@@ -145,6 +161,47 @@ pub fn validate_script_with_agent_budget(
         outcome_ok,
         outcome_summary,
     })
+}
+
+/// 照 JSON Schema 造一份像样的假结果，冒烟时脚本才走得到用这些字段的地方。
+fn stub_for(schema: &serde_json::Value, depth: usize) -> serde_json::Value {
+    use serde_json::{Value, json};
+    if let Some(value) = schema.get("const") {
+        return value.clone();
+    }
+    if let Some(first) = schema["enum"].as_array().and_then(|values| values.first()) {
+        return first.clone();
+    }
+    for key in ["anyOf", "oneOf"] {
+        if let Some(first) = schema[key].as_array().and_then(|options| options.first()) {
+            return stub_for(first, depth + 1);
+        }
+    }
+    let kind = match &schema["type"] {
+        Value::Array(kinds) => kinds.first().and_then(Value::as_str),
+        kind => kind.as_str(),
+    };
+    match kind.or(schema.get("properties").map(|_| "object")) {
+        Some("object") if depth < 16 => schema["properties"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(name, field)| (name.clone(), stub_for(field, depth + 1)))
+            .collect::<serde_json::Map<_, _>>()
+            .into(),
+        Some("object") => json!({}),
+        Some("array") if depth < 16 => {
+            let wanted = schema["minItems"].as_u64().unwrap_or(0).clamp(2, 8);
+            (0..wanted)
+                .map(|_| stub_for(&schema["items"], depth + 1))
+                .collect()
+        }
+        Some("array") => json!([]),
+        Some("integer" | "number") => schema.get("minimum").cloned().unwrap_or(json!(1)),
+        Some("boolean") => json!(true),
+        Some("null") => Value::Null,
+        _ => json!("stub"),
+    }
 }
 
 fn truncate(s: &str) -> String {

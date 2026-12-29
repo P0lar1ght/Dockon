@@ -62,7 +62,7 @@ impl Journal {
     }
 
     pub fn load(path: PathBuf) -> Result<Self, JournalError> {
-        let content = match read_journal_bounded(&path) {
+        let content = match read_bounded(&path) {
             Ok(content) => content,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
@@ -252,7 +252,7 @@ impl Journal {
     }
 }
 
-fn read_journal_bounded(path: &Path) -> std::io::Result<Vec<u8>> {
+pub(crate) fn read_bounded(path: &Path) -> std::io::Result<Vec<u8>> {
     let metadata = std::fs::symlink_metadata(path)?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err(std::io::Error::new(

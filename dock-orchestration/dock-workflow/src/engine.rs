@@ -7,15 +7,45 @@ use tokio_util::sync::CancellationToken;
 use crate::host::{AgentOpts, HostError, WorkflowHostRequest};
 use crate::journal::{HOST_ERROR_KEY, Journal, JournalError, request_hash};
 use crate::run::{PauseKind, WorkflowOutcome};
-use crate::{MAX_HOST_CALLS, MAX_PARALLEL};
+use crate::{MAX_HOST_CALLS, MAX_PARALLEL, SavedCalls, ScriptLang};
 
 pub struct WorkflowRunParams {
     pub script: String,
     pub args: serde_json::Value,
-    pub journal: Journal,
+    pub history: History,
     pub host_tx: mpsc::UnboundedSender<WorkflowHostRequest>,
     pub cancel: CancellationToken,
     pub max_ops: u64,
+}
+
+/// 这条 run 做过的事，续跑时用。两种引擎认同一次调用的办法不同，记法也不同。
+pub enum History {
+    Js(SavedCalls),
+    Rhai(Journal),
+}
+
+impl History {
+    /// 新的一次 run。`path` 是 `None` 就只在内存里。
+    pub fn fresh(script: &str, path: Option<std::path::PathBuf>) -> Self {
+        match ScriptLang::of(script) {
+            ScriptLang::Js => Self::Js(SavedCalls::new(path)),
+            ScriptLang::Rhai => Self::Rhai(Journal::new(path)),
+        }
+    }
+
+    /// 接着上次的。文件不存在等于什么都没做过。
+    pub fn load(script: &str, path: std::path::PathBuf) -> Result<Self, JournalError> {
+        Ok(match ScriptLang::of(script) {
+            ScriptLang::Js => Self::Js(SavedCalls::load(path)?),
+            ScriptLang::Rhai => Self::Rhai(Journal::load(path)?),
+        })
+    }
+}
+
+impl From<Journal> for History {
+    fn from(journal: Journal) -> Self {
+        Self::Rhai(journal)
+    }
 }
 
 impl WorkflowRunParams {
@@ -99,15 +129,39 @@ fn drain_parallel_replies(pending: Vec<PendingAgent>) {
     }
 }
 
+/// 跑一份流程脚本到底。会阻塞：别在异步任务里直接调，放进 `spawn_blocking`。
 pub fn run_workflow(params: WorkflowRunParams) -> WorkflowOutcome {
     let WorkflowRunParams {
         script,
         args,
-        journal,
+        history,
         host_tx,
         cancel,
         max_ops,
     } = params;
+    let journal = match (ScriptLang::of(&script), history) {
+        (ScriptLang::Js, history) => {
+            let History::Js(saved) = history else {
+                return WorkflowOutcome::Failed {
+                    error: "这条 run 的记录是 Rhai 脚本留下的，不能拿 JS 脚本接着跑".into(),
+                };
+            };
+            return crate::js::run(crate::js::JsRun {
+                script,
+                args,
+                saved,
+                host_tx,
+                cancel,
+                max_ops,
+            });
+        }
+        (ScriptLang::Rhai, History::Rhai(journal)) => journal,
+        (ScriptLang::Rhai, History::Js(_)) => {
+            return WorkflowOutcome::Failed {
+                error: "这条 run 的记录是 JS 脚本留下的，不能拿 Rhai 脚本接着跑".into(),
+            };
+        }
+    };
 
     let ctx = Arc::new(Mutex::new(Ctx {
         host_tx,
@@ -458,6 +512,7 @@ fn spawn_agent_call(ctx: &Arc<Mutex<Ctx>>, opts: AgentOpts) -> ScriptResult<Dyna
     if is_live {
         reserve_agent_calls(ctx, 1)?;
     }
+    let shown = (!is_live).then(|| opts.clone());
     let value = match host_call(
         ctx,
         "spawn_agent",
@@ -473,7 +528,21 @@ fn spawn_agent_call(ctx: &Arc<Mutex<Ctx>>, opts: AgentOpts) -> ScriptResult<Dyna
             return Err(err);
         }
     };
+    if let Some(opts) = shown {
+        announce_replayed(ctx, opts, &value);
+    }
     value_to_dynamic(&value)
+}
+
+/// 续跑时没真起的那个：告诉宿主，进度里照样有它一行。
+fn announce_replayed(ctx: &Arc<Mutex<Ctx>>, opts: AgentOpts, value: &serde_json::Value) {
+    if let Ok(result) = serde_json::from_value(value.clone()) {
+        let _ = ctx
+            .lock()
+            .unwrap()
+            .host_tx
+            .send(WorkflowHostRequest::AgentReplayed { opts, result });
+    }
 }
 
 fn agent_opts_from_map(prompt: Option<&str>, map: rhai::Map) -> ScriptResult<AgentOpts> {
@@ -565,7 +634,10 @@ fn register_host_fns(engine: &mut rhai::Engine, ctx: &Arc<Mutex<Ctx>>) {
                     replay_spawn_agent(&g.journal, seq, &payload, &hash)
                 };
                 match replayed {
-                    Ok(Some(value)) => pending.push(PendingAgent::Replayed(value)),
+                    Ok(Some(value)) => {
+                        announce_replayed(&c, opts, &value);
+                        pending.push(PendingAgent::Replayed(value));
+                    }
                     Ok(None) => {
                         let (reply_tx, reply_rx) = oneshot::channel();
                         if c.lock()
@@ -923,6 +995,17 @@ mod tests {
         })
     }
 
+    /// 重放时宿主只收到「这个用了存下的结果」的告知，一个真请求都没有。
+    fn assert_only_replays(rx: &mut mpsc::UnboundedReceiver<WorkflowHostRequest>) {
+        while let Ok(req) = rx.try_recv() {
+            assert!(
+                matches!(req, WorkflowHostRequest::AgentReplayed { .. }),
+                "replay must not hit the host: {}",
+                req.kind()
+            );
+        }
+    }
+
     fn agent_result(output: &str) -> AgentResult {
         AgentResult {
             agent_id: "child-1".into(),
@@ -942,7 +1025,7 @@ mod tests {
         WorkflowRunParams {
             script: script.to_string(),
             args: serde_json::json!({ "objective": "test" }),
-            journal,
+            history: journal.into(),
             host_tx,
             cancel: CancellationToken::new(),
             max_ops: WorkflowRunParams::DEFAULT_MAX_OPS,
@@ -1548,10 +1631,7 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let replay = run_workflow(params(script, journal, tx));
         assert!(matches!(replay, WorkflowOutcome::Completed { .. }));
-        assert!(
-            rx.try_recv().is_err(),
-            "dense soft-failure replay must not reexecute either sibling"
-        );
+        assert_only_replays(&mut rx);
     }
 
     #[test]
@@ -1666,7 +1746,7 @@ mod tests {
             }
             other => panic!("expected Completed, got {other:?}"),
         }
-        assert!(rx.try_recv().is_err(), "replay must not hit the host");
+        assert_only_replays(&mut rx);
     }
 
     #[test]
@@ -1719,7 +1799,7 @@ mod tests {
             }
             other => panic!("expected Completed, got {other:?}"),
         }
-        assert!(rx.try_recv().is_err(), "replay must not hit the host");
+        assert_only_replays(&mut rx);
     }
 
     #[test]

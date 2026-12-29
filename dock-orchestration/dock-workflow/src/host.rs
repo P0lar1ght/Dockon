@@ -80,6 +80,11 @@ pub enum WorkflowHostRequest {
         opts: AgentOpts,
         reply: oneshot::Sender<Result<AgentResult, HostError>>,
     },
+    /// 续跑时直接用了上次存下的结果，没有真起。宿主只记账、补一行进度。
+    AgentReplayed {
+        opts: AgentOpts,
+        result: AgentResult,
+    },
     Phase {
         title: String,
         replayed: bool,
@@ -122,6 +127,7 @@ impl WorkflowHostRequest {
             Self::ReserveAgentCalls { .. } => "reserve_agent_calls",
             Self::ReleaseAgentCalls { .. } => "release_agent_calls",
             Self::SpawnAgent { .. } => "spawn_agent",
+            Self::AgentReplayed { .. } => "agent_replayed",
             Self::Phase { .. } => "phase",
             Self::Log { .. } => "log",
             Self::Telemetry { .. } => "telemetry",
