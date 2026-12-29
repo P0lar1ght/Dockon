@@ -48,7 +48,7 @@ pub(crate) fn budget_chars(window_tokens: u64) -> usize {
 ///    for the catalog.
 /// 2. **Can they act on it.** The loader has to be callable from this
 ///    session: on its sampler, or on-demand behind a `use_tool` it holds. A
-///    preset whose allowlist omits `skill` (`warden`) would otherwise be handed
+///    preset whose allowlist omits `skill` would otherwise be handed
 ///    a catalog it cannot use: the sampler filters the tool out and `use_tool`
 ///    hits the same allowlist — so the listing only buys a failed call.
 ///
@@ -349,7 +349,7 @@ mod tests {
     }
 
     /// The header names a loader; a session that cannot call it must not be
-    /// handed the catalog. Covers `warden` (allowlist omits `skill`) and any
+    /// handed the catalog. Covers a preset whose allowlist omits `skill` and any
     /// harness where the loader plugin is simply not mounted.
     #[tokio::test]
     async fn an_uncallable_loader_withholds_the_listing() {
@@ -384,16 +384,13 @@ mod tests {
             .provide(SESSIONS, Sessions::isolated_as(child.clone(), "child-1"))
             .unwrap();
 
-        let mut narrow = crate::agent::presets::SubagentDef {
+        let mut narrow = crate::agent::presets::AgentPreset {
             name: "explore".into(),
             ..Default::default()
         };
         narrow.listings = false;
         child
-            .provide(
-                AGENT_PRESETS,
-                AgentPresets::overlay(narrow.to_preset("explore")),
-            )
+            .provide(AGENT_PRESETS, AgentPresets::overlay(narrow.clone()))
             .unwrap();
         assert!(
             !wants_listing(&child, "skill"),
@@ -404,16 +401,13 @@ mod tests {
         wide_ctx
             .provide(SESSIONS, Sessions::isolated_as(wide_ctx.clone(), "child-2"))
             .unwrap();
-        let wide = crate::agent::presets::SubagentDef {
+        let wide = crate::agent::presets::AgentPreset {
             name: "general-purpose".into(),
             listings: true,
             ..Default::default()
         };
         wide_ctx
-            .provide(
-                AGENT_PRESETS,
-                AgentPresets::overlay(wide.to_preset("general-purpose")),
-            )
+            .provide(AGENT_PRESETS, AgentPresets::overlay(wide.clone()))
             .unwrap();
         assert!(
             wants_listing(&wide_ctx, "skill"),

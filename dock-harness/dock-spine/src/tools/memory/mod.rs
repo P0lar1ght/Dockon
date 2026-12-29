@@ -1120,6 +1120,75 @@ mod tests {
         assert!(out.content.contains("Dock 维护"), "{}", out.content);
     }
 
+    /// 只读说的是不改项目：写文件工具留着，但只能写记忆笔记；记忆关着就不给。
+    /// 定义里标的只读、派活时收窄的只读都一样。
+    #[tokio::test]
+    async fn read_only_agents_can_write_notes_but_not_the_project() {
+        use crate::agent::capability::CapabilityMode;
+        use crate::host::settings::{AppSettings, PermissionMode};
+        use crate::names::{AGENT_PRESETS, CAPABILITY};
+        use crate::{AgentPreset, AgentPresets};
+        let project = tempfile::tempdir().unwrap();
+        let _env = dock_base::test_env::scoped()
+            .home()
+            .set("DOCK_MEMORY", "1")
+            .cwd(project.path());
+        let root = Context::new();
+        let settings = AppSettings::new("x");
+        settings.set_permission_mode(PermissionMode::Allow);
+        let _settings = root.provide(crate::names::SETTINGS, settings).unwrap();
+        let _tools = root.provide(TOOLS, Tools::workspace(root.clone())).unwrap();
+        root.plugin(tool_memory(), ())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let tools = (*root.get::<Tools>(TOOLS).unwrap()).clone();
+        let memory = root.get::<Memory>(MEMORY).unwrap();
+        let topics = memory.root().workspace.topics.clone();
+        memory.root().ensure_layout().unwrap();
+
+        let marked = root.isolate(AGENT_PRESETS);
+        let preset = AgentPreset {
+            read_only: true,
+            ..AgentPreset::new("reviewer")
+        };
+        let _marked = marked
+            .provide(AGENT_PRESETS, AgentPresets::overlay(preset))
+            .unwrap();
+        let narrowed = root.isolate(CAPABILITY);
+        let _narrowed = narrowed
+            .provide(CAPABILITY, CapabilityMode::ReadOnly)
+            .unwrap();
+        let write = |target: PathBuf| ToolCall {
+            id: "w".into(),
+            name: "write_file".into(),
+            arguments: serde_json::json!({
+                "target_file": target,
+                "contents": "---\ndescription: d\n---\n# 登录注入不成立\n",
+            })
+            .to_string(),
+        };
+        let sees = |ctx: &Context| {
+            let specs = tools.specs_for_model_on(ctx);
+            specs.iter().any(|s| s.name == "write_file")
+        };
+        for (who, ctx) in [("marked", &marked), ("narrowed", &narrowed)] {
+            assert!(sees(ctx), "{who}");
+            let note = topics.join(format!("{who}.md"));
+            let out = tools.execute_on(ctx, write(note.clone())).await;
+            assert!(!out.is_error && note.is_file(), "{who}: {}", out.content);
+            let file = project.path().join("src.rs");
+            let out = tools.execute_on(ctx, write(file.clone())).await;
+            assert_eq!(out.content, crate::tools::read_only::EDIT_DENIED, "{who}");
+            assert!(out.is_error && !file.exists(), "{who}");
+        }
+        memory.toggle_session().unwrap();
+        assert!(!memory.enabled());
+        assert!(!sees(&marked) && !sees(&narrowed), "记忆关着就没得写");
+        assert!(sees(&root), "能写的不受影响");
+    }
+
     /// 写记忆笔记时 frontmatter 写错了（`kind: nagative`），工具结果里回中文说明让它改；
     /// 写对了不多话。
     #[tokio::test]

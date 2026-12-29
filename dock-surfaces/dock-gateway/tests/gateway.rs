@@ -3226,7 +3226,7 @@ async fn preset_resident_tools_round_trip_and_survive_old_clients() {
 }
 
 /// `keepAlive` 缺省**沿用已有**：老客户端（没这个开关）整份写回不会把常驻标记抹掉，
-/// 显式传 `false` 才关掉。内置 `warden` 的「观」默认常驻，这条也守着。
+/// 显式传 `false` 才关掉。
 #[tokio::test]
 async fn preset_keep_alive_survives_old_clients() {
     let _presets = presets_disk().await;
@@ -3234,17 +3234,6 @@ async fn preset_keep_alive_survives_old_clients() {
     let ticket = h.pair_ticket().await;
     let mut rpc = Rpc::connect(h.addr, &ticket).await;
     let _ = rpc.call("initialize", json!({})).await;
-
-    // 内置 warden 的「观」是常驻角色。
-    let shipped = rpc.call("preset/get", json!({ "id": "warden" })).await;
-    let guan = shipped["result"]["preset"]["agents"]
-        .as_array()
-        .expect("warden agents")
-        .iter()
-        .find(|a| a["id"] == json!("观"))
-        .expect("warden has 观")
-        .clone();
-    assert_eq!(guan["keepAlive"], json!(true), "{shipped}");
 
     let made = rpc
         .call(
@@ -3303,39 +3292,122 @@ async fn preset_keep_alive_survives_old_clients() {
     let _ = rpc.call("preset/delete", json!({ "id": id })).await;
 }
 
-/// 用户层有一份**升级前落盘**的角色文件（那时还没有 `keep_alive` 键）→ 常驻标记
-/// 要沿用内置的 true，不能被整份替换抹掉。
+/// 会话用的预设不在了（用户删了，或内置的去掉了）：会话照样打得开、能接着聊，用现在的预设。
 #[tokio::test]
-async fn an_old_user_layer_role_file_keeps_the_built_in_keep_alive() {
+async fn a_session_whose_preset_is_gone_still_opens() {
+    let _presets = presets_disk().await;
+    let h = Harness::boot_with_pages().await;
+    let ticket = h.pair_ticket().await;
+    let mut rpc = Rpc::connect(h.addr, &ticket).await;
+    rpc.call("initialize", json!({})).await;
+    let made = rpc
+        .call(
+            "preset/create",
+            json!({ "name": "要删的", "basedOn": "code" }),
+        )
+        .await;
+    let preset = made["result"]["preset"]["id"].as_str().unwrap().to_string();
+    let dir = project_dir("gone-preset");
+    let started = rpc
+        .call(
+            "thread/start",
+            json!({ "cwd": dir.display().to_string(), "presetId": preset }),
+        )
+        .await;
+    let id = started["result"]["thread"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    rpc.call("thread/subscribe", json!({ "threadId": id }))
+        .await;
+    let turn = |text: &str| json!({ "threadId": id, "message": text });
+    rpc.call("turn/start", turn("第一句")).await;
+    rpc.wait_notification("item/user_message", Duration::from_secs(5))
+        .await;
+    rpc.call("thread/close", json!({ "threadId": id })).await;
+    let gone = rpc.call("preset/delete", json!({ "id": preset })).await;
+    assert!(gone.get("error").is_none(), "{gone}");
+
+    let reopened = rpc.call("thread/open", json!({ "threadId": id })).await;
+    assert_eq!(reopened["result"]["thread"]["id"], json!(id), "{reopened}");
+    rpc.call("thread/subscribe", json!({ "threadId": id }))
+        .await;
+    let next = rpc.call("turn/start", turn("第二句")).await;
+    assert!(next.get("error").is_none(), "{next}");
+    rpc.wait_notification("item/user_message", Duration::from_secs(5))
+        .await;
+    rpc.call("thread/close", json!({ "threadId": id })).await;
+}
+
+/// 角色文件写坏了：`preset/get` 带 `error`。客户端原样带回来就是没动它，磁盘上那份留着让人
+/// 改；不带 `error` 是重写一份。以前整份写回会拿空的把它盖掉。
+#[tokio::test]
+async fn a_broken_role_file_survives_saving_the_rest_of_the_preset() {
     let _presets = presets_disk().await;
     isolated_home();
     let home = std::path::PathBuf::from(std::env::var("DOCK_HOME").unwrap());
-    let dir = home.join("presets").join("warden").join("agents");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join("观.yml"),
-        "name: 观\ndescription: 升级前落盘的一份角色文件\npersona: 旧人设\ntools:\n  - read_file\n",
-    )
-    .unwrap();
+    let dir = home.join("presets").join("brokenrole");
+    std::fs::create_dir_all(dir.join("agents")).unwrap();
+    std::fs::write(dir.join("agent.yml"), "name: 甲\ntools: [task]\n").unwrap();
+    let file = dir.join("agents").join("r.yml");
+    let broken = "name: 审查\nread_only: true\ntools: read_file\n";
+    std::fs::write(&file, broken).unwrap();
 
     let h = Harness::boot_with_pages().await;
     let ticket = h.pair_ticket().await;
     let mut rpc = Rpc::connect(h.addr, &ticket).await;
     let _ = rpc.call("initialize", json!({})).await;
-    let got = rpc.call("preset/get", json!({ "id": "warden" })).await;
-    let guan = got["result"]["preset"]["agents"]
-        .as_array()
-        .expect("warden agents")
-        .iter()
-        .find(|a| a["id"] == json!("观"))
-        .expect("warden has 观")
-        .clone();
-    assert_eq!(
-        guan["keepAlive"],
-        json!(true),
-        "旧的用户层角色文件不该抹掉内置的常驻标记: {got}"
-    );
-    std::fs::remove_dir_all(home.join("presets").join("warden")).ok();
+    let got = rpc.call("preset/get", json!({ "id": "brokenrole" })).await;
+    let mut draft = got["result"]["preset"].clone();
+    let error = draft["agents"][0]["error"].as_str().expect("说清错在哪");
+    assert!(error.contains("tools"), "{error}");
+
+    draft["description"] = json!("只改了说明");
+    let saved = rpc
+        .call(
+            "preset/update",
+            json!({ "id": "brokenrole", "preset": draft }),
+        )
+        .await;
+    assert!(saved.get("error").is_none(), "{saved}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+    let agent = std::fs::read_to_string(dir.join("agent.yml")).unwrap();
+    assert!(agent.contains("只改了说明"), "{agent}");
+
+    // 不认识 `error` 的老客户端整份写回，也不能把它盖掉。
+    let mut old_client = draft.clone();
+    old_client["agents"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("error");
+    let saved = rpc
+        .call(
+            "preset/update",
+            json!({ "id": "brokenrole", "preset": old_client }),
+        )
+        .await;
+    assert!(saved.get("error").is_none(), "{saved}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+
+    // 照着它新建（桌面端「照已有的预设」）：写坏的那个不能变成一个不受限的空角色。
+    let copy = rpc.call("preset/create", json!({ "preset": draft })).await;
+    let refused = copy["error"]["message"].as_str().expect("该拒");
+    assert!(refused.contains("写坏了"), "{refused}");
+
+    draft["agents"][0]["error"] = Value::Null;
+    draft["agents"][0]["tools"] = json!(["read_file"]);
+    let saved = rpc
+        .call(
+            "preset/update",
+            json!({ "id": "brokenrole", "preset": draft }),
+        )
+        .await;
+    assert!(saved.get("error").is_none(), "{saved}");
+    let got = rpc.call("preset/get", json!({ "id": "brokenrole" })).await;
+    let role = &got["result"]["preset"]["agents"][0];
+    assert!(role["error"].is_null(), "{role}");
+    assert_eq!(role["tools"], json!(["read_file"]), "{role}");
+    std::fs::remove_dir_all(dir).ok();
 }
 
 /// AI 辅助写预设（起草 / 润色 / 推荐工具 / 侧聊）已经删掉：四个方法都是未知方法，
@@ -3691,10 +3763,10 @@ async fn thread_start_with_preset_is_per_page_and_listed() {
         .require::<AgentPresets>(AGENT_PRESETS)
         .unwrap()
         .current_id();
-    let other = if root_preset == "warden" {
+    let other = if root_preset == "cordis" {
         "minimal"
     } else {
-        "warden"
+        "cordis"
     };
 
     let dir = project_dir("preset");
@@ -3794,14 +3866,14 @@ async fn preset_list_feeds_thread_start() {
     let listed = rpc.call("preset/list", json!({})).await;
     let presets = listed["result"]["presets"].as_array().unwrap().clone();
     let ids: Vec<&str> = presets.iter().filter_map(|p| p["id"].as_str()).collect();
-    for id in ["code", "minimal", "cordis", "warden"] {
+    for id in ["code", "minimal", "cordis"] {
         assert!(ids.contains(&id), "{listed}");
     }
     assert_eq!(ids[0], "code", "{listed}");
-    let warden = presets.iter().find(|p| p["id"] == "warden").unwrap();
-    assert_eq!(warden["origin"], "shipped", "{warden}");
-    assert_eq!(warden["available"], true, "{warden}");
-    assert!(!warden["label"].as_str().unwrap().is_empty(), "{warden}");
+    let cordis = presets.iter().find(|p| p["id"] == "cordis").unwrap();
+    assert_eq!(cordis["origin"], "shipped", "{cordis}");
+    assert_eq!(cordis["available"], true, "{cordis}");
+    assert!(!cordis["label"].as_str().unwrap().is_empty(), "{cordis}");
     let default = listed["result"]["defaultId"].as_str().unwrap();
     assert!(ids.contains(&default), "{listed}");
 
@@ -6836,11 +6908,11 @@ async fn subagents_of_a_closed_thread_are_read_from_disk() {
     assert_ne!(sessions.live_session_id(), parent_id);
     // 根上换成没有 explore 角色的预设：关着的线程要按它自己落盘时的预设叫角色（「探索」），
     // 不是跟着根上现在的预设走（那样会退成原始的 `explore`）。用 `pin` 不用 `apply`：
-    // `apply` 会写共用 `$DOCK_HOME` 的 roster.yml，并行的别的用例会读到 warden。
+    // `apply` 会写共用 `$DOCK_HOME` 的 roster.yml，并行的别的用例会读到它。
     h.ctx
         .require::<AgentPresets>(AGENT_PRESETS)
         .unwrap()
-        .pin("warden")
+        .pin("minimal")
         .unwrap();
 
     let listed = rpc.call("thread/list", json!({ "scope": "all" })).await;

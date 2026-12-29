@@ -269,6 +269,10 @@ pub enum SubagentValidateTypeOutcome {
     Unknown {
         available: Vec<String>,
     },
+    /// 有这个角色，但它的文件写坏了。
+    Broken {
+        reason: String,
+    },
     /// Coordinator unreachable; distinct from `Unknown` (the type may be valid).
     ValidationUnavailable,
 }

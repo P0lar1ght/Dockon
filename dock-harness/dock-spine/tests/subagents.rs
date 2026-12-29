@@ -230,24 +230,25 @@ async fn unknown_type_lists_roster() {
     );
 }
 
-/// 页面用的是 warden（9 个汉字角色），根还是默认的 code —— 磁盘上没有
+/// 页面用的预设有自己的角色 `r`，根还是默认的 code —— 磁盘上没有
 /// `roster.yml` 时根就停在默认预设（`load_inner` 的 `current` 回落）。
 ///
 /// `task` 的 enum 按**页面**给（`reload_roster` 也一样），但 spawn 的校验跑在
 /// 协调器的后台 task 里：tokio 的 task-local 传不进那个 task，于是退回根，
-/// 根的 code 只剩三个通用角色 —— 汉字角色一律 "Unknown subagent type"。
+/// 根的 code 只有三个通用角色 —— 页面自己的角色一律 "Unknown subagent type"。
 #[tokio::test]
 async fn spawn_validates_against_the_calling_pages_roster() {
     let h = boot(Arc::new(LastUser)).await;
     // 页面按**服务名**隔离（`Tabs::mount_page` 就是这么做的），于是它有自己那份
-    // `agentPresets`：根是 code，页面是 warden。
+    // `agentPresets`：根是 code，页面是 solo。
+    write_solo(&h, "tools: [task]\n", "name: 观察\n");
     let page = h.root.isolate(AGENT_PRESETS);
     let page_presets = h
         .root
         .require::<AgentPresets>(AGENT_PRESETS)
         .unwrap()
         .fork();
-    page_presets.pin("warden").unwrap();
+    page_presets.pin("solo").unwrap();
     page.provide(AGENT_PRESETS, page_presets).unwrap();
 
     let tools = h.root.require::<Tools>(TOOLS).unwrap();
@@ -259,8 +260,8 @@ async fn spawn_validates_against_the_calling_pages_roster() {
                 name: "task".into(),
                 arguments: serde_json::json!({
                     "prompt": "观察",
-                    "description": "观 观察",
-                    "subagent_type": "观",
+                    "description": "观察",
+                    "subagent_type": "r",
                     "run_in_background": true,
                 })
                 .to_string(),
@@ -571,10 +572,7 @@ async fn explore_overlay_blocks_write_file() {
         .expect("shipped explore");
     let child = h.root.isolate("agentPresets");
     child
-        .provide(
-            AGENT_PRESETS,
-            AgentPresets::overlay(def.to_preset("explore")),
-        )
+        .provide(AGENT_PRESETS, AgentPresets::overlay(def))
         .unwrap();
     let tools = h.root.require::<Tools>(TOOLS).unwrap();
     let blocked = tools
@@ -1345,7 +1343,7 @@ fn child_ctx(h: &Harness, id: &str, role: &str) -> Context {
         )
         .unwrap();
     child
-        .provide(AGENT_PRESETS, AgentPresets::overlay(def.to_preset(role)))
+        .provide(AGENT_PRESETS, AgentPresets::overlay(def))
         .unwrap();
     child
 }
@@ -1768,7 +1766,7 @@ async fn task_reads_the_calling_pages_presets() {
     let tools = h.root.require::<Tools>(TOOLS).unwrap();
     let root_presets = h.root.require::<AgentPresets>(AGENT_PRESETS).unwrap();
     let page_presets = root_presets.fork();
-    page_presets.apply("warden").unwrap();
+    page_presets.apply("cordis").unwrap();
     let page = h.root.isolate("agentPresets");
     page.provide(AGENT_PRESETS, page_presets).unwrap();
 
@@ -1789,10 +1787,10 @@ async fn task_reads_the_calling_pages_presets() {
         }
     };
     let on_page = reload(page).await;
-    assert!(on_page.contains("for mode warden"), "{on_page}");
+    assert!(on_page.contains("for mode cordis"), "{on_page}");
     let on_root = reload(h.root.clone()).await;
     assert!(
-        !on_root.contains("for mode warden"),
+        !on_root.contains("for mode cordis"),
         "根页不该跟着切：{on_root}"
     );
 }
@@ -2053,7 +2051,7 @@ async fn a_refused_revive_leaves_the_child_where_it_was() {
     h.root
         .require::<AgentPresets>(AGENT_PRESETS)
         .unwrap()
-        .pin("warden")
+        .pin("minimal")
         .unwrap();
     let refused = sub.revive(&h.root, &id, "接着说").unwrap_err();
     assert!(refused.contains("explore"), "{refused}");
@@ -3252,4 +3250,216 @@ async fn exiting_settles_the_worktrees_of_idle_children() {
         .sum();
     assert_eq!(left, 0, "树删掉了");
     assert!(branches().is_empty(), "没改动的分支删掉了");
+}
+
+/// 每个还拿得到 `task` 的子代理都再派一个下去。记下每一层拿不拿得到 `task`。
+struct Nesting {
+    seen: Arc<Mutex<Vec<bool>>>,
+    role: &'static str,
+}
+
+impl Sampler for Nesting {
+    fn sample<'a>(
+        &'a self,
+        request: PromptRequest,
+        _on_delta: Box<dyn FnMut(StreamDelta) + Send + 'a>,
+    ) -> BoxFuture<'a, LlmOutput> {
+        Box::pin(async move {
+            let back = matches!(request.history.last(), Some(LogEvent::ToolExecute { .. }));
+            let mut out = LlmOutput::default();
+            if !back {
+                let mut seen = self.seen.lock().unwrap();
+                let offered = request.tools.iter().any(|t| t.name == "task");
+                seen.push(offered);
+                if offered && seen.len() < 6 {
+                    out.tool_calls = vec![ToolCall {
+                        id: format!("nest-{}", seen.len()),
+                        name: "task".into(),
+                        arguments: serde_json::json!({
+                            "prompt": "再往下派",
+                            "description": "往下派",
+                            "subagent_type": self.role,
+                            "run_in_background": false,
+                        })
+                        .to_string(),
+                    }];
+                    return out;
+                }
+            }
+            out.text = "到底了".into();
+            out
+        })
+    }
+}
+
+/// `max_depth: 2`：子代理能再派一层，孙代理派不了，角色的工具表里也没有 `task`。
+///
+/// 回归：深度记在 task-local 里，而每个子代理都另起一个任务跑，层层都从 0 数起，
+/// 分出自己（`self`）时一层都拦不住；角色的名册又是空的，一层都派不出。
+#[tokio::test(flavor = "multi_thread")]
+async fn nesting_stops_at_the_configured_depth() {
+    assert_eq!(nest_from_the_top("worker").await, [true, false]);
+    // 分出来的自己照抄父会话的工具表（前缀不能变），第二层还看得见 `task`，调了被拒。
+    assert_eq!(nest_from_the_top("self").await, [true, true]);
+}
+
+async fn nest_from_the_top(role: &'static str) -> Vec<bool> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let h = boot(Arc::new(Nesting {
+        seen: seen.clone(),
+        role,
+    }))
+    .await;
+    let mode = h._home.path().join("deep");
+    std::fs::create_dir_all(mode.join("agents")).unwrap();
+    std::fs::write(
+        mode.join("agent.yml"),
+        "name: 深\ntools: [task, send_message]\nsubagents:\n  max_depth: 2\n",
+    )
+    .unwrap();
+    std::fs::write(
+        mode.join("agents").join("worker.yml"),
+        "name: 干活\ntools: [task, send_message]\n",
+    )
+    .unwrap();
+    let presets = h.root.require::<AgentPresets>(AGENT_PRESETS).unwrap();
+    presets.resync();
+    presets.apply("deep").unwrap();
+    let tools = h.root.require::<Tools>(TOOLS).unwrap();
+    let out = tools
+        .execute(ToolCall {
+            id: "t".into(),
+            name: "task".into(),
+            arguments: serde_json::json!({
+                "prompt": "干活",
+                "description": "第一层",
+                "subagent_type": "worker",
+                "run_in_background": false,
+            })
+            .to_string(),
+        })
+        .await;
+    assert!(out.content.contains("到底了"), "{}", out.content);
+    let seen = seen.lock().unwrap().clone();
+    seen
+}
+
+/// 预设 `solo`：`agent.yml` + 一个角色 `r`。回角色文件的路径。
+fn write_solo(h: &Harness, agent: &str, role: &str) -> std::path::PathBuf {
+    let mode = h._home.path().join("solo");
+    std::fs::create_dir_all(mode.join("agents")).unwrap();
+    std::fs::write(mode.join("agent.yml"), agent).unwrap();
+    let file = mode.join("agents").join("r.yml");
+    std::fs::write(&file, role).unwrap();
+    let presets = h.root.require::<AgentPresets>(AGENT_PRESETS).unwrap();
+    presets.resync();
+    file
+}
+
+/// [`write_solo`]，并切过去。
+fn solo_mode(h: &Harness, agent: &str, role: &str) -> std::path::PathBuf {
+    let file = write_solo(h, agent, role);
+    let presets = h.root.require::<AgentPresets>(AGENT_PRESETS).unwrap();
+    presets.apply("solo").unwrap();
+    file
+}
+
+async fn call_task(h: &Harness, role: &str) -> dock_spine::ToolResult {
+    let tools = h.root.require::<Tools>(TOOLS).unwrap();
+    tools
+        .execute(ToolCall {
+            id: "t".into(),
+            name: "task".into(),
+            arguments: serde_json::json!({
+                "prompt": "看看",
+                "description": "看看",
+                "subagent_type": role,
+                "run_in_background": false,
+            })
+            .to_string(),
+        })
+        .await
+}
+
+/// 先写一个文件，再把工具结果和收到的任务原样当正文交回。
+struct WriteThenTell;
+
+impl Sampler for WriteThenTell {
+    fn sample<'a>(
+        &'a self,
+        request: PromptRequest,
+        _on_delta: Box<dyn FnMut(StreamDelta) + Send + 'a>,
+    ) -> BoxFuture<'a, LlmOutput> {
+        Box::pin(async move {
+            let mut out = LlmOutput::default();
+            match request.history.last() {
+                Some(LogEvent::ToolExecute { content, .. }) => {
+                    out.text = format!("写的结果：{content}\n{}", last_user(&request.history));
+                }
+                _ => {
+                    out.tool_calls = vec![ToolCall {
+                        id: "w".into(),
+                        name: "write_file".into(),
+                        arguments: r#"{"target_file":"x.rs","contents":"改了"}"#.into(),
+                    }];
+                }
+            }
+            out
+        })
+    }
+}
+
+/// 只读往下传：只读的 agent 派出去的也只读，派一个能写的绕不开——告诉了它，它硬写也被拒。
+///
+/// 回归：以前只看角色自己标没标，`general-purpose` 这样的照样能写。
+#[tokio::test]
+async fn what_a_read_only_agent_delegates_to_is_read_only_too() {
+    let h = boot(Arc::new(WriteThenTell)).await;
+    let writer = "name: 写手\ntools: [read_file, write_file, send_message]\n";
+    solo_mode(&h, "read_only: true\ntools: [read_file, task]\n", writer);
+    let out = call_task(&h, "r").await;
+    assert!(out.content.contains("这次只许读"), "{}", out.content);
+    assert!(
+        out.content.contains("写的结果：只读模式"),
+        "{}",
+        out.content
+    );
+
+    // 派它的能写，它就照自己的定义来（这里的假工具表原样回显参数）。
+    solo_mode(&h, "tools: [read_file, task]\n", writer);
+    let out = call_task(&h, "r").await;
+    assert!(!out.content.contains("只许读"), "{}", out.content);
+    assert!(out.content.contains("写的结果：{"), "{}", out.content);
+}
+
+/// 角色文件写坏了：说清错在哪，不派；改预设别处时不拿空的盖掉它；改好了就能派。
+///
+/// 回归：以前当成空角色照跑——工具不限，`read_only: true` 也一起没了。
+#[tokio::test]
+async fn a_role_with_a_broken_file_is_refused_not_run_wide_open() {
+    let h = boot(Arc::new(LastUser)).await;
+    let broken = "name: 审查\nread_only: true\ntools: read_file\n";
+    let file = solo_mode(&h, "tools: [task]\n", broken);
+    let out = call_task(&h, "r").await;
+    assert!(out.content.contains("r 的定义写坏了"), "{}", out.content);
+    assert!(
+        out.content.contains("tools"),
+        "说清是哪一项：{}",
+        out.content
+    );
+
+    let presets = h.root.require::<AgentPresets>(AGENT_PRESETS).unwrap();
+    assert!(!presets.current_roster().contains_key("r"));
+    assert!(presets.reload_roster_report().contains("not usable"));
+    presets.set_persona("solo", "改一下人设".into()).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+    let err = presets
+        .set_subagent_persona("solo", "r", "x".into())
+        .unwrap_err();
+    assert!(err.contains("写坏了"), "{err}");
+
+    std::fs::write(&file, "name: 审查\nread_only: true\ntools: [read_file]\n").unwrap();
+    let out = call_task(&h, "r").await;
+    assert!(out.content.contains("看看"), "{}", out.content);
+    assert!(!out.content.contains("写坏了"), "{}", out.content);
 }

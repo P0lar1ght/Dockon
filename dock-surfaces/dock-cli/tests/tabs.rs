@@ -743,7 +743,7 @@ async fn a_new_page_forks_presets_and_inherits_the_cwd() {
         "两页不该共用一份预设"
     );
     assert_eq!(second.current_id(), "cordis", "新页从当前页抄当前预设");
-    second.apply("warden").unwrap();
+    second.apply("minimal").unwrap();
     assert_eq!(first.current_id(), "cordis", "第 1 页不该跟着切");
 
     assert_eq!(

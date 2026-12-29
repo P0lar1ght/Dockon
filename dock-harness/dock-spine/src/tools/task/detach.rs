@@ -375,13 +375,7 @@ pub async fn promote(caller: &Context, agent_id: &str) -> Result<Context, String
         let role = caller
             .get::<AgentPresets>(AGENT_PRESETS)
             .and_then(|p| p.current().agents.get(&subagent_type).cloned())
-            .map(|def| {
-                super::runner::role_preset(
-                    &def,
-                    &subagent_type,
-                    caller.get::<AgentPresets>(AGENT_PRESETS).as_deref(),
-                )
-            });
+            .map(|def| super::runner::role_preset(&def, caller));
         if let Some(role) = role {
             new.append(dock_base::types::LogEvent::SystemReminder(
                 crate::agent::presets::overlay_text(

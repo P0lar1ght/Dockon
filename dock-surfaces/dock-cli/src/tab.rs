@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use cordis::{plugin, plugin_async, Inject, Plugin};
 use dock_spine::{
-    agent_loop, goal_service, permissions_on, todo_service, turn, AgentPresets, AppSettings, Ask,
-    Sessions, SubagentDef, AGENT_PRESETS, ASK, PERMISSIONS, SESSIONS, SETTINGS,
+    agent_loop, goal_service, permissions_on, todo_service, turn, AgentPreset, AgentPresets,
+    AppSettings, Ask, Sessions, AGENT_PRESETS, ASK, PERMISSIONS, SESSIONS, SETTINGS,
 };
 use dock_spine::{TabKind, Tabs, TabsConfig, TABS};
 use dock_tui::{prompt, scrollback, status_bar, welcome, PER_TAB_VIEWS};
@@ -37,7 +37,7 @@ pub fn tab_mount_headless() -> TabsConfig {
 /// 会改东西的要用户批准（`dock_spine::tools::read_only`）。也**不给** `search_tool` / `use_tool` —— MCP
 /// 那边有 cua-driver 这种能点桌面的工具，插一嘴不该有这个本事。
 fn aside_preset() -> AgentPresets {
-    let def = SubagentDef {
+    AgentPresets::overlay(AgentPreset {
         name: "旁问".into(),
         description: "只读地回答用户的插话".into(),
         persona: "你在旁路回答用户的一句插话。你看到的是主线对话的快照。\n                  只回答问题本身，简短、直给；不要接管主线的任务，不要改任何文件，\n                  也不要假设你的回答会进入主线上下文。"
@@ -49,9 +49,9 @@ fn aside_preset() -> AgentPresets {
                 .collect(),
         ),
         read_only: true,
-        ..Default::default()
-    };
-    AgentPresets::overlay(def.to_preset("aside"))
+        is_role: true,
+        ..AgentPreset::new("aside")
+    })
 }
 
 /// 一页 = 自己的会话 + 轮次 + agent 循环 + 会话 actor + 四个视图。

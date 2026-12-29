@@ -406,11 +406,23 @@ async fn search_tool_names_every_builtin_on_demand_tool() {
     }
 }
 
-/// 守望只调度：它的预设不写 `on_demand_tools`，list_agents / interrupt_agent
-/// 常驻；默认预设（`code`）里这两颗按需加载。
+/// 一个只派活的预设：有角色，不写 `on_demand_tools`，允许名单里没有 `skill` / `workflow`。
+fn write_dispatch_preset() {
+    let dir = isolated_home().join("presets").join("dispatch");
+    std::fs::create_dir_all(dir.join("agents")).unwrap();
+    std::fs::write(
+        dir.join("agent.yml"),
+        "name: 派活\ntools: [read_file, task, send_message, list_agents, interrupt_agent]\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("agents").join("worker.yml"), "name: 干活\n").unwrap();
+}
+
+/// 预设不写 `on_demand_tools`，list_agents / interrupt_agent 就常驻；默认预设
+/// （`code`）里这两颗按需加载。
 #[tokio::test]
-async fn warden_keeps_its_subagent_tools_resident() {
-    isolated_home();
+async fn a_preset_without_an_on_demand_list_keeps_its_subagent_tools_resident() {
+    write_dispatch_preset();
     let root = Context::new();
     dock_spine::install_app(&root).await.unwrap();
     let tools = root.require::<dock_spine::Tools>(TOOLS).unwrap();
@@ -430,13 +442,13 @@ async fn warden_keeps_its_subagent_tools_resident() {
     assert!(!before.iter().any(|n| n == "list_agents"), "{before:?}");
     root.require::<dock_spine::AgentPresets>(dock_spine::AGENT_PRESETS)
         .unwrap()
-        .pin("warden")
+        .pin("dispatch")
         .unwrap();
     let after = model(&tools);
     for name in ["list_agents", "interrupt_agent"] {
         assert!(
             after.iter().any(|n| n == name),
-            "warden must keep {name}: {after:?}"
+            "dispatch must keep {name}: {after:?}"
         );
     }
 }
@@ -3076,7 +3088,7 @@ async fn a_subagent_turn_is_not_gated_by_the_parent_goal() {
 /// listing_names` guards for child roles.
 #[tokio::test]
 async fn main_session_catalogs_follow_the_preset_allowlist() {
-    isolated_home();
+    write_dispatch_preset();
     let root = Context::new();
     dock_spine::install_app(&root).await.unwrap();
     let presets = root
@@ -3095,7 +3107,7 @@ async fn main_session_catalogs_follow_the_preset_allowlist() {
         ("code", true, true),
         ("cordis", true, true),
         ("minimal", false, false),
-        ("warden", false, true),
+        ("dispatch", false, true),
     ] {
         presets.pin(mode).unwrap();
         let assembly = book.assemble();

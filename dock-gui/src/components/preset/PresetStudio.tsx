@@ -330,7 +330,7 @@ export function PresetStudio({
   const patchAgent = (i: number, p: Partial<SubagentDraft>) =>
     patch({
       ...(p.id !== undefined ? renameRole(draft!, draft!.agents[i].id, p.id) : {}),
-      agents: draft!.agents.map((a, j) => (j === i ? { ...a, ...p } : a)),
+      agents: draft!.agents.map((a, j) => (j === i ? { ...a, error: null, ...p } : a)),
     });
 
   /** 新建时换起点：照那个预设复制一份，名字 / 图标 / 一句话描述用户填过的留着。 */

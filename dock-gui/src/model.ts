@@ -91,6 +91,8 @@ export interface SubagentDraft {
   onDemandTools?: string[] | null;
   /** 常驻角色：空闲下来也不参与 15 分钟回收清扫。观察者一类的角色要整场会话保持可继续。 */
   keepAlive?: boolean;
+  /** 文件写坏了：错在哪（派不出去）。原样带回去 = 没动它，Dock 留着原文件；一编辑就算重写。 */
+  error?: string | null;
   /** 内置预设自带的角色：删不掉、id 不能改。 */
   builtin: boolean;
   /** 这次编辑里新建的（id 还能改）。 */

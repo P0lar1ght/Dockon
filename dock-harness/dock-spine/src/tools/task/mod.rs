@@ -61,6 +61,7 @@ use dock_base::types::{ContextItem, StepStart, ToolCall, ORDER_STEP_START_ROSTER
 use admission::SubagentLimits;
 use backend::{ChannelBackend, SubagentBackend};
 use coordinator::{CoordinatorConfig, SubagentCoordinator};
+pub(crate) use execute::broken_role;
 pub use preview::preview_role_request;
 use runner::DockChildRunner;
 use store::ChildStore;
@@ -86,12 +87,12 @@ const MAX_KEEP_ALIVE_PER_PARENT: usize = 8;
 /// How often the idle sweep runs.
 const IDLE_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 
-tokio::task_local! {
-    pub(super) static DEPTH: u32;
-}
-
-pub(super) fn current_depth() -> u32 {
-    DEPTH.try_with(|d| *d).unwrap_or(0)
+/// `ctx` 上的 agent 是第几层：主会话 0，见 [`AgentPresets::depth`]。
+///
+/// [`AgentPresets::depth`]: crate::agent::presets::AgentPresets::depth
+pub(super) fn depth_of(ctx: &cordis::Context) -> u32 {
+    ctx.get::<crate::agent::presets::AgentPresets>(crate::names::AGENT_PRESETS)
+        .map_or(0, |p| p.depth())
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -882,8 +883,7 @@ pub fn tool_task() -> Plugin {
                     roster,
                     tools.register(execute::spec(), task_body)?,
                     tools.register(control::send_spec(), send_body)?,
-                    // 后两颗在 code / cordis 的 `on_demand_tools` 里按需；warden 不写，
-                    // 它们常驻。
+                    // 后两颗在内置预设的 `on_demand_tools` 里按需；预设不写就常驻。
                     tools.register(control::list_spec(), list_body)?,
                     tools.register(control::interrupt_spec(), interrupt_body)?,
                 ],
@@ -1181,7 +1181,7 @@ mod reminder_tests {
         crate::install_without_llm(&ctx).await.unwrap();
         register_task_tool(&ctx);
 
-        let mut general = crate::agent::presets::SubagentDef {
+        let mut general = crate::agent::presets::AgentPreset {
             name: "通用".into(),
             description: "通用子代理".into(),
             ..Default::default()

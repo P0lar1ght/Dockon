@@ -169,7 +169,7 @@ export function CollabEditor({ draft, patch }: { draft: PresetDraft; patch: Patc
               <input
                 value={(kind === "memory" ? s.memory : s.path) ?? ""}
                 onChange={(e) => setShared(i, kind === "memory" ? { memory: e.target.value } : { path: e.target.value })}
-                placeholder={kind === "memory" ? "笔记文件名，如 warden-findings" : "工作区里的相对路径，如 .dock/warden/STATE.md"}
+                placeholder={kind === "memory" ? "笔记文件名，如 review-findings" : "工作区里的相对路径，如 .dock/review/BOARD.md"}
                 className={`${input} h-8 !w-auto min-w-0 flex-1 font-mono text-[12.5px]`}
               />
               <select

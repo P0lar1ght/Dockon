@@ -51,10 +51,25 @@ pub fn current_call_id() -> Option<String> {
 /// 没挂 `"capability"` 的会话（主会话、以及没指定档位的子代理）一律放行——档位
 /// 是**收窄**，不是新的准入条件。
 fn capability_denies(exec: &Context, name: &str) -> bool {
+    if let Some(offered) = crate::tools::read_only::edit_tool_offered(exec, name) {
+        return !offered;
+    }
     match exec.get::<CapabilityMode>(CAPABILITY) {
         Some(mode) => !mode.allows(name),
         None => false,
     }
+}
+
+/// 这一页叫不动 `name` 时回给模型的话。名单里有、只是只读收掉了的写文件工具，说清是只读，
+/// 不让它去改预设的工具集。
+fn blocked_message(exec: &Context, name: &str) -> &'static str {
+    let listed = exec
+        .get::<AgentPresets>(AGENT_PRESETS)
+        .is_none_or(|p| p.allows(name));
+    if listed && crate::tools::read_only::edit_tool_offered(exec, name) == Some(false) {
+        return crate::tools::read_only::EDIT_DENIED;
+    }
+    blocked_tool_message()
 }
 
 /// Context of the agent currently running (child isolate when nested) — set
@@ -562,7 +577,7 @@ impl Tools {
                         && !self.is_dynamic(n)
                         && hidden(n)
                         && !capability_denies(exec, n)
-                        && presets.as_ref().is_none_or(|p| p.allows(n))
+                        && presets.as_ref().is_none_or(|p| p.offers(n))
                 })
                 .collect();
             names.sort();
@@ -587,7 +602,7 @@ impl Tools {
                     .filter(|s| {
                         !self.outside_scope(&presets, &s.name)
                             && (self.mcp_meta_visible(exec, &s.name)
-                                || presets.allows(&s.name)
+                                || presets.offers(&s.name)
                                 || (self.bypasses_allowlist(&s.name)
                                     && presets.is_resident(&s.name)))
                     })
@@ -618,6 +633,9 @@ impl Tools {
             || (self.hidden_on(exec, name)
                 && self.extra.lock().unwrap().contains_key(name)
                 && !self.outside_allowlist(exec, name)
+                && exec
+                    .get::<AgentPresets>(AGENT_PRESETS)
+                    .is_none_or(|p| p.offers(name))
                 && on_sampler(crate::tools::mcp::USE_TOOL_NAME))
     }
 
@@ -633,8 +651,8 @@ impl Tools {
                 &arguments,
                 ToolResult {
                     call_id: call.id,
+                    content: blocked_message(exec, &call.name).into(),
                     name: call.name,
-                    content: blocked_tool_message().into(),
                     is_error: true,
                     ..Default::default()
                 },
@@ -685,7 +703,7 @@ impl Tools {
                 ToolResult {
                     call_id: call.id,
                     name: pre.name().to_string(),
-                    content: blocked_tool_message().into(),
+                    content: blocked_message(exec, pre.name()).into(),
                     is_error: true,
                     ..Default::default()
                 },
@@ -750,6 +768,21 @@ impl Tools {
             arguments: pre.arguments().to_string(),
         };
 
+        // 插件改写过的参数也算在内，所以放在 `tools/pre-execute` 之后。
+        if crate::tools::read_only::refuses_edit(exec, &call.name, &call.arguments) {
+            return finish(
+                exec,
+                &hook_args,
+                ToolResult {
+                    call_id: call.id,
+                    name: call.name,
+                    content: crate::tools::read_only::EDIT_DENIED.into(),
+                    is_error: true,
+                    ..Default::default()
+                },
+            );
+        }
+
         // 这一页开了沙箱时它对这次调用的意见（见 `host::sandbox`）。判成「沙箱里跑」的，
         // 下面的只读关卡、权限门都不再拦，执行时经 `with_access` 交给工具体，
         // 工具体一定在沙箱里跑它。
@@ -764,12 +797,14 @@ impl Tools {
         };
 
         if self.workspace {
-            // 只读场景里的 bash 自己把关（见 `tools::read_only`）：只读命令直接跑，别的
+            // 只读场景里跑命令自己把关（见 `tools::read_only`）：只读命令直接跑，别的
             // 一律问用户、自动批准也不算。过了这一关就不再走下面的普通权限门。
             // 沙箱判「沙箱里跑」时（只读场景的命令改在只读沙箱里跑），不用这道关。
             let bash_cleared = if sandbox_access.is_some() {
                 true
-            } else if call.name == "bash" && crate::tools::read_only::in_read_only_scene(exec) {
+            } else if crate::tools::read_only::runs_command(&call.name)
+                && crate::tools::read_only::in_read_only_scene(exec)
+            {
                 let command = crate::tools::read_only::bash_command(&call.arguments);
                 let decision = if plugin_cleared
                     || dock_base::read_only_shell::is_read_only_command(&command)
@@ -1497,7 +1532,7 @@ mod tests {
         );
         mode.agents.insert(
             "explore".into(),
-            crate::agent::presets::SubagentDef {
+            crate::agent::presets::AgentPreset {
                 tools: Some(shared.iter().map(|s| s.to_string()).collect()),
                 ..Default::default()
             },
@@ -1510,7 +1545,7 @@ mod tests {
             .provide(
                 AGENT_PRESETS,
                 AgentPresets::overlay_with_order(
-                    mode.agents["explore"].to_preset("explore"),
+                    mode.agents["explore"].clone(),
                     parent_presets.universal_tools(),
                 ),
             )

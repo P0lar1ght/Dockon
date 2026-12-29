@@ -8,8 +8,8 @@ use serde_json::{json, Value};
 
 use dock_spine::{
     estimate_text_tokens, is_shipped, preview_first_request, preview_role_request, shipped_roles,
-    AgentPreset, AgentPresets, FirstRequest, LogEvent, PresetEdit, PresetOrigin, Sessions,
-    SubagentDef, Tabs, Tools, AGENT_PRESETS, SESSIONS, SETTINGS, TABS, TOOLS,
+    AgentPreset, AgentPresets, FirstRequest, LogEvent, PresetEdit, PresetOrigin, Sessions, Tabs,
+    Tools, AGENT_PRESETS, SESSIONS, SETTINGS, TABS, TOOLS,
 };
 
 use crate::handle::GatewayHandle;
@@ -118,6 +118,7 @@ pub fn get(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
                 "keepAlive": def.keep_alive.unwrap_or(false),
                 "model": def.model,
                 "effort": def.effort,
+                "error": def.broken,
                 "builtin": shipped_roles.iter().any(|r| r == role),
             })
         })
@@ -447,7 +448,7 @@ fn parse_edit(body: &Value, existing: Option<&AgentPreset>) -> Result<PresetEdit
         Ok(opt_list(v, "residentTools")?.flatten())
     };
     let existing_role = |role: &str| existing.and_then(|p| p.agents.get(role));
-    let mut agents: Vec<(String, SubagentDef)> = Vec::new();
+    let mut agents: Vec<(String, AgentPreset)> = Vec::new();
     for a in body
         .get("agents")
         .and_then(Value::as_array)
@@ -462,7 +463,22 @@ fn parse_edit(body: &Value, existing: Option<&AgentPreset>) -> Result<PresetEdit
             ));
         }
         let old = existing_role(&role);
-        let def = SubagentDef {
+        // 文件写坏的那个：明说 `error: null` 才是重写一份；原样带回来、或老客户端没这个字段，
+        // 都留着原文件让人改。照着它新建的没有原文件可留，拒——不能变成一个不受限的空角色。
+        match old.filter(|d| d.broken.is_some()) {
+            Some(broken) if a.get("error") != Some(&Value::Null) => {
+                agents.push((role, broken.clone()));
+                continue;
+            }
+            None if a["error"].is_string() => {
+                return Err(RpcError::app(
+                    "invalid_params",
+                    format!("子代理 {role} 的文件写坏了，先改好，或去掉它再建"),
+                ));
+            }
+            _ => {}
+        }
+        let def = AgentPreset {
             name: text(a, "name"),
             description: text(a, "description"),
             persona: text(a, "persona"),
@@ -474,15 +490,17 @@ fn parse_edit(body: &Value, existing: Option<&AgentPreset>) -> Result<PresetEdit
             replace_prompt: flag(a, "replacePrompt"),
             listings: flag(a, "listings"),
             read_only: flag(a, "readOnly"),
-            // `keep_alive` 缺省**沿用已有的**：不带这个字段的请求（老客户端）老实传
-            // `false` 会把内置 `warden` 的 `观` 的常驻标记抹掉。`None` = 没写这一项：
-            // 叠加时沿用下层（内置角色的常驻标记）。
+            // `keep_alive` 缺省**沿用已有的**：不带这个字段的请求（老客户端）不该把常驻
+            // 标记抹掉。`None` = 没写这一项：叠加时沿用下层。
             keep_alive: a
                 .get("keepAlive")
                 .and_then(Value::as_bool)
                 .or_else(|| old.and_then(|d| d.keep_alive)),
             model: opt_text(a, "model").unwrap_or_else(|| old.and_then(|d| d.model.clone())),
             effort: opt_text(a, "effort").unwrap_or_else(|| old.and_then(|d| d.effort.clone())),
+            broken: None,
+            // 这里没有的字段（技能 / MCP 范围……）客户端还不认识，留着文件里写的。
+            ..old.cloned().unwrap_or_else(|| AgentPreset::new(&role))
         };
         agents.push((role, def));
     }

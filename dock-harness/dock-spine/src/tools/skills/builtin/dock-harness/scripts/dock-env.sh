@@ -96,7 +96,7 @@ fi
 
 say ""
 say "## Agent 预设（同 id 后者覆盖前者：内置 < 用户 < 项目）"
-say "    内置：code（编码） minimal（极简） cordis（创造） warden（守望）"
+say "    内置：code（编码） minimal（极简） cordis（创造） master（不绑项目的全局会话）"
 list_dirs "$HOME_DIR/presets"
 list_dirs "$PROJECT/.dock/presets"
 

@@ -22,7 +22,7 @@ use super::types::{
     is_valid_resume_id, ForkSeed, SubagentOwner, SubagentRequest, SubagentRuntimeOverrides,
     SubagentValidateTypeOutcome, SELF_AGENT,
 };
-use super::{current_depth, Subagents, MAX_SUBAGENT_DEPTH};
+use super::{depth_of, Subagents, MAX_SUBAGENT_DEPTH};
 use crate::session::lineage::Seed;
 
 const TASK_PARAMS: &str = r#"{"type":"object","properties":{"prompt":{"type":"string","description":"Complete standalone task. With context empty the child does not see this conversation."},"description":{"type":"string","description":"3-5 word label."},"subagent_type":{"type":"string","description":"Role id, or self to branch yourself (same prompt, tools and model); the enum is the callable set."},"context":{"type":"string","enum":["fork","empty"],"description":"fork = the child starts with this whole conversation so far (cheap: it shares your prompt cache); empty = it starts blank with only the prompt. Default: fork for self, empty for a role. A role with fork keeps your prompt and tools and works under that role on top."},"promote":{"type":"string","description":"An idle or finished agent_id you spawned: turn it into an independent session on its own page instead (asks the user first). prompt and description may be empty strings; other fields are ignored."},"detach":{"type":"boolean","description":"self only: split off an independent session on its own page instead of a subagent. It does not report back; the user takes it over. Asks the user first."},"run_in_background":{"type":"boolean","description":"Default true: returns an agent_id now and notifies you when the turn ends. false only when the next action needs the result."},"model":{"type":"string","description":"Model id from the 可选模型 list for this child only. Omit to use the role file or this session. Works with resume_from (e.g. continue a rate-limited child on another model); not with context fork."},"effort":{"type":"string","description":"Reasoning effort for that model, if it has levels."},"resume_from":{"type":"string","description":"A disposed agent_id: continue its transcript with this prompt."},"reload_roster":{"type":"boolean","description":"Re-read agents/*.yml and return the live role ids, without spawning (omit the spawn fields). Use after writing a new agents/<id>.yml."},"team":{"type":"string","description":"Optional team name. Children you spawn into the same team can send_message each other directly (and see each other in list_agents); without it they only talk to you."}},"required":["prompt","description"]}"#;
@@ -163,7 +163,7 @@ pub(super) async fn run_task(ctx: &cordis::Context, sub: &Subagents, call: ToolC
         }
     };
 
-    let depth = current_depth();
+    let depth = depth_of(&caller);
     // 嵌套深度跟发起调用的那一页的预设走（`subagents.max_depth`，子代理继承所属预设的）。
     let max_depth = caller
         .get::<AgentPresets>(AGENT_PRESETS)
@@ -300,6 +300,16 @@ pub(super) async fn run_task(ctx: &cordis::Context, sub: &Subagents, call: ToolC
     .await
 }
 
+/// 角色的文件写坏了：说清是哪个、错在哪。不当成空角色跑——那样连 `read_only` 都没了。
+pub(crate) fn broken_role(ctx: &cordis::Context, role: &str, reason: &str) -> String {
+    let dir = ctx
+        .get::<AgentPresets>(AGENT_PRESETS)
+        .map_or_else(|| "agents".to_string(), |p| p.workspace_agents_dir());
+    format!(
+        "Error: 角色 {role} 的定义写坏了，没法派：{reason}。改好它的文件（项目里的在 {dir}/{role}.yml，全局的在 ~/.dock/presets/ 下同名目录）再派，或换一个角色。"
+    )
+}
+
 /// 发起这次 `task` 调用的会话身份。
 ///
 /// 工具体是全局注册一次、捕获根 ctx 的，所以要问**执行期** ctx
@@ -351,6 +361,9 @@ async fn spawn_child(
                 call,
                 format!("Unknown subagent type: {}{suffix}", subagent_type),
             );
+        }
+        SubagentValidateTypeOutcome::Broken { reason } => {
+            return tool_result(call, broken_role(caller_ctx, &subagent_type, &reason));
         }
         SubagentValidateTypeOutcome::ValidationUnavailable => {
             return tool_result(
@@ -557,14 +570,9 @@ async fn detach(
 }
 
 fn default_type(ctx: &cordis::Context) -> String {
-    let Some(presets) = ctx.get::<AgentPresets>(AGENT_PRESETS) else {
-        return String::new();
-    };
-    let roster = presets.current_roster();
-    if roster.contains_key("general-purpose") {
-        return "general-purpose".into();
-    }
-    roster.keys().next().cloned().unwrap_or_default()
+    ctx.get::<AgentPresets>(AGENT_PRESETS)
+        .and_then(|p| p.default_role())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

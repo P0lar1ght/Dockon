@@ -571,6 +571,36 @@ return 'done'
     );
 }
 
+/// 工作流派出去的 agent 知道自己坐在哪：结果就是最后一条回复，不是「用 send_message 交」；
+/// 它再起工作流必被拒，所以不摆给它；这次只许读的，明说能跑什么。
+#[tokio::test]
+async fn a_workflow_agent_is_told_who_started_it() {
+    let (sampler, seen) = recording();
+    let h = boot(sampler, TaskConfig::default()).await;
+    // 假模型原样回最后一条用户消息，脚本拿到的就是它收到的任务。
+    let task = |access: &str| {
+        format!(
+            "export const meta = {{ name: 'seat', description: 'd' }}\n\
+             return await agent('看一眼'{access})"
+        )
+    };
+    let run_id = launch(&h, &task(""), 4).await;
+    let run = wait_terminal(&h, &run_id).await;
+    let told = run.result_summary.clone().unwrap_or_default();
+    assert!(told.contains("最后一条回复原样交给它当结果"), "{told}");
+    assert!(told.contains("结果本身不用发"), "{told}");
+    assert!(!told.contains("做完后用 send_message"), "{told}");
+    assert!(!told.contains("只许读"), "{told}");
+    let tools = seen.lock().unwrap().clone();
+    assert!(tools.iter().any(|t| t == "send_message"), "{tools:?}");
+    assert!(!tools.iter().any(|t| t == WORKFLOW_TOOL_NAME), "{tools:?}");
+
+    let run_id = launch(&h, &task(", { access: 'read-only' }"), 4).await;
+    let run = wait_terminal(&h, &run_id).await;
+    let told = run.result_summary.clone().unwrap_or_default();
+    assert!(told.contains("这次只许读"), "{told}");
+}
+
 /// 不指定档位时不收窄 —— 能力档位是收窄，不是新的准入条件。
 #[tokio::test]
 async fn an_unrestricted_agent_keeps_its_full_toolset() {
@@ -1059,7 +1089,7 @@ async fn workflow_agents_use_the_launching_pages_roster() {
     let h = boot(sampler, TaskConfig::default()).await;
     let root_presets = h.root.require::<AgentPresets>(AGENT_PRESETS).unwrap();
     let page_presets = root_presets.fork();
-    root_presets.apply("warden").unwrap();
+    root_presets.apply("minimal").unwrap();
     assert!(root_presets.subagent("general-purpose").is_none());
     page_presets.apply("code").unwrap();
     let page = h

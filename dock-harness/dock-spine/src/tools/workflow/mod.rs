@@ -577,7 +577,9 @@ async fn run_workflow_tool(ctx: &cordis::Context, call: ToolCall) -> ToolResult 
     // 子代理不许再起工作流。宽口径角色（`general-purpose`）的工具集里就有
     // `workflow`，而 workflow 的子代理默认就是这个角色——不挡的话每一层都能拿
     // 到一份全新的 `agent_budget` 与一个全新的并发池，run 级预算正好管不住。
-    let depth = crate::tools::task::current_depth();
+    let depth = crate::tools::registry::exec_ctx()
+        .as_ref()
+        .map_or(0, crate::tools::task::depth_of);
     if depth > 0 {
         return tool_result(
             call,
@@ -652,9 +654,13 @@ mod tests {
             arguments: r#"{"source":{"type":"name","name":"deep-research"}}"#.into(),
         };
 
-        let nested = crate::tools::task::DEPTH
-            .scope(1, run_workflow_tool(&ctx, call()))
-            .await;
+        let child = ctx.isolate(crate::names::AGENT_PRESETS);
+        let role = crate::AgentPreset::new("general-purpose");
+        let role = crate::AgentPresets::overlay(role).at_depth(1);
+        let _held = child.provide(crate::names::AGENT_PRESETS, role).unwrap();
+        let nested =
+            crate::tools::registry::with_exec_ctx_async(child, run_workflow_tool(&ctx, call()))
+                .await;
         assert!(
             nested.content.contains("workflow_depth_exceeded"),
             "{}",
@@ -1083,7 +1089,7 @@ mod tests {
             "子代理默认不带目录"
         );
 
-        let mut wide = crate::agent::presets::SubagentDef {
+        let mut wide = crate::agent::presets::AgentPreset {
             name: "通用".into(),
             listings: true,
             ..Default::default()
@@ -1092,7 +1098,7 @@ mod tests {
         child
             .provide(
                 AGENT_PRESETS,
-                crate::agent::presets::AgentPresets::overlay(wide.to_preset("general-purpose")),
+                crate::agent::presets::AgentPresets::overlay(wide.clone()),
             )
             .unwrap();
         assert!(

@@ -100,6 +100,8 @@ agent 写记忆就用 `write_file` / `search_replace`，没有单独的写记忆
     相对路径按这一页的工作目录解，`~` 不展开（工具也不展开）；`..`、符号链接解开，记忆目录里指向外面的链接不算。
   - 别的项目的记忆目录、嵌套目录、非 `.md` 不放行，照普通写文件问人（智能档里是「写项目目录外」）。
 - 询问档照旧每次问；始终允许档照旧不问。
+- 只读的 agent（`read_only`、派它的是只读的、工作流 `access: 'read-only'`）也能写笔记，但写文件工具只写得进上面这几处，写项目文件被拒；
+  记忆关着时它们拿不到写文件工具。
 - `MEMORY.md`、`archive/`、数据库和记忆根目录下的文件由 Dock 维护：写它们在 `tools/pre-execute` 直接拒（中文说明，不弹窗），记忆关着也拒。
 - 局限：`bash` 重定向写进记忆目录管不到，照 `bash` 的权限门走。
 - 实现：`dock_memory::access::write_target`（分类）、spine `tools/memory` 的 `write_target` / `is_note_write` 与 `tool-memory` 插件里的写保护。
