@@ -22,6 +22,7 @@ $DOCK_HOME/memory/
 ```
 
 `workspace-<slug>`：优先 git `origin` 的 `org/repo` + blake3 短哈希，否则 cwd 路径哈希。
+没有 `origin` 时，`git worktree` 出来的工作树按主工作树里的同一个目录算：隔离进工作树的子代理和派它的会话用同一份项目记忆。
 
 每个 scope 根目录的 `MEMORY.md` 是生成的精简索引（标题 + 相对路径摘要），在 `/remember`、`/flush`、`/dream` 与 `ensure_layout` 后刷新。工具与模型只读；`memory_get` / `/memory` 可展示。
 内容没变时不重写文件。
