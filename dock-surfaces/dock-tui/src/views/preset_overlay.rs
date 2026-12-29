@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use cordis::Context;
 use dock_spine::{
-    is_shipped, AgentPreset, AgentPresets, PresetOrigin, Sessions, SubagentDef, ToolSpec, Tools,
-    AGENT_PRESETS, SESSIONS, TOOLS,
+    is_shipped, AgentPreset, AgentPresets, PresetOrigin, Sessions, ToolSpec, Tools, AGENT_PRESETS,
+    SESSIONS, TOOLS,
 };
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -309,9 +309,9 @@ fn confirm_role_naming(ctx: &Context, canvas: &mut CanvasState) -> PresetAction 
                     {
                         return PresetAction::Flash(format!("子代理 id 已存在: {id}"));
                     }
-                    let def = SubagentDef {
+                    let def = AgentPreset {
                         name: name.clone(),
-                        ..SubagentDef::default()
+                        ..AgentPreset::new(&id)
                     };
                     presets.upsert_subagent(&canvas.id, &id, def)
                 }

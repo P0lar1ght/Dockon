@@ -1728,7 +1728,7 @@ mod tests {
             "子代理默认不带目录"
         );
 
-        let mut wide = crate::agent::presets::SubagentDef {
+        let mut wide = crate::agent::presets::AgentPreset {
             name: "通用".into(),
             listings: true,
             ..Default::default()
@@ -1737,7 +1737,7 @@ mod tests {
         child
             .provide(
                 AGENT_PRESETS,
-                crate::agent::presets::AgentPresets::overlay(wide.to_preset("general-purpose")),
+                crate::agent::presets::AgentPresets::overlay(wide.clone()),
             )
             .unwrap();
         assert!(

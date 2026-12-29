@@ -384,16 +384,13 @@ mod tests {
             .provide(SESSIONS, Sessions::isolated_as(child.clone(), "child-1"))
             .unwrap();
 
-        let mut narrow = crate::agent::presets::SubagentDef {
+        let mut narrow = crate::agent::presets::AgentPreset {
             name: "explore".into(),
             ..Default::default()
         };
         narrow.listings = false;
         child
-            .provide(
-                AGENT_PRESETS,
-                AgentPresets::overlay(narrow.to_preset("explore")),
-            )
+            .provide(AGENT_PRESETS, AgentPresets::overlay(narrow.clone()))
             .unwrap();
         assert!(
             !wants_listing(&child, "skill"),
@@ -404,16 +401,13 @@ mod tests {
         wide_ctx
             .provide(SESSIONS, Sessions::isolated_as(wide_ctx.clone(), "child-2"))
             .unwrap();
-        let wide = crate::agent::presets::SubagentDef {
+        let wide = crate::agent::presets::AgentPreset {
             name: "general-purpose".into(),
             listings: true,
             ..Default::default()
         };
         wide_ctx
-            .provide(
-                AGENT_PRESETS,
-                AgentPresets::overlay(wide.to_preset("general-purpose")),
-            )
+            .provide(AGENT_PRESETS, AgentPresets::overlay(wide.clone()))
             .unwrap();
         assert!(
             wants_listing(&wide_ctx, "skill"),

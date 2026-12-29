@@ -8,8 +8,8 @@ use serde_json::{json, Value};
 
 use dock_spine::{
     estimate_text_tokens, is_shipped, preview_first_request, preview_role_request, shipped_roles,
-    AgentPreset, AgentPresets, FirstRequest, LogEvent, PresetEdit, PresetOrigin, Sessions,
-    SubagentDef, Tabs, Tools, AGENT_PRESETS, SESSIONS, SETTINGS, TABS, TOOLS,
+    AgentPreset, AgentPresets, FirstRequest, LogEvent, PresetEdit, PresetOrigin, Sessions, Tabs,
+    Tools, AGENT_PRESETS, SESSIONS, SETTINGS, TABS, TOOLS,
 };
 
 use crate::handle::GatewayHandle;
@@ -118,6 +118,7 @@ pub fn get(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
                 "keepAlive": def.keep_alive.unwrap_or(false),
                 "model": def.model,
                 "effort": def.effort,
+                "error": def.broken,
                 "builtin": shipped_roles.iter().any(|r| r == role),
             })
         })
@@ -447,7 +448,7 @@ fn parse_edit(body: &Value, existing: Option<&AgentPreset>) -> Result<PresetEdit
         Ok(opt_list(v, "residentTools")?.flatten())
     };
     let existing_role = |role: &str| existing.and_then(|p| p.agents.get(role));
-    let mut agents: Vec<(String, SubagentDef)> = Vec::new();
+    let mut agents: Vec<(String, AgentPreset)> = Vec::new();
     for a in body
         .get("agents")
         .and_then(Value::as_array)
@@ -462,7 +463,13 @@ fn parse_edit(body: &Value, existing: Option<&AgentPreset>) -> Result<PresetEdit
             ));
         }
         let old = existing_role(&role);
-        let def = SubagentDef {
+        // 文件写坏的那个：客户端原样带回来（`error` 还在）就是没动它，留着让人改文件；
+        // 不带 `error` 是重写一份。
+        if let Some(broken) = old.filter(|d| d.broken.is_some() && a["error"].is_string()) {
+            agents.push((role, broken.clone()));
+            continue;
+        }
+        let def = AgentPreset {
             name: text(a, "name"),
             description: text(a, "description"),
             persona: text(a, "persona"),
@@ -483,6 +490,9 @@ fn parse_edit(body: &Value, existing: Option<&AgentPreset>) -> Result<PresetEdit
                 .or_else(|| old.and_then(|d| d.keep_alive)),
             model: opt_text(a, "model").unwrap_or_else(|| old.and_then(|d| d.model.clone())),
             effort: opt_text(a, "effort").unwrap_or_else(|| old.and_then(|d| d.effort.clone())),
+            broken: None,
+            // 这里没有的字段（技能 / MCP 范围……）客户端还不认识，留着文件里写的。
+            ..old.cloned().unwrap_or_else(|| AgentPreset::new(&role))
         };
         agents.push((role, def));
     }

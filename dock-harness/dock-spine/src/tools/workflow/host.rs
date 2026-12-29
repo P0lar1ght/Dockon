@@ -624,6 +624,13 @@ impl WorkflowHost {
             None if roster.iter().any(|r| r == "general-purpose") => "general-purpose".into(),
             None => roster[0].clone(),
         };
+        if let Some(reason) = presets.broken_role(&chosen) {
+            return Err(HostError::Failed(crate::tools::task::broken_role(
+                &self.params.ctx,
+                &chosen,
+                &reason,
+            )));
+        }
         if !roster.contains(&chosen) {
             return Err(HostError::Failed(format!(
                 "当前 Agent 预设「{}」没有子代理角色 {chosen}；可用：{}",

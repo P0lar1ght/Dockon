@@ -1,5 +1,8 @@
 //! Copied from grok-build `xai-tool-types` task notices / completion footer.
 
+use crate::agent::presets::{AgentPreset, AgentPresets};
+use crate::names::AGENT_PRESETS;
+
 /// Grok `wrap_reminder`. Parent mailbox drains into `LogEvent::SystemReminder`.
 ///
 /// 正文里的 `</system-reminder>` 先转义（同侧边聊天笔记的写法）：工作流的结果、子代理的上报
@@ -10,18 +13,65 @@ pub fn wrap_reminder(text: &str) -> String {
     format!("<system-reminder>\n{body}\n</system-reminder>")
 }
 
-/// 子代理初始任务末尾的回报指令。
-///
-/// 只进第一条任务、不进人设也不进工具描述：人设和工具排在请求头里，子代理专属
-/// 的一段会让它的头和父级分叉；而工具描述只在模型已经想到那颗工具时才起作用，
-/// 「以为做完了、根本没想到要回报」的孩子读不到它。
+/// 另一个 agent 用 `task` 起的：做完要回报。工具描述只在模型已经想到那颗工具时才起作用，
+/// 「以为做完了、根本没想到要回报」的孩子读不到它，所以写在任务里。
 const REPLY_INSTRUCTION: &str = "启动你的代理（agent_id 为 {parent}）看不到你的工具输出，你的回合正文也只会被截断转发。\
 做完后用 send_message 给它发一条自包含的结果；中途有会改变它下一步的发现、失败或空结果，也可以先发。";
 
-pub(super) fn append_reply_instruction(prompt: &mut String, parent: &str) {
-    let parent = serde_json::to_string(parent).unwrap_or_else(|_| format!("\"{parent}\""));
-    prompt.push_str("\n\n---\n");
-    prompt.push_str(&REPLY_INSTRUCTION.replace("{parent}", &parent));
+/// 工作流脚本起的：结果是最后一条回复。
+const SCRIPT_INSTRUCTION: &str =
+    "启动你的是一个脚本：你最后一条回复原样交给它当结果，过程它看不到，提问没有人回答。\
+要交的都写进最后一条回复，任务里规定了格式的就按那个格式；做不成就写明卡在哪。";
+/// 它发的 `send_message` 只是给人看的过程上报，叫不醒谁。
+const SCRIPT_REPORT: &str =
+    "过程里值得先让人看到的发现，可以用 send_message 发给起这条工作流的会话\
+（agent_id 为 {parent}），会显示在运行记录里；结果本身不用发。";
+
+/// 只读不是它自己的定义里写的，是派活时加上的：不说它不知道。
+const READ_ONLY_INSTRUCTION: &str = "这次只许读，不要改文件。bash 里只读的命令（ls、cat、rg、git log/diff/show 等，不带重定向）直接跑，\
+别的要用户批准，通常等不到。";
+
+/// 谁起的它。
+pub(super) enum StartedBy<'a> {
+    /// 另一个 agent，带它的 agent_id。
+    Agent(&'a str),
+    /// 工作流脚本，带起这条工作流的那一页的 agent_id。
+    Script(&'a str),
+}
+
+/// 第一条任务末尾那几句跟位置有关的话：能做到哪一步、结果交给谁。`def` 是它自己的定义
+/// （分出来的自己没有）。
+///
+/// 不写进定义，同一份定义当主会话跑时说不通；也不进请求头，那会让它的头和父级分叉。
+pub(super) fn append_position_notes(
+    prompt: &mut String,
+    child: &cordis::Context,
+    def: Option<&AgentPreset>,
+    by: StartedBy<'_>,
+) {
+    let mut notes = Vec::new();
+    if def.is_some_and(|d| !d.read_only) && crate::tools::read_only::in_read_only_scene(child) {
+        notes.push(READ_ONLY_INSTRUCTION.to_string());
+    }
+    let (parent, how) = match by {
+        StartedBy::Agent(parent) => (parent, REPLY_INSTRUCTION),
+        StartedBy::Script(parent) => {
+            notes.push(SCRIPT_INSTRUCTION.to_string());
+            (parent, SCRIPT_REPORT)
+        }
+    };
+    // 拿不到 `send_message` 就不写，别让它去调一颗看不见的工具。
+    if child
+        .get::<AgentPresets>(AGENT_PRESETS)
+        .is_some_and(|p| p.allows(super::control::SEND_TOOL_NAME))
+    {
+        let parent = serde_json::to_string(parent).unwrap_or_else(|_| format!("\"{parent}\""));
+        notes.push(how.replace("{parent}", &parent));
+    }
+    if !notes.is_empty() {
+        prompt.push_str("\n\n---\n");
+        prompt.push_str(&notes.join("\n\n"));
+    }
 }
 
 const TURN_TEXT_CHARS: usize = 8000;
@@ -225,7 +275,14 @@ mod tests {
     #[test]
     fn reply_instruction_names_the_parent_and_the_tool() {
         let mut prompt = "[explore] look\n\nfind it".to_string();
-        append_reply_instruction(&mut prompt, "main#2");
+        let ctx = cordis::Context::new();
+        let _held = ctx
+            .provide(
+                AGENT_PRESETS,
+                AgentPresets::overlay(AgentPreset::new("explore")),
+            )
+            .unwrap();
+        append_position_notes(&mut prompt, &ctx, None, StartedBy::Agent("main#2"));
         assert!(
             prompt.starts_with("[explore] look\n\nfind it\n\n---\n"),
             "{prompt}"

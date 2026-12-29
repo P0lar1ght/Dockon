@@ -5,8 +5,9 @@
 
 use cordis::Context;
 
+use super::depth_of;
+use super::format::{append_position_notes, StartedBy};
 use super::runner::{child_prompt, role_ceiling, role_preset};
-use super::{current_depth, DEPTH};
 use crate::agent::presets::AgentPresets;
 use crate::agent::runtime::{preview_first_request, FirstRequest};
 use crate::names::{AGENT_PRESETS, CAPABILITY, SESSIONS};
@@ -33,7 +34,10 @@ pub fn preview_role_request(
         .get(role)
         .cloned()
         .ok_or_else(|| format!("这个预设没有子代理 {role}"))?;
-    let preset = role_preset(&def, role, Some(&presets));
+    if let Some(reason) = &def.broken {
+        return Err(format!("子代理 {role} 的定义写坏了：{reason}"));
+    }
+    let preset = role_preset(&def, page);
     // 组员挂着它自己那一档（见 runner）；不在组里的孩子不挂。
     let team_mode = presets.declared_team(role).map(|_| role_ceiling(&preset));
     let mut child = page.isolate("sessions").isolate("agentPresets");
@@ -69,7 +73,7 @@ pub fn preview_role_request(
             child
                 .provide(
                     AGENT_PRESETS,
-                    AgentPresets::overlay_with_order(preset, order),
+                    AgentPresets::overlay_with_order(preset, order).at_depth(depth_of(page) + 1),
                 )
                 .map_err(|e| e.to_string())?,
         );
@@ -78,15 +82,8 @@ pub fn preview_role_request(
     let provided = provide();
     let out = provided.and_then(|()| {
         let mut text = child_prompt(role, PREVIEW_DESCRIPTION, prompt);
-        if child
-            .get::<AgentPresets>(AGENT_PRESETS)
-            .is_some_and(|p| p.allows(super::control::SEND_TOOL_NAME))
-        {
-            super::format::append_reply_instruction(&mut text, &parent_id);
-        }
-        DEPTH
-            .sync_scope(current_depth() + 1, || preview_first_request(&child, &text))
-            .map_err(|e| e.to_string())
+        append_position_notes(&mut text, &child, Some(&def), StartedBy::Agent(&parent_id));
+        preview_first_request(&child, &text).map_err(|e| e.to_string())
     });
     for d in hold {
         d.dispose_sync();

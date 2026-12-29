@@ -1,17 +1,19 @@
-//! 只读场景里的 bash。
+//! 只读场景里的命令和写文件。
 //!
-//! 只读场景 = 子会话的能力档位是只读，或当前角色的预设标了 `read_only`
-//! （explore、plan、旁问页）。这些场景都给 bash——没有 shell 的只读代理查东西太笨——
-//! 但它不走普通的权限门，而是这里的规矩：
+//! 只读场景 = 子会话的能力档位是只读，或当前的定义标了 `read_only`（explore、plan、旁问页，
+//! 以及只读的 agent 派出去的，见 `task` 的 `role_preset`）。只读说的是**不改项目**：
 //!
-//! - 只读命令（[`dock_base::read_only_shell::is_read_only_command`]）直接跑，不问；
-//! - 别的一律问用户（[`crate::Permissions::request_strict`]），自动批准也不算数。
+//! - bash、monitor 照给——没有 shell 的只读代理查东西太笨——但不走普通的权限门：只读命令
+//!   （[`dock_base::read_only_shell::is_read_only_command`]）直接跑，别的一律问用户
+//!   （[`crate::Permissions::request_strict`]），自动批准也不算数；
+//! - 写文件工具只能写记忆笔记：查到的死路得能告诉别的代理。记忆关着就不给。
 
 use cordis::Context;
 
 use crate::agent::capability::CapabilityMode;
 use crate::agent::presets::AgentPresets;
-use crate::names::{AGENT_PRESETS, CAPABILITY};
+use crate::names::{AGENT_PRESETS, CAPABILITY, MEMORY};
+use crate::tools::memory::Memory;
 
 /// 这个会话此刻是不是只读场景。
 pub fn in_read_only_scene(exec: &Context) -> bool {
@@ -22,7 +24,35 @@ pub fn in_read_only_scene(exec: &Context) -> bool {
             .is_some_and(|p| p.current().read_only)
 }
 
-/// bash 调用参数里的命令文本；解不出来当空（空命令不算只读，会去问用户）。
+/// 跑命令的工具：参数里都有一条 `command`。
+pub fn runs_command(tool: &str) -> bool {
+    matches!(tool, "bash" | "monitor")
+}
+
+/// 写项目文件的工具。
+fn edits_files(tool: &str) -> bool {
+    matches!(tool, "write_file" | "search_replace")
+}
+
+/// 只读场景里写文件工具给不给：记忆开着才给，用来写笔记。不是写文件工具、不在只读场景里
+/// 是 `None`，按别的规矩来。
+pub(crate) fn edit_tool_offered(exec: &Context, tool: &str) -> Option<bool> {
+    (edits_files(tool) && in_read_only_scene(exec))
+        .then(|| exec.get::<Memory>(MEMORY).is_some_and(|m| m.enabled()))
+}
+
+/// 这次写文件在只读场景里不许：写的不是记忆笔记。
+pub(crate) fn refuses_edit(exec: &Context, tool: &str, arguments: &str) -> bool {
+    edits_files(tool)
+        && in_read_only_scene(exec)
+        && !crate::tools::memory::is_note_write(exec, tool, arguments)
+}
+
+/// 只读场景里写了项目文件时回给模型的话。
+pub const EDIT_DENIED: &str = "只读模式：不能改项目文件。写文件工具在这里只用来写记忆笔记\
+（记忆目录的 topics/ 或 observations/_inbox/ 下的 .md）。要改的内容写进回复，交给派你的那一方。";
+
+/// 参数里的命令文本；解不出来当空（空命令不算只读，会去问用户）。
 pub fn bash_command(arguments: &str) -> String {
     serde_json::from_str::<serde_json::Value>(arguments)
         .ok()

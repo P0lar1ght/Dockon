@@ -11,7 +11,7 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::capability::CapabilityMode;
-use crate::agent::presets::{AgentPreset, AgentPresets, SubagentDef};
+use crate::agent::presets::{AgentPreset, AgentPresets};
 use crate::agent::runtime::{GrokStep, LoopHandle};
 use crate::agent::turn::TurnControl;
 use crate::names::{AGENT_PRESETS, CAPABILITY, MODEL_OVERRIDE, SESSIONS, TURN};
@@ -22,9 +22,10 @@ use super::coordinator::{
     ChildCompletion, ChildControl, ChildRunOutput, ChildRunRequest, ChildRunner, SendBoxFuture,
     StartedChild,
 };
+use super::depth_of;
+use super::format::{append_position_notes, StartedBy};
 use super::store::{ChildStore, Inbound};
 use super::types::{SubagentResult, SubagentValidateTypeOutcome};
-use super::{current_depth, DEPTH};
 
 /// Session id carried by every child spawn (see [`crate::session::log::ROOT_IDENTITY`]).
 pub(super) const PARENT_SESSION_ID: &str = crate::session::log::ROOT_IDENTITY;
@@ -122,6 +123,8 @@ fn validate_roster(ctx: &Context, subagent_type: &str) -> SubagentValidateTypeOu
     let roster = presets.current_roster();
     if roster.contains_key(subagent_type) {
         SubagentValidateTypeOutcome::Ok
+    } else if let Some(reason) = presets.broken_role(subagent_type) {
+        SubagentValidateTypeOutcome::Broken { reason }
     } else {
         SubagentValidateTypeOutcome::Unknown {
             available: roster.keys().cloned().collect(),
@@ -159,25 +162,17 @@ pub(super) fn overlay_reminder(typ: &str, preset: &AgentPreset) -> String {
     )
 }
 
-/// 角色跑起来用的那份预设：角色文件 + 从所属预设继承的按需名单与范围（技能 / MCP /
-/// 插件 / hooks / 分组 / 共享状态）。派活和预览走同一份。
-pub(super) fn role_preset(
-    def: &SubagentDef,
-    typ: &str,
-    parent_presets: Option<&AgentPresets>,
-) -> AgentPreset {
-    let mut preset = def.to_preset(typ);
-    let parent_preset = parent_presets.map(|p| p.current());
-    // 角色没写按需名单就继承所属预设的。
-    if preset.on_demand_tools.is_none() {
-        preset.on_demand_tools = parent_preset
-            .as_ref()
-            .and_then(|p| p.on_demand_tools.clone());
+/// 角色跑起来用的那份定义：角色文件，没写的跟派它的那一页走（[`AgentPreset::inherit_scope`]）。
+/// 派活和预览走同一份。
+///
+/// 只读往下传：只读的 agent 派出去的也只读，不然派一个能写的就绕开了。
+pub(super) fn role_preset(def: &AgentPreset, page: &Context) -> AgentPreset {
+    let mut preset = def.clone();
+    if let Some(parent) = page.get::<AgentPresets>(AGENT_PRESETS) {
+        preset.inherit_scope(&parent.current());
     }
-    // 角色文件不写这几项，跟着所属预设走。
-    if let Some(parent) = &parent_preset {
-        preset.inherit_scope(parent);
-    }
+    preset.read_only |= crate::tools::read_only::in_read_only_scene(page);
+    preset.is_role = true;
     preset
 }
 
@@ -342,6 +337,10 @@ async fn run_dock_child(
             false,
         );
     };
+    if let Some(reason) = def.as_ref().and_then(|d| d.broken.as_deref()) {
+        let why = super::execute::broken_role(&parent, &typ, reason);
+        return failed(&id, &store, wall, why, false);
+    }
 
     // 角色文件里写的模型。fork 出来的沿用来源冻结的请求头，换了模型前缀就全白付，不套。
     if let (None, Some(def)) = (&fork, &def) {
@@ -539,7 +538,7 @@ async fn run_dock_child(
     // `self`：父会话这一页的预设原样；角色：角色文件 + 继承（fork 时它叠加在父会话的请求头上，
     // 工具 schema 照抄父会话，能不能调由这份预设在执行时卡，见 `Tools::outside_allowlist`）。
     let preset = match (&def, parent_presets.as_deref()) {
-        (Some(def), presets) => role_preset(def, &typ, presets),
+        (Some(def), _) => role_preset(def, &parent),
         (None, Some(presets)) => presets.current(),
         (None, None) => {
             return failed(&id, &store, wall, "fork self: 父会话没有预设".into(), false);
@@ -615,22 +614,21 @@ async fn run_dock_child(
         .unwrap_or_default();
     match child.provide(
         AGENT_PRESETS,
-        AgentPresets::overlay_with_order(preset, order),
+        AgentPresets::overlay_with_order(preset, order).at_depth(depth_of(&parent) + 1),
     ) {
         Ok(d) => hold.push(d),
         Err(e) => {
             return failed(&id, &store, wall, format!("child agentPresets: {e}"), false);
         }
     }
-    // 「做完要回报」写进初始任务，不进人设或工具描述：那两处排在请求头里，
-    // 子代理专属的一段会让它的头和父级分叉。角色拿不到 `send_message` 就不写，
-    // 别让它去调一颗看不见的工具。复活接着聊的不再写：对话里第一条任务已经带着。
-    if !run.request.revive
-        && child
-            .get::<AgentPresets>(AGENT_PRESETS)
-            .is_some_and(|p| p.allows(super::control::SEND_TOOL_NAME))
-    {
-        super::format::append_reply_instruction(&mut prompt, &parent_id);
+    // 复活接着聊的不再写：对话里第一条任务已经带着。
+    if !run.request.revive {
+        let by = if run.request.owner.is_workflow() {
+            StartedBy::Script(&parent_id)
+        } else {
+            StartedBy::Agent(&parent_id)
+        };
+        append_position_notes(&mut prompt, &child, def.as_ref(), by);
     }
     let Some(turn) = child.get::<TurnControl>(TURN) else {
         return failed(&id, &store, wall, "child turn missing".into(), false);
@@ -747,16 +745,13 @@ async fn drive_child(
         } else if first_tx.is_some() {
             tokio::select! {
                 _ = coord_cancel.cancelled() => Err("cancelled".into()),
-                out = DEPTH.scope(current_depth() + 1, handle.run(prompt.clone())) => match out {
+                out = handle.run(prompt.clone()) => match out {
                     Ok(TurnOutcome::Text(t)) => Ok(t),
                     Err(e) => Err(format!("{e}")),
                 },
             }
         } else {
-            match DEPTH
-                .scope(current_depth() + 1, handle.run(prompt.clone()))
-                .await
-            {
+            match handle.run(prompt.clone()).await {
                 Ok(TurnOutcome::Text(t)) => Ok(t),
                 Err(e) => Err(format!("{e}")),
             }

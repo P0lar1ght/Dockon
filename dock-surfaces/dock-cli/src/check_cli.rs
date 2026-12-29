@@ -637,12 +637,14 @@ return await agent('读 ' + args?.query, { label: 'a' })"#,
         std::fs::create_dir_all(preset.join("agents")).unwrap();
         std::fs::write(
             preset.join("agent.yml"),
-            "name: 审查\ntools: [read_file, Read, task]\non_demand_tool: [x]\n",
+            "name: 审查\ntools: [read_file, Read, task]\non_demand_tool: [x]\n\
+             subagents:\n  max_depth: 2\n",
         )
         .unwrap();
         std::fs::write(
             preset.join("agents").join("explore.yml"),
-            "name: e\ndescription: d\npersona: p\ntools: [read_file, send_message]\n",
+            "name: e\ndescription: d\npersona: p\ntools: [read_file, send_message]\n\
+             skills: []\nstarters: [问一句]\n",
         )
         .unwrap();
         let (code, out) = run(CheckCmd::Preset {
@@ -653,6 +655,9 @@ return await agent('读 ' + args?.query, { label: 'a' })"#,
         assert!(out.contains("`on_demand_tool`"), "拼错的键：{out}");
         assert!(out.contains("`Read`"), "不存在的工具名：{out}");
         assert!(!out.contains("`read_file` 不是"), "真工具不该报：{out}");
+        assert!(!out.contains("`subagents`"), "认识的键不该报：{out}");
+        assert!(!out.contains("`skills`"), "角色也能定技能范围：{out}");
+        assert!(out.contains("`starters` 在这里不起作用"), "{out}");
         std::fs::write(
             preset.join("agents").join("explore.yml"),
             "tools: read_file\n",
@@ -660,6 +665,6 @@ return await agent('读 ' + args?.query, { label: 'a' })"#,
         .unwrap();
         let (code, out) = run(CheckCmd::Preset { dir: preset }).await;
         assert_eq!(code, 1, "{out}");
-        assert!(out.contains("空角色"), "{out}");
+        assert!(out.contains("派不出去"), "{out}");
     }
 }
