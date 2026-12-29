@@ -1089,7 +1089,7 @@ async fn workflow_agents_use_the_launching_pages_roster() {
     let h = boot(sampler, TaskConfig::default()).await;
     let root_presets = h.root.require::<AgentPresets>(AGENT_PRESETS).unwrap();
     let page_presets = root_presets.fork();
-    root_presets.apply("warden").unwrap();
+    root_presets.apply("minimal").unwrap();
     assert!(root_presets.subagent("general-purpose").is_none());
     page_presets.apply("code").unwrap();
     let page = h

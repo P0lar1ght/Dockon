@@ -481,9 +481,8 @@ fn parse_edit(body: &Value, existing: Option<&AgentPreset>) -> Result<PresetEdit
             replace_prompt: flag(a, "replacePrompt"),
             listings: flag(a, "listings"),
             read_only: flag(a, "readOnly"),
-            // `keep_alive` 缺省**沿用已有的**：不带这个字段的请求（老客户端）老实传
-            // `false` 会把内置 `warden` 的 `观` 的常驻标记抹掉。`None` = 没写这一项：
-            // 叠加时沿用下层（内置角色的常驻标记）。
+            // `keep_alive` 缺省**沿用已有的**：不带这个字段的请求（老客户端）不该把常驻
+            // 标记抹掉。`None` = 没写这一项：叠加时沿用下层。
             keep_alive: a
                 .get("keepAlive")
                 .and_then(Value::as_bool)

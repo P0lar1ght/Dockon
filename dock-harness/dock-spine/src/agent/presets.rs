@@ -25,7 +25,6 @@ pub const MINIMAL_PRESET_ID: &str = "minimal";
 /// 所以在排序里不算「到处都允许」。
 const SPAWN_TOOL_NAME: &str = "task";
 pub const CORDIS_PRESET_ID: &str = "cordis";
-pub const WARDEN_PRESET_ID: &str = "warden";
 /// 不绑项目的全局会话（日常聊天 + 总控）。绑定规则见 `session/chat.rs` 的 `bound_preset`。
 pub const MASTER_PRESET_ID: &str = "master";
 
@@ -35,18 +34,6 @@ const BLOCKED: &str = "当前 Agent 预设未包含此工具。用 /preset 调�
 const ROSTER_FILE: &str = "roster.yml";
 const AGENT_FILE: &str = "agent.yml";
 const AGENTS_DIR: &str = "agents";
-/// Leftover warden overlay filenames (`jia.yml`). Load as the Han id (`甲`).
-const WARDEN_PINYIN_ALIASES: &[(&str, &str)] = &[
-    ("cen", "岑"),
-    ("suo", "锁"),
-    ("jia", "甲"),
-    ("yi", "乙"),
-    ("bing", "丙"),
-    ("heng", "衡"),
-    ("yan", "验"),
-    ("guan", "观"),
-    ("strike", "突击"),
-];
 const FILE_HEADER: &str = "# Dock agent 预设。目录名即 id，须匹配 [a-z0-9][a-z0-9-]*。\n\
 # 也可用内置模式的显示名做目录（如 创造/ 叠到 cordis，编码/ 叠到 code）。\n\
 # 省略 tools = 当前进程全部已注册工具；[] = 空；列表 = 允许名单（Dock 工具名）。\n\
@@ -109,21 +96,6 @@ const SHIPPED: &[ShippedMode] = &[
                 include_str!("../../presets/cordis/agents/explore.yml"),
             ),
             ("plan", include_str!("../../presets/cordis/agents/plan.yml")),
-        ],
-    },
-    ShippedMode {
-        id: WARDEN_PRESET_ID,
-        agent: include_str!("../../presets/warden/agent.yml"),
-        agents: &[
-            ("岑", include_str!("../../presets/warden/agents/岑.yml")),
-            ("锁", include_str!("../../presets/warden/agents/锁.yml")),
-            ("甲", include_str!("../../presets/warden/agents/甲.yml")),
-            ("乙", include_str!("../../presets/warden/agents/乙.yml")),
-            ("丙", include_str!("../../presets/warden/agents/丙.yml")),
-            ("衡", include_str!("../../presets/warden/agents/衡.yml")),
-            ("验", include_str!("../../presets/warden/agents/验.yml")),
-            ("观", include_str!("../../presets/warden/agents/观.yml")),
-            ("突击", include_str!("../../presets/warden/agents/突击.yml")),
         ],
     },
 ];
@@ -1916,6 +1888,18 @@ pub fn lint_preset_dir(dir: &Path, live_tools: &[String]) -> PresetLint {
         lint.errors.push(e);
     }
     // 下面是能加载、但多半写错了的。
+    let writers = agents.iter().any(|(_, def)| !def.read_only);
+    for path in preset
+        .shared_state
+        .iter()
+        .flatten()
+        .filter_map(|s| s.path.as_deref())
+        .filter(|_| writers)
+    {
+        lint.warnings.push(format!(
+            "shared_state 的文件 `{path}` 在 git 项目里不共享：能写的角色各在自己的工作树里，写的是自己那份。换成 memory（记忆笔记）"
+        ));
+    }
     let known = |name: &str| {
         live_tools.is_empty()
             || live_tools.iter().any(|t| t == name)
@@ -2179,7 +2163,7 @@ fn parse_yaml_preset(raw: &str, id: &str, origin: PresetOrigin) -> AgentPreset {
         Err(e) => {
             let mut preset = AgentPreset::new(id);
             preset.origin = origin;
-            preset.broken = Some(format!("无法解析预设: {e}"));
+            preset.broken = Some(format!("字段写法不对：{e}"));
             preset
         }
     }
@@ -2378,24 +2362,17 @@ fn absorb_mode_overlay(
         }
         let mut merged = base.agents.clone();
         for (k, v) in overlay.agents {
-            let key = canonical_agent_type_id(id, &k);
-            if id == WARDEN_PRESET_ID && warden_child_persona_is_pinyin_stale(&v.persona) {
-                continue;
-            }
             // 覆盖文件没写 `keep_alive` / `model` / `effort` 就沿用下层：升级前落盘的
             // 角色文件不该把内置角色的常驻标记悄悄抹掉（同 `on_demand_tools` 的处理）。
             let mut v = v;
-            if let Some(below) = base.agents.get(&key) {
+            if let Some(below) = base.agents.get(&k) {
                 v.keep_alive = v.keep_alive.or(below.keep_alive);
                 v.model = v.model.or_else(|| below.model.clone());
                 v.effort = v.effort.or_else(|| below.effort.clone());
             }
-            merged.insert(key, v);
+            merged.insert(k, v);
         }
         overlay.agents = merged;
-        if id == WARDEN_PRESET_ID {
-            sanitize_stale_warden_overlay(&mut overlay, &base);
-        }
     }
     ensure_mcp_discovery_tools(id, &mut overlay);
     overlay.origin = origin;
@@ -2424,8 +2401,6 @@ fn read_mode_dir(dir: &Path, id: &str, origin: PresetOrigin) -> Option<AgentPres
                 .filter(|p| p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("yml"))
                 .collect();
             files.sort();
-            let mut pending: Vec<(String, String, AgentPreset)> = Vec::new();
-            let mut native: HashSet<String> = HashSet::new();
             for path in files {
                 let Some(tid) = path.file_stem().and_then(|s| s.to_str()) else {
                     continue;
@@ -2433,24 +2408,11 @@ fn read_mode_dir(dir: &Path, id: &str, origin: PresetOrigin) -> Option<AgentPres
                 if !valid_agent_type_id(tid) {
                     continue;
                 }
-                let canon = canonical_agent_type_id(id, tid);
-                if !valid_agent_type_id(&canon) {
-                    continue;
-                }
                 let Ok(raw) = std::fs::read_to_string(&path) else {
                     continue;
                 };
-                let def = parse_yaml_preset(&raw, &canon, origin);
-                if tid == canon {
-                    native.insert(tid.to_string());
-                }
-                pending.push((tid.to_string(), canon, def));
-            }
-            for (tid, canon, def) in pending {
-                if tid != canon && native.contains(&canon) {
-                    continue;
-                }
-                preset.agents.insert(canon, def);
+                let def = parse_yaml_preset(&raw, tid, origin);
+                preset.agents.insert(tid.to_string(), def);
             }
         }
     }
@@ -2582,11 +2544,6 @@ fn persist_preset(inner: &Inner, id: &str) -> Result<(), String> {
         // Do NOT wipe agents/*.yml missing from memory: handwritten roles that
         // were never reload_roster'd must survive /preset edits of the same mode.
         // Explicit delete_subagent removes that role's file instead.
-        if id == WARDEN_PRESET_ID {
-            for (from, _) in WARDEN_PINYIN_ALIASES {
-                let _ = std::fs::remove_file(agents_dir.join(format!("{from}.yml")));
-            }
-        }
     }
     Ok(())
 }
@@ -2839,52 +2796,6 @@ pub(crate) fn valid_agent_type_id(id: &str) -> bool {
     (1..=16).contains(&n) && id.chars().all(is_cjk)
 }
 
-fn canonical_agent_type_id(preset_id: &str, type_id: &str) -> String {
-    if preset_id == WARDEN_PRESET_ID {
-        if let Some((_, han)) = WARDEN_PINYIN_ALIASES
-            .iter()
-            .find(|(from, _)| *from == type_id)
-        {
-            return (*han).to_string();
-        }
-    }
-    type_id.to_string()
-}
-
-fn warden_child_persona_is_pinyin_stale(persona: &str) -> bool {
-    persona.contains("调度标签")
-        || WARDEN_PINYIN_ALIASES.iter().any(|(from, _)| {
-            persona.contains(&format!("inbox/{from}-"))
-                || persona.contains(&format!("只守住 {from}"))
-        })
-}
-
-fn warden_parent_persona_is_pinyin_stale(persona: &str) -> bool {
-    persona.contains("jia/yi/bing")
-        || persona.contains("名册 id：cen")
-        || persona.contains("先 task 一个 guan")
-        || persona.contains("guan 观察")
-        || persona.contains("并列多个 task")
-}
-
-fn sanitize_stale_warden_overlay(overlay: &mut AgentPreset, base: &AgentPreset) {
-    if warden_parent_persona_is_pinyin_stale(&overlay.persona) {
-        overlay.persona = base.persona.clone();
-    }
-    let Some(tools) = overlay.tools.as_mut() else {
-        return;
-    };
-    // 拼音 overlay 早于 spawn 工具面统一到单一 task：剥掉旧名（subagent 与
-    // 一次性 task 套件的附属工具），并保证 task 在列 —— 迁移是换名，不是剥掉
-    // spawn 面让用户两手空空。
-    tools.retain(|t| {
-        t != "subagent" && t != "get_task_output" && t != "wait_tasks" && t != "kill_task"
-    });
-    if !tools.iter().any(|t| t == "task") {
-        tools.push("task".into());
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2931,39 +2842,6 @@ mod tests {
             assert!(p.tools.as_ref().is_some_and(|t| !t.is_empty()));
             if mode.id == MINIMAL_PRESET_ID {
                 assert!(p.agents.is_empty(), "{}", mode.id);
-            } else if mode.id == WARDEN_PRESET_ID {
-                assert!(
-                    !p.tools.as_ref().unwrap().iter().any(|n| n == "report"),
-                    "{}",
-                    mode.id
-                );
-                assert!(
-                    !p.tools.as_ref().unwrap().iter().any(|n| n == "job"),
-                    "{}",
-                    mode.id
-                );
-                assert!(
-                    p.tools.as_ref().unwrap().iter().any(|n| n == "bash"),
-                    "{}",
-                    mode.id
-                );
-                assert!(
-                    p.tools
-                        .as_ref()
-                        .unwrap()
-                        .iter()
-                        .any(|n| n == crate::tools::mcp::SEARCH_TOOL_NAME),
-                    "{}",
-                    mode.id
-                );
-                for id in ["岑", "锁", "甲", "乙", "丙", "衡", "验", "观", "突击"] {
-                    let def = p.agents.get(id).unwrap_or_else(|| panic!("{id}"));
-                    let tools = def.tools.as_ref().unwrap();
-                    assert!(tools.iter().any(|n| n == "send_message"), "{id}");
-                    assert!(tools.iter().any(|n| n == "bash"), "{id}");
-                    assert!(!tools.iter().any(|n| n == "task"), "{id}");
-                    assert!(!tools.iter().any(|n| n == "subagent"), "{id}");
-                }
             } else {
                 assert!(p.agents.contains_key("explore"), "{}", mode.id);
                 assert!(p.agents.contains_key("plan"), "{}", mode.id);
@@ -3007,13 +2885,13 @@ mod tests {
         let root = AgentPresets::load(dir.path().to_path_buf());
         root.apply(CORDIS_PRESET_ID).unwrap();
         let page = root.fork();
-        page.pin(WARDEN_PRESET_ID).unwrap();
-        assert_eq!(page.current_id(), WARDEN_PRESET_ID);
+        page.pin(MINIMAL_PRESET_ID).unwrap();
+        assert_eq!(page.current_id(), MINIMAL_PRESET_ID);
         assert_eq!(root.current_id(), CORDIS_PRESET_ID);
         let reloaded = AgentPresets::load(dir.path().to_path_buf());
         assert_eq!(reloaded.current_id(), CORDIS_PRESET_ID, "默认不该被改");
         assert!(page.pin("no-such").is_err());
-        assert_eq!(page.current_id(), WARDEN_PRESET_ID);
+        assert_eq!(page.current_id(), MINIMAL_PRESET_ID);
     }
 
     /// 回归：分页各持一份预设。第 2 页切预设、`/cd` 换项目层，都不能改到
@@ -3061,7 +2939,6 @@ mod tests {
                 DEFAULT_PRESET_ID,
                 MINIMAL_PRESET_ID,
                 CORDIS_PRESET_ID,
-                WARDEN_PRESET_ID,
                 MASTER_PRESET_ID,
             ]
         );
@@ -3096,22 +2973,6 @@ mod tests {
         assert!(!presets.allows("browser_open"));
         assert!(presets.allows("cordis_plugin"));
         assert!(!presets.allows("scheduler_create"));
-
-        presets.apply(WARDEN_PRESET_ID).unwrap();
-        assert!(presets.allows("bash"));
-        assert!(presets.allows("run_terminal_cmd"));
-        assert!(presets.allows("task"));
-        assert!(presets.allows("search_tool"));
-        assert!(presets.allows("use_tool"));
-        assert!(!presets.allows("browser_open"));
-        assert!(!presets.allows("job"));
-        assert!(!presets.allows("kill_task"));
-        assert!(!presets.allows("report"));
-        assert_eq!(presets.role_label("岑").as_deref(), Some("岑"));
-        assert_eq!(presets.role_label("观").as_deref(), Some("观"));
-        assert!(presets.subagent("jia").is_none());
-        assert!(!presets.allows("write_file"));
-        assert!(!presets.allows("cordis_plugin"));
     }
 
     /// `report` 并进了 `send_message`。用户自己写的角色 YAML 里还列着旧名时，
@@ -3479,100 +3340,6 @@ mod tests {
     }
 
     #[test]
-    fn warden_pinyin_overlay_is_aliased_to_han() {
-        let dir = tempfile::tempdir().unwrap();
-        let mode = dir.path().join("warden");
-        std::fs::create_dir_all(mode.join("agents")).unwrap();
-        std::fs::write(mode.join("agent.yml"), "name: 守望\ntools:\n  - subagent\n").unwrap();
-        std::fs::write(
-            mode.join("agents").join("jia.yml"),
-            "name: 甲旧\ndescription: 覆盖\ntools:\n  - report\n",
-        )
-        .unwrap();
-        let presets = AgentPresets::load(dir.path().to_path_buf());
-        presets.apply(WARDEN_PRESET_ID).unwrap();
-        assert!(presets.subagent("jia").is_none());
-        assert_eq!(presets.subagent("甲").unwrap().name, "甲旧");
-        assert!(presets.subagent("观").is_some());
-        // 迁移是换名不是剥面：旧 overlay 只写了 subagent，迁移后必须还有 task。
-        assert!(presets.allows("task"), "{:?}", presets.current().tools);
-        assert!(!presets.allows("subagent"), "{:?}", presets.current().tools);
-        // 角色 id 现在只从 `task` 工具的 role hint 出去。
-        let hint = presets.subagent_role_hint();
-        assert!(!hint.contains("jia"), "{hint}");
-        assert!(hint.contains("甲"), "{hint}");
-    }
-
-    #[test]
-    fn warden_han_yml_wins_over_pinyin_alias_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let mode = dir.path().join("warden");
-        std::fs::create_dir_all(mode.join("agents")).unwrap();
-        std::fs::write(mode.join("agent.yml"), "name: 守望\ntools:\n  - subagent\n").unwrap();
-        std::fs::write(
-            mode.join("agents").join("jia.yml"),
-            "name: 拼音甲\ndescription: skip\n",
-        )
-        .unwrap();
-        std::fs::write(
-            mode.join("agents").join("甲.yml"),
-            "name: 甲\ndescription: 汉字\n",
-        )
-        .unwrap();
-        let warden = presets_warden(&dir);
-        let def = warden.agents.get("甲").unwrap();
-        assert_eq!(def.name, "甲");
-        assert_eq!(def.description, "汉字");
-        assert!(warden.agents.get("jia").is_none());
-    }
-
-    #[test]
-    fn stale_pinyin_warden_overlay_uses_shipped_han() {
-        let dir = tempfile::tempdir().unwrap();
-        let mode = dir.path().join("warden");
-        std::fs::create_dir_all(mode.join("agents")).unwrap();
-        std::fs::write(
-            mode.join("agent.yml"),
-            "name: 守望\npersona: |\n  用 task 委派，subagent_type 为名册 id：cen 测绘、jia/yi/bing。\n  先 task 一个 guan，description 固定为「guan 观察」。\n  并列多个 task。\ntools:\n  - task\n  - send_message\n  - write_file\n",
-        )
-        .unwrap();
-        std::fs::write(
-            mode.join("agents").join("jia.yml"),
-            "name: 甲\npersona: |\n  你是甲（调度标签 jia），只守住 jia。\n  写 inbox/jia-guan-1.md。\ntools:\n  - report\n",
-        )
-        .unwrap();
-        let presets = AgentPresets::load(dir.path().to_path_buf());
-        presets.apply(WARDEN_PRESET_ID).unwrap();
-        let current = presets.current();
-        assert!(
-            !current.persona.contains("jia/yi/bing"),
-            "{}",
-            current.persona
-        );
-        assert!(current.persona.contains("甲/乙/丙"), "{}", current.persona);
-        assert!(presets.allows("task"));
-        assert!(!presets.allows("subagent"));
-        assert!(!presets.allows("job"));
-        assert!(!presets.allows("kill_task"));
-        assert!(presets.allows("write_file"));
-        assert!(presets.subagent("jia").is_none());
-        let jia = presets.subagent("甲").unwrap();
-        assert!(!jia.persona.contains("调度标签"), "{}", jia.persona);
-        assert!(jia.persona.contains("只守住甲"), "{}", jia.persona);
-        let hint = presets.subagent_role_hint();
-        assert!(!hint.contains("jia"), "{hint}");
-        // spawn 面统一后只教 task；旧一次性套件不出现在委派说明里。
-        assert!(!hint.contains("kill_task"), "{hint}");
-        assert!(hint.contains("甲"), "{hint}");
-    }
-
-    fn presets_warden(dir: &tempfile::TempDir) -> AgentPreset {
-        AgentPresets::load(dir.path().to_path_buf())
-            .get(WARDEN_PRESET_ID)
-            .unwrap()
-    }
-
-    #[test]
     fn code_persona_appends_once() {
         let dir = tempfile::tempdir().unwrap();
         let presets = AgentPresets::load(dir.path().to_path_buf());
@@ -3628,10 +3395,10 @@ mod tests {
         assert_eq!(a, ".dock/presets/code/agents");
         let presets_dir = presets.workspace_presets_dir();
         assert_eq!(presets_dir, ".dock/presets");
-        presets.apply(WARDEN_PRESET_ID).unwrap();
+        presets.apply(CORDIS_PRESET_ID).unwrap();
         let c = presets.workspace_agents_dir();
         assert_ne!(a, c);
-        assert_eq!(c, ".dock/presets/warden/agents");
+        assert_eq!(c, ".dock/presets/cordis/agents");
         assert_eq!(presets_dir, presets.workspace_presets_dir());
     }
 
@@ -4261,7 +4028,7 @@ mod tests {
         assert_eq!(overlay.current().name, "探");
         assert_eq!(overlay.current().tools, Some(vec!["read_file".into()]));
         assert!(overlay.get("code").is_none());
-        assert!(overlay.get("warden").is_none());
+        assert!(overlay.get("cordis").is_none());
     }
 
     #[test]
@@ -4501,7 +4268,7 @@ mod tests {
         assert!(!plain.is_resident("mcp_browser__browser_snapshot"));
     }
 
-    /// 按需名单写在预设自己的 YAML 里：内置 `code` 带一份，`warden` 不写 = 全部常驻。
+    /// 按需名单写在预设自己的 YAML 里：内置 `code` 带一份，`minimal` 不写 = 全部常驻。
     #[test]
     fn on_demand_tools_come_from_the_preset_yaml() {
         let home = tempfile::tempdir().unwrap();
@@ -4517,7 +4284,7 @@ mod tests {
         assert!(!presets.is_on_demand("cordis_plugin"));
         assert!(!presets.is_on_demand("cordis_inspect"));
         assert!(presets.is_on_demand("workflow"));
-        presets.pin(WARDEN_PRESET_ID).unwrap();
+        presets.pin(MINIMAL_PRESET_ID).unwrap();
         assert!(!presets.is_on_demand("list_agents"));
     }
 
@@ -4546,88 +4313,117 @@ mod tests {
         assert!(!presets.is_on_demand("workflow"), "[] = 全部常驻");
     }
 
-    /// 内置守望声明的分组 / 共享状态本身要过得了校验（写盘前那一关），协作段讲给主代理
-    /// 的是全貌、讲给组员的是自己的组和枢纽。
-    #[test]
-    fn shipped_warden_collaboration_is_valid_and_rendered() {
-        let warden = parse_shipped(WARDEN_PRESET_ID).unwrap();
-        assert!(warden.broken.is_none(), "{:?}", warden.broken);
-        let roles: Vec<String> = warden.agents.keys().cloned().collect();
-        let (teams, shared) = collab::check(
-            warden.teams.clone().unwrap(),
-            warden.shared_state.clone().unwrap(),
-            &roles,
+    /// 一份声明了分组和共享状态的预设：`看` 当枢纽，`查` 是组员。
+    fn write_patrol(presets_dir: &Path) {
+        let agents = presets_dir.join("patrol").join(AGENTS_DIR);
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(
+            presets_dir.join("patrol").join(AGENT_FILE),
+            "name: 巡查\ntools: [task]\nteams:\n  - name: 巡查组\n    hub: 看\n    members: [看, 查]\n\
+             shared_state:\n  - memory: patrol-findings\n    owner: 看\n    note: 结论\n",
         )
         .unwrap();
-        assert_eq!(teams.len(), 1);
-        assert_eq!(teams[0].hub.as_deref(), Some("观"));
-        assert_eq!(
-            teams[0].members.len(),
-            roles.len(),
-            "守望的每个角色都在组里"
-        );
-        assert!(shared
-            .iter()
-            .any(|s| s.memory.as_deref() == Some("warden-findings")));
+        for role in ["看", "查"] {
+            std::fs::write(
+                agents.join(format!("{role}.yml")),
+                format!("name: {role}\n"),
+            )
+            .unwrap();
+        }
+    }
 
-        let main = AgentPresets::overlay(warden.clone())
+    /// 上层的角色文件没写 `keep_alive` / `model` / `effort` 就沿用下层的：旧的一份覆盖不该
+    /// 把这几项悄悄抹掉。写了就用它的。
+    #[test]
+    fn a_role_overlay_keeps_what_it_does_not_say() {
+        let (home, project) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        write_patrol(home.path());
+        let below = home.path().join("patrol").join(AGENTS_DIR).join("看.yml");
+        std::fs::write(
+            &below,
+            "name: 看\nkeep_alive: true\nmodel: m\neffort: low\n",
+        )
+        .unwrap();
+        let over = project.path().join("patrol").join(AGENTS_DIR);
+        std::fs::create_dir_all(&over).unwrap();
+        let role = |yaml: &str| {
+            std::fs::write(over.join("看.yml"), yaml).unwrap();
+            let project = Some(project.path().to_path_buf());
+            let presets = AgentPresets::load_layers(home.path().to_path_buf(), project);
+            presets.get("patrol").unwrap().agents["看"].clone()
+        };
+        let old = role("name: 看\npersona: 旧人设\n");
+        assert_eq!(old.persona, "旧人设");
+        assert_eq!(old.keep_alive, Some(true));
+        assert_eq!(old.model.as_deref(), Some("m"));
+        assert_eq!(old.effort.as_deref(), Some("low"));
+        let new = role("name: 看\nkeep_alive: false\nmodel: n\n");
+        assert_eq!(new.keep_alive, Some(false));
+        assert_eq!(new.model.as_deref(), Some("n"));
+    }
+
+    /// 协作段讲给主会话的是全貌，讲给组员的是自己的组和枢纽。
+    #[test]
+    fn collaboration_is_told_from_where_the_agent_sits() {
+        let home = tempfile::tempdir().unwrap();
+        write_patrol(home.path());
+        let presets = AgentPresets::load_layers(home.path().to_path_buf(), None);
+        let patrol = presets.get("patrol").unwrap();
+        assert!(patrol.broken.is_none(), "{:?}", patrol.broken);
+
+        let main = AgentPresets::overlay(patrol.clone())
             .collab_section()
             .unwrap();
         assert!(main.contains("自动进对应的组"), "{main}");
-        let mut role = warden.agents["甲"].clone();
-        role.inherit_scope(&warden);
+        let mut role = patrol.agents["查"].clone();
+        role.inherit_scope(&patrol);
         role.is_role = true;
-        let hunter = AgentPresets::overlay(role).collab_section().unwrap();
+        let member = AgentPresets::overlay(role).collab_section().unwrap();
         assert!(
-            hunter.contains("枢纽是观") && hunter.contains("[[warden-findings]]"),
-            "{hunter}"
+            member.contains("枢纽是看") && member.contains("[[patrol-findings]]"),
+            "{member}"
         );
     }
 
-    /// 覆盖文件没写分组 / 共享状态就沿用内置的（旧覆盖不该把协作方式整个抹掉）；写 `[]`
+    /// 覆盖文件没写分组 / 共享状态就沿用下层的（旧覆盖不该把协作方式整个抹掉）；写 `[]`
     /// 才是不要。编辑写盘前按名册校验。
     #[test]
-    fn overlays_keep_the_shipped_collaboration_unless_they_say_otherwise() {
-        let home = tempfile::tempdir().unwrap();
-        let dir = home.path().join(WARDEN_PRESET_ID);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join(AGENT_FILE),
-            "name: 守望
-persona: 旧覆盖
-",
-        )
-        .unwrap();
-        let presets = AgentPresets::load_layers(home.path().to_path_buf(), None);
-        let warden = presets.get(WARDEN_PRESET_ID).unwrap();
-        assert_eq!(warden.teams.as_ref().map(Vec::len), Some(1), "沿用内置分组");
-        assert!(warden.shared_state.as_ref().is_some_and(|s| !s.is_empty()));
+    fn overlays_keep_the_collaboration_below_unless_they_say_otherwise() {
+        let (home, project) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        write_patrol(home.path());
+        let over = project.path().join("patrol");
+        std::fs::create_dir_all(&over).unwrap();
+        let load = || {
+            let project = Some(project.path().to_path_buf());
+            AgentPresets::load_layers(home.path().to_path_buf(), project)
+        };
+        std::fs::write(over.join(AGENT_FILE), "name: 巡查\npersona: 旧覆盖\n").unwrap();
+        let patrol = load().get("patrol").unwrap();
+        assert_eq!(patrol.persona.trim(), "旧覆盖");
+        assert_eq!(patrol.teams.as_ref().map(Vec::len), Some(1), "沿用下层分组");
+        assert!(patrol.shared_state.as_ref().is_some_and(|s| !s.is_empty()));
 
         std::fs::write(
-            dir.join(AGENT_FILE),
-            "name: 守望
-persona: 新覆盖
-teams: []
-shared_state: []
-",
+            over.join(AGENT_FILE),
+            "name: 巡查\npersona: 新覆盖\nteams: []\nshared_state: []\n",
         )
         .unwrap();
-        let presets = AgentPresets::load_layers(home.path().to_path_buf(), None);
-        let warden = presets.get(WARDEN_PRESET_ID).unwrap();
-        assert_eq!(warden.teams.as_deref(), Some(&[][..]), "[] = 不分组");
+        let presets = load();
+        let patrol = presets.get("patrol").unwrap();
+        assert_eq!(patrol.teams.as_deref(), Some(&[][..]), "[] = 不分组");
 
         let bad = PresetEdit {
-            name: "守望".into(),
-            agents: vec![("甲".into(), AgentPreset::default())],
+            name: "巡查".into(),
+            agents: vec![("查".into(), AgentPreset::default())],
             teams: Some(Some(vec![TeamDef {
                 name: "组".into(),
-                members: vec!["甲".into(), "无名".into()],
+                members: vec!["查".into(), "无名".into()],
                 hub: None,
                 note: String::new(),
             }])),
             ..Default::default()
         };
-        let err = presets.update(WARDEN_PRESET_ID, bad).unwrap_err();
+        let err = presets.update("patrol", bad).unwrap_err();
         assert!(err.contains("不是这个预设的子代理"), "{err}");
     }
 

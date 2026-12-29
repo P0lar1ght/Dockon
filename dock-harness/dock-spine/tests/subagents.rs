@@ -230,24 +230,25 @@ async fn unknown_type_lists_roster() {
     );
 }
 
-/// 页面用的是 warden（9 个汉字角色），根还是默认的 code —— 磁盘上没有
+/// 页面用的预设有自己的角色 `r`，根还是默认的 code —— 磁盘上没有
 /// `roster.yml` 时根就停在默认预设（`load_inner` 的 `current` 回落）。
 ///
 /// `task` 的 enum 按**页面**给（`reload_roster` 也一样），但 spawn 的校验跑在
 /// 协调器的后台 task 里：tokio 的 task-local 传不进那个 task，于是退回根，
-/// 根的 code 只剩三个通用角色 —— 汉字角色一律 "Unknown subagent type"。
+/// 根的 code 只有三个通用角色 —— 页面自己的角色一律 "Unknown subagent type"。
 #[tokio::test]
 async fn spawn_validates_against_the_calling_pages_roster() {
     let h = boot(Arc::new(LastUser)).await;
     // 页面按**服务名**隔离（`Tabs::mount_page` 就是这么做的），于是它有自己那份
-    // `agentPresets`：根是 code，页面是 warden。
+    // `agentPresets`：根是 code，页面是 solo。
+    write_solo(&h, "tools: [task]\n", "name: 观察\n");
     let page = h.root.isolate(AGENT_PRESETS);
     let page_presets = h
         .root
         .require::<AgentPresets>(AGENT_PRESETS)
         .unwrap()
         .fork();
-    page_presets.pin("warden").unwrap();
+    page_presets.pin("solo").unwrap();
     page.provide(AGENT_PRESETS, page_presets).unwrap();
 
     let tools = h.root.require::<Tools>(TOOLS).unwrap();
@@ -259,8 +260,8 @@ async fn spawn_validates_against_the_calling_pages_roster() {
                 name: "task".into(),
                 arguments: serde_json::json!({
                     "prompt": "观察",
-                    "description": "观 观察",
-                    "subagent_type": "观",
+                    "description": "观察",
+                    "subagent_type": "r",
                     "run_in_background": true,
                 })
                 .to_string(),
@@ -1765,7 +1766,7 @@ async fn task_reads_the_calling_pages_presets() {
     let tools = h.root.require::<Tools>(TOOLS).unwrap();
     let root_presets = h.root.require::<AgentPresets>(AGENT_PRESETS).unwrap();
     let page_presets = root_presets.fork();
-    page_presets.apply("warden").unwrap();
+    page_presets.apply("cordis").unwrap();
     let page = h.root.isolate("agentPresets");
     page.provide(AGENT_PRESETS, page_presets).unwrap();
 
@@ -1786,10 +1787,10 @@ async fn task_reads_the_calling_pages_presets() {
         }
     };
     let on_page = reload(page).await;
-    assert!(on_page.contains("for mode warden"), "{on_page}");
+    assert!(on_page.contains("for mode cordis"), "{on_page}");
     let on_root = reload(h.root.clone()).await;
     assert!(
-        !on_root.contains("for mode warden"),
+        !on_root.contains("for mode cordis"),
         "根页不该跟着切：{on_root}"
     );
 }
@@ -2050,7 +2051,7 @@ async fn a_refused_revive_leaves_the_child_where_it_was() {
     h.root
         .require::<AgentPresets>(AGENT_PRESETS)
         .unwrap()
-        .pin("warden")
+        .pin("minimal")
         .unwrap();
     let refused = sub.revive(&h.root, &id, "接着说").unwrap_err();
     assert!(refused.contains("explore"), "{refused}");
@@ -3343,8 +3344,8 @@ async fn nest_from_the_top(role: &'static str) -> Vec<bool> {
     seen
 }
 
-/// 一个预设目录：`agent.yml` + 一个角色 `r`，切过去。
-fn solo_mode(h: &Harness, agent: &str, role: &str) -> std::path::PathBuf {
+/// 预设 `solo`：`agent.yml` + 一个角色 `r`。回角色文件的路径。
+fn write_solo(h: &Harness, agent: &str, role: &str) -> std::path::PathBuf {
     let mode = h._home.path().join("solo");
     std::fs::create_dir_all(mode.join("agents")).unwrap();
     std::fs::write(mode.join("agent.yml"), agent).unwrap();
@@ -3352,6 +3353,13 @@ fn solo_mode(h: &Harness, agent: &str, role: &str) -> std::path::PathBuf {
     std::fs::write(&file, role).unwrap();
     let presets = h.root.require::<AgentPresets>(AGENT_PRESETS).unwrap();
     presets.resync();
+    file
+}
+
+/// [`write_solo`]，并切过去。
+fn solo_mode(h: &Harness, agent: &str, role: &str) -> std::path::PathBuf {
+    let file = write_solo(h, agent, role);
+    let presets = h.root.require::<AgentPresets>(AGENT_PRESETS).unwrap();
     presets.apply("solo").unwrap();
     file
 }

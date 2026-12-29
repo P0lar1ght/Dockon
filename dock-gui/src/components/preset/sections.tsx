@@ -400,11 +400,12 @@ export function AgentsSection({
         {draft.agents.map((a, i) => {
           const { icon: Icon, tone } = agentLook(i);
           const bad = errors?.agents[i];
+          const problem = bad ? (bad.id ?? bad.persona) : a.error;
           return (
             <div
               key={i}
               className={`enter-up flex items-center justify-between gap-3 rounded-xl border bg-white p-4 shadow ${
-                bad ? "border-[#ff3b30]" : "border-line-strong"
+                problem ? "border-[#ff3b30]" : "border-line-strong"
               }`}
             >
               <div className="flex min-w-0 flex-1 items-center gap-3.5">
@@ -418,6 +419,11 @@ export function AgentsSection({
                     <span className="rounded-sm bg-[#f2f2f7] px-2 py-0.5 text-[11px] font-medium text-ink-3">
                       {a.builtin ? "内置角色" : "预设专属"}
                     </span>
+                    {a.error && (
+                      <span className="rounded-sm bg-[#ff3b3014] px-2 py-0.5 text-[11px] font-medium text-[#ff3b30]">
+                        文件写坏了，派不出去
+                      </span>
+                    )}
                     {a.readOnly && (
                       <span className="flex items-center gap-1 rounded-sm bg-[#f0fdf4] px-2 py-0.5 text-[11px] font-medium text-[#15803d]">
                         <Eye size={11} />
@@ -425,20 +431,26 @@ export function AgentsSection({
                       </span>
                     )}
                   </div>
-                  <span className={`truncate text-[12.5px] ${bad ? "text-[#ff3b30]" : "text-ink-4"}`}>
-                    {bad ? (bad.id ?? bad.persona) : a.description || "（没有职责说明）"}
+                  <span
+                    title={a.error ?? undefined}
+                    className={`truncate text-[12.5px] ${problem ? "text-[#ff3b30]" : "text-ink-4"}`}
+                  >
+                    {problem || a.description || "（没有职责说明）"}
                   </span>
                 </div>
               </div>
-              <span className="flex shrink-0 items-center gap-1.5 rounded-md border border-line-strong bg-[#fafafc] px-2.5 py-1 text-xs font-medium text-ink-2">
-                <Wrench size={14} className="text-accent" />
-                {toolCountLabel(a.tools)}
-              </span>
+              {!a.error && (
+                <span className="flex shrink-0 items-center gap-1.5 rounded-md border border-line-strong bg-[#fafafc] px-2.5 py-1 text-xs font-medium text-ink-2">
+                  <Wrench size={14} className="text-accent" />
+                  {toolCountLabel(a.tools)}
+                </span>
+              )}
               <div className="flex shrink-0 items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => onCopy(i)}
-                  className="motion-colors h-7 rounded-md border border-line-strong bg-white px-2.5 text-xs font-medium text-ink-2 hover:bg-hover"
+                  disabled={Boolean(a.error)}
+                  className="motion-colors h-7 rounded-md border border-line-strong bg-white px-2.5 text-xs font-medium text-ink-2 hover:bg-hover disabled:opacity-30 disabled:hover:bg-white"
                 >
                   复制
                 </button>
@@ -447,7 +459,7 @@ export function AgentsSection({
                   onClick={() => onEdit(i)}
                   className="motion-colors h-7 rounded-md border border-[#d0e4ff] bg-[#eef5ff] px-2.5 text-xs font-semibold text-accent hover:bg-[#e2eeff]"
                 >
-                  编辑
+                  {a.error ? "重写" : "编辑"}
                 </button>
                 <button
                   type="button"

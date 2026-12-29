@@ -638,7 +638,7 @@ return await agent('读 ' + args?.query, { label: 'a' })"#,
         std::fs::write(
             preset.join("agent.yml"),
             "name: 审查\ntools: [read_file, Read, task]\non_demand_tool: [x]\n\
-             subagents:\n  max_depth: 2\n",
+             subagents:\n  max_depth: 2\nshared_state:\n  - path: BOARD.md\n",
         )
         .unwrap();
         std::fs::write(
@@ -657,6 +657,7 @@ return await agent('读 ' + args?.query, { label: 'a' })"#,
         assert!(!out.contains("`read_file` 不是"), "真工具不该报：{out}");
         assert!(!out.contains("`subagents`"), "认识的键不该报：{out}");
         assert!(!out.contains("`skills`"), "角色也能定技能范围：{out}");
+        assert!(out.contains("`BOARD.md` 在 git 项目里不共享"), "{out}");
         assert!(out.contains("`starters` 在这里不起作用"), "{out}");
         std::fs::write(
             preset.join("agents").join("explore.yml"),

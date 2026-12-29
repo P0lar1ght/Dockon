@@ -58,7 +58,7 @@ reload 回执会提醒。
 
 - **ctx**：→ `"tools"`（inject `"dynamicCordisRunner"`）
 - **模型工具**：`cordis_inspect`、`cordis_plugin`。创造预设（`cordis`）里常驻；
-  `code` / `minimal` / `warden` 不带；从零新建的预设默认按需（种子 `on_demand_tools` 带
+  `code` / `minimal` 不带；从零新建的预设默认按需（种子 `on_demand_tools` 带
   `cordis_*`）。不进系统提示；写法在内置技能 `dock-harness` 的 `references/plugins.md`（见文末）。
 
 ### `cordis_inspect`（只读，免确认，可并行）

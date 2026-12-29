@@ -48,7 +48,7 @@ pub(crate) fn budget_chars(window_tokens: u64) -> usize {
 ///    for the catalog.
 /// 2. **Can they act on it.** The loader has to be callable from this
 ///    session: on its sampler, or on-demand behind a `use_tool` it holds. A
-///    preset whose allowlist omits `skill` (`warden`) would otherwise be handed
+///    preset whose allowlist omits `skill` would otherwise be handed
 ///    a catalog it cannot use: the sampler filters the tool out and `use_tool`
 ///    hits the same allowlist — so the listing only buys a failed call.
 ///
@@ -349,7 +349,7 @@ mod tests {
     }
 
     /// The header names a loader; a session that cannot call it must not be
-    /// handed the catalog. Covers `warden` (allowlist omits `skill`) and any
+    /// handed the catalog. Covers a preset whose allowlist omits `skill` and any
     /// harness where the loader plugin is simply not mounted.
     #[tokio::test]
     async fn an_uncallable_loader_withholds_the_listing() {

@@ -92,5 +92,5 @@ metadata:
 - 插件用 Rhai，工作流用 JS，别混。Rhai 里 map 是 `#{ }`、空值是 `()`、`try` 只能当语句、`s.trim()` 原地改并返回 `()`。
   插件看 `references/plugins/rhai-pitfalls.md`。
 - 停掉、失败的工作流能接着跑，做完的子代理不重跑；用户没说就别自己接。子代理不继承你的上下文，prompt 要自足。
-- 内置预设（`code` `minimal` `cordis` `warden`）不改安装包：写 `~/.dock/presets/<id>/` 覆盖层，先问用户。
+- 内置预设（`code` `minimal` `cordis` `master`）不改安装包：写 `~/.dock/presets/<id>/` 覆盖层，先问用户。
 - 「写进记忆」不等于规矩会被遵守；要保证就写插件钩子。

@@ -43,7 +43,7 @@ pub fn apply_restored_preset(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::presets::{AgentPresets, DEFAULT_PRESET_ID, WARDEN_PRESET_ID};
+    use crate::agent::presets::{AgentPresets, DEFAULT_PRESET_ID, MINIMAL_PRESET_ID};
     use tempfile::tempdir;
 
     #[test]
@@ -71,10 +71,10 @@ mod tests {
         let dir = tempdir().unwrap();
         let presets = AgentPresets::load(dir.path().to_path_buf());
         assert_eq!(
-            apply_restored_preset(&presets, Some(WARDEN_PRESET_ID)),
-            ApplyRestoredPreset::Applied(WARDEN_PRESET_ID.into())
+            apply_restored_preset(&presets, Some(MINIMAL_PRESET_ID)),
+            ApplyRestoredPreset::Applied(MINIMAL_PRESET_ID.into())
         );
-        assert_eq!(presets.current_id(), WARDEN_PRESET_ID);
+        assert_eq!(presets.current_id(), MINIMAL_PRESET_ID);
     }
 
     #[test]

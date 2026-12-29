@@ -58,7 +58,7 @@
 ## 改已有的预设
 
 - 先读它现在的文件，只改用户要改的那几项，别的原样留着。
-- 内置预设（编码 `code`、极简 `minimal`、创造 `cordis`、守望 `warden`）不改安装包：
+- 内置预设（编码 `code`、极简 `minimal`、创造 `cordis`）不改安装包：
   在 `~/.dock/presets/<id>/agent.yml` 写一份覆盖，**先问用户**。
 - 内置预设自带的子代理删不掉；不想要就别派它。
 
@@ -74,7 +74,7 @@
 | `order` | 列表排序，数字越小越前 | 不排 |
 | `persona` | 角色提示词（Markdown） | 只用 Dock 的系统提示 |
 | `replace_prompt` | `true` = persona 整份替换系统提示 | 追加在后面 |
-| `read_only` | `true` = 只读：bash 只放行只读命令，别的都问用户 | 不限 |
+| `read_only` | `true` = 不改项目：bash 只放行只读命令，别的都问用户；写文件工具只能写记忆笔记；派出去的也只读 | 不限 |
 | `tools` | 工具允许名单 | 全部工具 |
 | `resident_tools` | 常驻名单 | 见下 |
 | `on_demand_tools` | 按需名单 | 全部常驻 |
@@ -103,8 +103,8 @@
 
 - 名字只能是**这台 Dock 的工具名**：你自己工具表里的，加上 `search_tool` 描述末尾列的按需工具。
 - MCP 工具不写进 `tools`，用 `mcp_servers` 管。
-- 只读的 Agent 别给 `write_file`、`search_replace`，再标 `read_only: true`：
-  `bash` 照给，只读命令直接跑，会改东西的一律问用户（自动批准也不算）。
+- 只读的 Agent 标 `read_only: true`：`bash` 照给，只读命令直接跑，会改东西的一律问用户（自动批准也不算）。
+  要它能把走不通的路记进记忆，就给 `write_file`，它只写得进记忆笔记。
 - 要派子代理就得给 `task`（还有 `send_message`、`list_agents`）。
 
 ### 常驻 / 按需
@@ -153,21 +153,21 @@ teams:
     members: [汇总, 正确性, 安全]
     note: 正确性和安全互相独立，彼此不发消息
 shared_state:
-  - path: .dock/review/BOARD.md     # 工作区里的相对路径，目录以 / 结尾
-    owner: 汇总                      # 角色 id，或 main（主代理）；不写 = 谁都能写
-    note: 审查看板，按严重程度分区
   - memory: review-findings          # 工作区记忆 topics/ 下的一篇笔记（不带 .md）
-    owner: 汇总
-    note: 跨会话仍成立的结论，标题行写最要紧的一句
+    owner: 汇总                      # 角色 id，或 main（主代理）；不写 = 谁都能写
+    note: 复核过的结论，标题行写最要紧的一句
 ```
 
 - 一个角色只能在一组；组至少两人；枢纽要在组里。
 - 组内互发、叫醒、额度、能力交集这些运行时规则见 `subagents.md`。
-- 记忆笔记要用户开着记忆才有用（记忆关着时协作段会让代理跳过它、只用文件）。
+- 记忆笔记要用户开着记忆才有用（记忆关着时协作段会让代理跳过它）。
+- 也能写 `path: <工作区里的相对路径>`，但 git 项目里能写的角色各在自己的工作树里，写的文件别人看不到。
 - 写笔记用写文件工具：智能授权档下写全局 / 当前工作区的笔记直接放行；询问档照旧问。
 - 覆盖内置预设时不写这两项就沿用内置的；写 `[]` 才是不要。
 
-## `agents/<id>.yml` 字段（子代理）
+## `agents/<id>.yml`（子代理）
+
+和 `agent.yml` 是同一种定义，上面的字段都能写。`order` `icon` `starters` `teams` `shared_state` `subagents` 写在这里不起作用。
 
 文件名就是子代理 id（主 Agent 用 `task` 派它时的 `subagent_type`）：
 小写字母、数字、`-`，或 1–16 个汉字。
@@ -180,12 +180,12 @@ shared_state:
 | `tools` | 工具允许名单，写法同上 |
 | `resident_tools` / `on_demand_tools` | 不写 `on_demand_tools` 就跟所属预设 |
 | `replace_prompt` | 同上 |
-| `read_only` | `true` = 只读角色：bash 只放行只读命令，别的都问用户 |
+| `read_only` | 同上。派它的是只读的，它不写也只读 |
+| `skills` `mcp_servers` `plugins` `hooks` | 同上；不写跟派它的走 |
 | `listings` | `true` = 带技能 / 工作流目录（默认不带，省上下文） |
 | `keep_alive` | `true` = 空闲 15 分钟也不回收（观察者一类） |
 | `model` / `effort` | 这个角色用的模型（`config.toml` 里的 id）和推理强度。不写就跟派它的会话；fork 出来的不套用 |
 
-- 技能、MCP 服务、插件、hooks 的范围、分组、共享状态跟着所属预设走，子代理文件里不写。
 - 要它能回报就给 `send_message`；在组里要互发也靠它。
 - 探索、规划、审查这类只看不改的角色打开 `read_only`。
 
@@ -248,5 +248,4 @@ read_only: true
 - 子代理写进了 `agent.yml`。
 - 工具名照别的产品写（`Read`、`Edit`）：只用这台 Dock 的工具名。
 - 分组 / 共享状态只写在人设里：模型看得到，但 `task` 不会自动入组、协作图画不出来。
-- 角色文件的 YAML 写坏了（比如 `tools: read_file` 少了列表）：Dock 会把它当成**空角色**加载，
-  不报错。所以写完一定跑 `check.sh preset`。
+- 角色文件写坏了（比如 `tools: read_file` 少了列表）：这个角色派不出去，`task` 会说清错在哪。写完跑一遍 `check.sh preset`。

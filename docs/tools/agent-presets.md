@@ -9,9 +9,39 @@
 
 人设追加进系统提示时包在 `<agent-preset>` 里，不再写 `# Agent 预设：名字`。`minimal` 的 `replace_prompt` 关闭，base 仍在。
 
-组装 Agent：YAML 定义人设 + 工具允许名单，运行时只过滤 live `"tools"`。**正在运行的动态包**用 `Tools::register_dynamic` 登记的 extra 工具、以及 **已开启的 MCP 工具**（`register_mcp`，公名 `mcp_{server}__{tool}`，经 `use_tool` 调度）会穿过允许名单。层：crate `presets/<id>/agent.yml` + `agents/*.yml` < `~/.dock/presets` < 项目 `.dock/presets`。仍可读旧 `<id>.yml`（目录优先）。加一个目录就是一个 Agent。内置 `code` / `minimal` / `cordis` / `warden`（守望）/ `master`（Master）。`code`/`cordis` 的 `agents/` 名册是 `general-purpose` / `explore` / `plan`（项目层可加，如 `.dock/presets/创造/agents/review.yml` 叠到 `cordis`）；`warden` 是 `岑` `锁` `甲` `乙` `丙` `衡` `验` `观` `突击`（不要用拼音 id）。发给模型的 `task` 把 `subagent_type` 收成当前名册 enum。名册本身（角色 id + 显示名 + **角色说明** + 写路径 + `reload_roster` 用法）走历史 `<system-reminder>`（`agent/step-start` 槽位 `ORDER_STEP_START_ROSTER=13`，`task` 这一页叫得动才发），工具 description 保持静态。**系统提示不再有名册段**（`ORDER_ROSTER` 已撤掉）。省略 `tools` = 全部已注册工具。`agent.yml` 可选 `icon`（客户端图标名，lucide 名如 `rocket`；TUI 不用）。新建模式默认写**当前工作区** `.dock/presets/<id>/agent.yml`（`/preset` n/d 有项目层时落到这里；名册 reminder 注入 `.dock/presets` 与 `.dock/presets/<模式>/agents`，不用绝对 `{cwd}`；id 必须 `[a-z0-9][a-z0-9-]*`，汉字目录只叠内置）。新建子代理默认写 `.dock/presets/<当前模式 id>/agents/<type>.yml`。空名册仍注入这两处路径。只有用户明确要求保存到全局才写 `~/.dock/presets/`。写完人设后 `task` 校验立刻重读；本轮刚写完时用 `task`（`reload_roster: true`）刷新 enum。新建模式写完后用 `/preset` 应用该 id。改 crate `presets/` 要重新编译
+组装 Agent：YAML 定义人设 + 工具允许名单，运行时只过滤 live `"tools"`。**正在运行的动态包**用 `Tools::register_dynamic` 登记的 extra 工具、以及 **已开启的 MCP 工具**（`register_mcp`，公名 `mcp_{server}__{tool}`，经 `use_tool` 调度）会穿过允许名单。层：crate `presets/<id>/agent.yml` + `agents/*.yml` < `~/.dock/presets` < 项目 `.dock/presets`。仍可读旧 `<id>.yml`（目录优先）。加一个目录就是一个 Agent。内置 `code` / `minimal` / `cordis` / `master`（Master）。`code`/`cordis` 的 `agents/` 名册是 `general-purpose` / `explore` / `plan`（项目层可加，如 `.dock/presets/创造/agents/review.yml` 叠到 `cordis`）。发给模型的 `task` 把 `subagent_type` 收成当前名册 enum。名册本身（角色 id + 显示名 + **角色说明** + 写路径 + `reload_roster` 用法）走历史 `<system-reminder>`（`agent/step-start` 槽位 `ORDER_STEP_START_ROSTER=13`，`task` 这一页叫得动才发），工具 description 保持静态。**系统提示不再有名册段**（`ORDER_ROSTER` 已撤掉）。省略 `tools` = 全部已注册工具。`agent.yml` 可选 `icon`（客户端图标名，lucide 名如 `rocket`；TUI 不用）。新建模式默认写**当前工作区** `.dock/presets/<id>/agent.yml`（`/preset` n/d 有项目层时落到这里；名册 reminder 注入 `.dock/presets` 与 `.dock/presets/<模式>/agents`，不用绝对 `{cwd}`；id 必须 `[a-z0-9][a-z0-9-]*`，汉字目录只叠内置）。新建子代理默认写 `.dock/presets/<当前模式 id>/agents/<type>.yml`。空名册仍注入这两处路径。只有用户明确要求保存到全局才写 `~/.dock/presets/`。写完人设后 `task` 校验立刻重读；本轮刚写完时用 `task`（`reload_roster: true`）刷新 enum。新建模式写完后用 `/preset` 应用该 id。改 crate `presets/` 要重新编译
 
 **`master`（Master）**：不绑项目的全局会话（日常聊天 + 总控合一），和目录绑定（`session/chat.rs` 的 `bound_preset`）：`$DOCK_HOME/chats/*` 下新开的会话一律 Master（网关 `thread/start { chat: true }` 点名了别的也照 Master 开），只能用 Master；项目里的会话不能用 Master，从 Master 那一页继承来的（派活、定时任务新开）换回默认 `code`；恢复旧会话照它记下的预设。`project_task` 常驻，子代理名册沿用 `code` 的三个角色。
+
+### 一种定义
+
+主会话的 `agent.yml` 和角色的 `agents/<id>.yml` 是同一种定义：同一个类型（`AgentPreset`）、同一个解析、同一份键表。
+是主会话还是被派出去的不写在定义里，看它坐在哪。
+
+- 只在一头起作用的键（写在另一头 `dock check preset` 会提醒）：
+  - 当主会话时：`order` `icon` `starters` `teams` `shared_state` `subagents`（后三项说的是它派出去的那一整组，角色总是跟着派它的走）。
+  - 被派出去时：`listings` `keep_alive` `model` `effort`。
+- 被派出去的没写 `on_demand_tools` / `skills` / `mcp_servers` / `plugins` / `hooks`，就跟派它的走（`AgentPreset::inherit_scope`）；写了用自己的。
+- 跟位置有关的规矩由 Dock 加，不写进定义：
+  - 第几层记在 agent 自己那份 `agentPresets` 上（`AgentPresets::depth`，主会话 0）。到了 `subagents.max_depth` 工具表里没有 `task`；
+    被派出去的没有 `workflow`（`AgentPresets::offers`）。`self` 分出来的照抄父会话的工具表，看得见，调了被拒。
+  - 结果怎么交、这次是不是只许读，接在第一条任务末尾（`format::append_position_notes`，见 [task](task.md)）。
+- **只读往下传**：只读的 agent 派出去的也只读（`role_preset`）。
+
+### 只读（`read_only`）
+
+说的是**不改项目**（`tools/read_only.rs`）：
+
+- `bash` / `monitor`：只读命令直接跑，别的一律问用户，自动批准也不算数。
+- `write_file` / `search_replace`：只能写记忆笔记（[memory](memory.md)「写笔记的权限」认的那几处），写别处被拒。记忆关着时不进工具表。
+- 工作流 `access: 'read-only'`、组员叫醒时的收窄（能力档位 `ReadOnly`）是同一套，另外还收掉 MCP、动态包、`use_tool`。
+
+### 写坏的文件
+
+- `agent.yml` 写坏：这个预设选不了，报出原因。
+- `agents/<id>.yml` 写坏：这个角色派不出去（`task` / 工作流都说清错在哪），不列进 `subagent_type`；别的角色照常。
+  不会当成空角色跑——那样 `read_only` 没了，工具也不限了。
+- 改预设的别处时写坏的角色文件原样留着；桌面端的名册上标红，点「重写」才会换掉它。
 
 ### 按需工具（`on_demand_tools`）
 
@@ -39,7 +69,7 @@
   - 这一页的工具表上没有 `use_tool`（只读档子代理、`minimal`、`/btw`）时名单不生效：藏起来就等于拿走。
   - 坏掉的预设不藏任何东西。
 - 内置：`code` / `cordis` 写了低频工具（workflow / kill_task / list_agents / interrupt_agent /
-  monitor / update_goal / lsp；`cordis` 另有 cordis_*）；`warden` 不写，它的调度工具全部常驻。
+  monitor / update_goal / lsp；`cordis` 另有 cordis_*）。
 - 判断标准：低频，而且不是只读子代理离不开的（`web_*`、`memory_*`、`send_message` 留常驻）。
 - 核对：`cargo test -p dock-spine --test round -- search_tool_names_every_builtin_on_demand_tool`。
 
@@ -74,7 +104,7 @@
 - 作用：这个角色空闲下来也不参与回收清扫。普通角色跑完一轮 park idle，**空闲满 15 分钟**
   就被回收（`list_agents` 不再列它，`send_message` 报 `is done`）；`keep_alive: true`
   的角色整场会话都留着，可以一直接着聊。
-- 观察者一类的角色要的就是这个：内置 `warden` 的 `观` 默认开着。
+- 观察者一类的角色要的就是这个。
 - 写错了也不要紧：被回收的角色还能用 `task`（`resume_from: "<agent_id>"`）从盘上的对话
   接着聊——复活后这份 `keep_alive` 仍然生效。
 - **派活时定下**：改了预设只对**之后派出的**子代理生效，已经在跑的不跟着变。
@@ -95,7 +125,7 @@
 
 ### 技能 / MCP 服务 / 行为插件 / hooks 的范围
 
-- `agent.yml` 可以写四项范围，名单写法同 `tools`：不写 = 全部，`[]` = 都不给，列表 = 只这些。
+- 四项范围，名单写法同 `tools`：不写 = 全部（角色是跟派它的走），`[]` = 都不给，列表 = 只这些。
 
   ```yaml
   skills: [review-*, dock-config]   # 名字或 `前缀*`
@@ -115,7 +145,7 @@
   - `session/event` 没带页身份：认不出页（不在一轮里）时照跑。
   - 工具归属记在登记时（`Tools::register_plugin_tool`）。
 - `hooks: false`：`hooks-bridge`（Claude Code / Codex 格式的 command hook）在这一页一条都不跑，也不问项目 hooks 的信任。
-- 子代理不写这四项：`task` 开子代理时照所属预设抄（`AgentPreset::inherit_scope`）。
+- 角色没写的那几项，`task` 派它时照派它的那一页抄（`AgentPreset::inherit_scope`）。
 - 坏掉的预设放行一切（同允许名单）。
 - `tools/pre-execute` 在 `exec` 页的 scope 里跑：不在一轮里调工具（插件定时器、网关）也按发起页判断。
 
@@ -125,35 +155,36 @@
 
 ```yaml
 teams:
-  - name: 守望
-    hub: 观            # 可选：组员每一跳的结论直接发给它
-    members: [观, 岑, 甲, 乙]
+  - name: 审查组
+    hub: 汇总            # 可选：组员每一跳的结论直接发给它
+    members: [汇总, 正确性, 安全]
     note: 一句话说这组怎么配合
 shared_state:
-  - path: .dock/warden/STATE.md   # 工作区里的相对路径，目录以 / 结尾
-    owner: 观                      # 角色 id 或 main；不写 = 谁都可以写
-    note: 全局看板
-  - memory: warden-findings        # 工作区记忆 topics/ 下的一篇笔记（不带 .md）
-    owner: 观
-    note: 跨审计仍成立的关键结论
+  - memory: review-findings        # 工作区记忆 topics/ 下的一篇笔记（不带 .md）
+    owner: 汇总                     # 角色 id 或 main；不写 = 谁都可以写
+    note: 跨会话仍成立的关键结论
+  - path: .dock/review/BOARD.md    # 工作区里的相对路径，目录以 / 结尾
+    owner: 汇总
+    note: 看板
 ```
 
 - 一个角色只能在一组；组至少两人；枢纽要在组里。`owner` 只认名册里的角色或 `main`。
 - 运行时两件事：
   - 渲染成系统提示里的 `<collaboration>` 段（自带插件 `system-prompt` 读视图 `preset` 放进去，槽位 22，紧跟人设）。主代理看全貌（自动入组、组员怎么交接）；组员看自己的组、枢纽是谁、共享状态归谁写。静态，只由预设决定，不影响前缀缓存。
   - `task` 派组里的角色时自动入那一组，不用传 `team`；传了别的组被拒（见 [task](task.md)「组员互发」）。
+- **git 项目里别用 `path`**：能写的角色各自隔离在自己的工作树里，写的是自己那份文件，别人看不到（`dock check preset` 会提醒）。
+  大家要看的放 `memory`。
 - 记忆笔记：记忆开着时每一步开头的记忆索引会带上笔记的最新标题行，所以适合放「大家要及时知道」的结论；读全文用 `memory_get`。记忆关着时协作段让代理跳过它、只用文件。
   写笔记用写文件工具：智能授权档下写全局 / 当前工作区的笔记直接放行，见 [memory](memory.md)「写笔记的权限」。
 - 子代理继承所属预设的这两项（`inherit_scope`）。
 - 覆盖内置预设的文件没写这两项就沿用内置的；写 `[]` 才是不要（同 `on_demand_tools`）。
 - 编辑时名册里删了 / 改了角色而没同时传这两项：成员、枢纽、写入人按新名册修剪（`prune_collab`），成员不到两个的组整组去掉。
-- 内置 `warden`（守望）用它：全员一组、观当枢纽，看板 / inbox / 提示 / LOCALE 是文件，跨审计结论是记忆笔记 `warden-findings`。
 
 ### 子代理规矩（`subagents`）
 
 ```yaml
 subagents:
-  max_depth: 1        # 嵌套深度：1 = 子代理不能再派（默认）
+  max_depth: 1        # 嵌套深度：1 = 子代理不能再派（默认）；2 = 子代理还能派一层，派的是同一份名册
   checkin:            # 到点提醒，不是止损；没写的项取默认，写 0 关掉这一项
     steps: 30         # 这一轮的采样步数，默认 30
     minutes: 10       # 这一轮的用时，默认 10
@@ -171,7 +202,7 @@ subagents:
 GUI 预设编辑器「概览」里看「开新会话、用户说第一句话时模型收到的完整请求」，也能看任一子代理被派活时的第一次采样。
 
 - 网关在选定项目（不选 = 日常聊天）挂一张看不见的临时页（`Tabs::mount_scratch`：不入册、`Sessions::detach_disk` 不落盘），套上要看的预设（可以是没保存的草稿，`AgentPreset::with_edit`），照真实一轮走到采样之前（`preview_first_request`）：系统提示按段、第 0 步 `agent/step-start` 的提醒（按真实位置插在第一句话前后）、这一页的工具表。用完拆掉。
-- 子代理（`preview_role_request`）照 `task` 派它时搭：角色预设（`role_preset`，与派活共用）、组员挂自己那一档能力、`[角色] 描述` 和「做完要回报」那句。
+- 子代理（`preview_role_request`）照 `task` 派它时搭：角色预设（`role_preset`，与派活共用）、组员挂自己那一档能力、`[角色] 描述` 和末尾跟位置有关的那几句。
 - 不跑 `agent/pre-step`（`UserPromptSubmit` hooks）、`SessionStart` hooks，项目的行为插件不加载：预览不替用户执行命令。回包的 `notes` 写明这些差别。
 
 ### 开场示例（`starters`）

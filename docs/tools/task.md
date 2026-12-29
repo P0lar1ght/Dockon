@@ -5,7 +5,7 @@
 ## `tool-task`
 
 - **ctx**：`"subagents"` + `"tools"`
-- **模型工具**：`task` `send_message`；`list_agents` `interrupt_agent`（`code` / `cordis` 的 `on_demand_tools` 里按需；`warden` 不写，常驻）
+- **模型工具**：`task` `send_message`；`list_agents` `interrupt_agent`（内置预设的 `on_demand_tools` 里按需；预设不写就常驻）
 
 Grok `ChannelBackend` + coordinator actor；dock `ChildRunner` isolate `"sessions"`+`"turn"`+`"agentPresets"`。提供 named `"subagents"`。**只有一个 spawn 工具**：`task`。`subagent_type` = 当前模式 `agents/<id>.yml` 角色 id（模型侧参数 enum 即这份名册）。名册正文（角色 id、显示名、说明、写路径、`reload_roster` 用法）走 `agent/step-start` 的 `<system-reminder>`（槽位 `ORDER_STEP_START_ROSTER=13`），只在这一页叫得动 `task` 时发；工具 description 与 schema 保持静态（schema 只带 enum）。参数只有 prompt / description / subagent_type / context / run_in_background / resume_from / reload_roster / team；`cwd` / `isolation` / `model` 已删（dock 不实现，别再加回来当摆设）。子代理**每轮结束**都会 park idle 并把回合结束推到父级（`<system-reminder>`，本轮没给父级发过消息时带上回合正文）；前台 spawn 内联拿到结果时会消费掉自己那条通知。
 
@@ -21,7 +21,7 @@ Grok `ChannelBackend` + coordinator actor；dock `ChildRunner` isolate `"session
 
 **子代理不是作业**：`kill_task` 只看后台命令，列不出、处置不了子代理。子代理只走 `send_message` / `list_agents` / `interrupt_agent`，结果靠回合结束通知送达，不轮询。整个撤掉一个子代理是用户的事（TUI `/tasks` 里 `x`，走 `Subagents::kill`），或随会话 Stop / 结束。
 
-**回收**：普通角色跑完一轮 park idle，**空闲满 15 分钟**就被回收——`list_agents` 不再列它，`send_message` 报 `is done; message was not delivered`，但对话还在盘上，`task`（`resume_from: "<agent_id>"`）能把它复活接着聊。要整场会话都留着的角色，在 `agents/<id>.yml` 写 `keep_alive: true`（内置 `warden` 的 `观` 默认开着，见 [agent-presets](agent-presets.md)「常驻角色」）。常驻孩子不回收，所以**同一页最多 8 个**：超出的按普通孩子算。
+**回收**：普通角色跑完一轮 park idle，**空闲满 15 分钟**就被回收——`list_agents` 不再列它，`send_message` 报 `is done; message was not delivered`，但对话还在盘上，`task`（`resume_from: "<agent_id>"`）能把它复活接着聊。要整场会话都留着的角色，在 `agents/<id>.yml` 写 `keep_alive: true`（见 [agent-presets](agent-presets.md)「常驻角色」）。常驻孩子不回收，所以**同一页最多 8 个**：超出的按普通孩子算。
 
 **校验用发起调用的那一页**：名册校验跑在协调器的后台 task 里，task-local 的执行 ctx 到不了那儿，所以校验请求带着**发起调用的那一页**的 ctx 过去——第 2 页切了模式，角色表就是第 2 页那份（`agent/presets.rs` 的 `AgentPresets` 每页一份），不是根上那份。
 
@@ -40,7 +40,9 @@ Grok `ChannelBackend` + coordinator actor；dock `ChildRunner` isolate `"session
 - **父级看得见、模型看不见**：每条组员互发在派它们的那一页记一条 `Notice`（`NoticeKind::AgentMessage`，`body` = `<from>\n<to>\n<正文>`），落盘跟着父会话。父级的模型看不到（它靠回合结束通知拿结果）；网关投成带 `to` 的 `item/agent_message`，不开轮，主会话闲着时挂在最近那一轮上；GUI 画成「from → @to」，排在那一轮回复后面。
 - **名册**：组员每一步看一份同组名册（`<system-reminder>` 开头 `# 同组子代理`，组员变了才重注）；`list_agents` 在自己的孩子后面列出 `teammates (team …)`。
 
-**「做完要回报」写进子代理的初始任务**（`format::append_reply_instruction`，带 JSON 编码的父级 id），不进人设、不进工具描述、也不再每轮追加提醒：人设和工具排在请求头里，子代理专属的一段会让它的请求头和父级分叉；工具描述只在模型已经想到那颗工具时才起作用。角色的工具集里没有 `send_message` 时不写这段。
+**跟位置有关的话写进子代理的初始任务**（`format::append_position_notes`），不进人设、不进工具描述、也不每轮追加：同一份定义当主会话跑时说不通，写进请求头又会让它的头和父级分叉。
+- 谁起的它：另一个 agent 用 `task` 起的，要它做完用 `send_message` 回报（带 JSON 编码的父级 id）；工作流脚本起的，告诉它最后一条回复就是结果、提问没人回答，过程里值得先让人看到的才用 `send_message`。拿不到 `send_message` 的角色不提它。
+- 这次只许读（派它的是只读的、或工作流写了 `access: 'read-only'`），而它自己的定义里没写只读：明说只许读、哪些命令直接跑。
 
 **父信箱按页**：子代理的回话与回合结束通知记在启动它的会话（`ChildSlot::parent`，`main` / `main#N`）名下。
 - 每页的循环只取自己的（`Subagents::has_parent_notices(page)` / `drain_parent_notices(page)`）。
