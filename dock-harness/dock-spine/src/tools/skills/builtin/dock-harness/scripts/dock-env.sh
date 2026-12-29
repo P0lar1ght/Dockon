@@ -116,7 +116,7 @@ fi
 
 say ""
 say "## Agent 预设（同 id 后者覆盖前者：内置 < 用户 < 项目）"
-say "    内置：code（编码） explore（调查） review（审查） minimal（极简） cordis（创造） master（不绑项目的全局会话）"
+say "    内置：code（编码） explore（调查） review（审查） minimal（极简） master（不绑项目的全局会话）"
 list_presets "$HOME_DIR/presets"
 list_presets "$PROJECT/.dock/presets"
 

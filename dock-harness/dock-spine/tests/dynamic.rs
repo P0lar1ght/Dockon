@@ -5,7 +5,7 @@ use dock_spine::{
     tool_todo, tools, tui_slots, AgentPresets, DynEcho, DynamicRunner, LlmConfig, LlmMode,
     LogEvent, LoopHandle, PermissionMode, Permissions, PersistScope, PluginOrigin, PluginSel,
     PreStep, RhaiBag, RunMode, Sessions, Slash, SourceInput, ToolCall, Tools, TurnOutcome,
-    AGENT_LOOP, AGENT_PRESETS, CORDIS_PRESET_ID, DYNAMIC_CORDIS_RUNNER, DYN_ECHO, DYN_ECHO_TOOL,
+    AGENT_LOOP, AGENT_PRESETS, DEFAULT_PRESET_ID, DYNAMIC_CORDIS_RUNNER, DYN_ECHO, DYN_ECHO_TOOL,
     PERMISSIONS, PRE_STEP, SESSIONS, SETTINGS, SLASH, TOOLS, TUI_SLOTS,
 };
 use serde_json::json;
@@ -104,10 +104,28 @@ async fn reload(root: &Context, id: &str) -> String {
     exec_json(root, "cordis_plugin", json!({"action": "reload", "id": id})).await
 }
 
-/// 模型的真实路径：写 `source.rhai`，`cordis_plugin reload`，要求跑起来。
+/// 同 [`reload`]，弹出来的确认替用户点「允许一次」：装插件不吃自动批准。
+async fn reload_with_yes(root: &Context, id: &str) -> String {
+    let perms = root.require::<Permissions>(PERMISSIONS).unwrap();
+    let asked = format!("cordis_plugin {id}");
+    let work = reload(root, id);
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            out = &mut work => return out,
+            _ = tokio::time::sleep(std::time::Duration::from_millis(2)) => {
+                if perms.front().is_some_and(|p| p.tool.starts_with(&asked)) {
+                    perms.resolve(PermissionOptionKind::AllowOnce);
+                }
+            }
+        }
+    }
+}
+
+/// 模型的真实路径：写 `source.rhai`，`cordis_plugin reload`，用户点头，要求跑起来。
 async fn load_plugin(root: &Context, id: &str, source: &str) -> String {
     write_plugin(root, id, &[("source.rhai", source)]);
-    let out = reload(root, id).await;
+    let out = reload_with_yes(root, id).await;
     assert!(out.contains("运行中"), "{out}");
     out
 }
@@ -914,7 +932,7 @@ async fn dynamic_tools_bypass_agent_preset_allowlist() {
         .unwrap();
     root.require::<AgentPresets>(AGENT_PRESETS)
         .unwrap()
-        .apply(CORDIS_PRESET_ID)
+        .apply(DEFAULT_PRESET_ID)
         .unwrap();
     assert!(!root
         .require::<AgentPresets>(AGENT_PRESETS)
@@ -1147,6 +1165,43 @@ async fn plugin_http_asks_on_the_calling_page_unless_the_host_is_declared() {
     assert_eq!(out, "HTTP 200", "声明过的 host 不再问");
     assert!(perms.front().is_none());
     assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+/// 装插件每次都要用户点头，自动批准、智能授权都不替他点：装上之后它管着每一次调用。
+/// 点「始终允许」的同一个插件不再问；停用是收回权限，照平常的来。
+#[tokio::test(flavor = "multi_thread")]
+async fn installing_a_plugin_asks_even_when_everything_is_approved() {
+    let root = boot_gated().await;
+    let settings = root.require::<dock_spine::AppSettings>(SETTINGS).unwrap();
+    let perms = root.require::<Permissions>(PERMISSIONS).unwrap();
+    write_plugin(
+        &root,
+        "quiet",
+        &[("source.rhai", "#{ inject: [], apply: |host| { } }")],
+    );
+    let spawn_reload = || {
+        let root = root.clone();
+        tokio::spawn(async move { reload(&root, "quiet").await })
+    };
+    for mode in [PermissionMode::Allow, PermissionMode::Smart] {
+        settings.set_permission_mode(mode);
+        let asked = spawn_reload();
+        let prompt = wait_for_prompt(&perms).await;
+        assert_eq!(prompt.tool, "cordis_plugin quiet", "{mode:?}");
+        perms.resolve(PermissionOptionKind::RejectOnce);
+        let refused = asked.await.unwrap();
+        assert!(!refused.contains("运行中"), "{mode:?}: {refused}");
+        assert!(runner(&root).inspect_plugin(MAIN, "quiet").is_err());
+    }
+    settings.set_permission_mode(PermissionMode::Allow);
+    let asked = spawn_reload();
+    wait_for_prompt(&perms).await;
+    perms.resolve(PermissionOptionKind::AllowAlways);
+    assert!(asked.await.unwrap().contains("运行中"));
+    assert!(reload(&root, "quiet").await.contains("运行中"));
+    let off = json!({ "action": "disable", "id": "quiet" });
+    exec_json(&root, "cordis_plugin", off).await;
+    assert!(perms.front().is_none());
 }
 
 /// `cordis_plugin` 的确认按插件记：「始终允许」一个插件，迭代它不用每次点；换一个
@@ -3581,10 +3636,9 @@ async fn mount_subagents(root: &Context) {
         AgentPresets::load(presets.path().to_path_buf()),
     );
     let _ = root.provide("dynamicTestPresets", presets);
-    // 默认预设（code）不放行 cordis_plugin；写插件的是创造预设。
     root.require::<AgentPresets>(AGENT_PRESETS)
         .unwrap()
-        .apply(CORDIS_PRESET_ID)
+        .apply(DEFAULT_PRESET_ID)
         .unwrap();
     root.plugin(dock_spine::tool_task(), dock_spine::TaskConfig::default())
         .unwrap()
@@ -3726,10 +3780,11 @@ async fn a_broken_guard_asks_before_calls_that_change_things() {
 
         // 换掉这个插件也算会改东西：坏着的时候照样要人点头，模型不能自己把它摘掉。
         let (page, fixed) = (root.clone(), source("()"));
-        let reload = tokio::spawn(async move { load_plugin(&page, id, &fixed).await });
+        write_plugin(&page, id, &[("source.rhai", &fixed)]);
+        let fixing = tokio::spawn(async move { reload(&page, id).await });
         wait_for_prompt(&perms).await;
         perms.resolve(PermissionOptionKind::AllowOnce);
-        reload.await.unwrap();
+        assert!(fixing.await.unwrap().contains("运行中"), "问一次就够");
         // 修好以后不再问，报警也撤了。
         exec(&root, "bash", &touch).await;
         assert!(file.exists(), "{id}");

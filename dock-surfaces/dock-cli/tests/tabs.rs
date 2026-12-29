@@ -726,7 +726,7 @@ async fn a_new_page_forks_presets_and_inherits_the_cwd() {
     root.provide(AGENT_PRESETS, AgentPresets::load(home.join("presets")))
         .unwrap();
     let first = root.get::<AgentPresets>(AGENT_PRESETS).unwrap();
-    first.apply("cordis").unwrap();
+    first.apply("review").unwrap();
     let project = home.join("project-b");
     std::fs::create_dir_all(&project).unwrap();
     root.get::<Sessions>(SESSIONS)
@@ -742,9 +742,9 @@ async fn a_new_page_forks_presets_and_inherits_the_cwd() {
         !std::sync::Arc::ptr_eq(&first, &second),
         "两页不该共用一份预设"
     );
-    assert_eq!(second.current_id(), "cordis", "新页从当前页抄当前预设");
+    assert_eq!(second.current_id(), "review", "新页从当前页抄当前预设");
     second.apply("minimal").unwrap();
-    assert_eq!(first.current_id(), "cordis", "第 1 页不该跟着切");
+    assert_eq!(first.current_id(), "review", "第 1 页不该跟着切");
 
     assert_eq!(
         dock_spine::session_cwd(&page),

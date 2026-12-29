@@ -63,7 +63,7 @@ metadata:
    它调 Dock 自己的检查（`dock check`），规则和真加载时一样：
    - 插件：编译 + 跑一次 `apply`，列出登记了什么；`--call <工具> '<JSON>'` 再真调一次工具，
      `--pre-execute <工具> '<JSON>'` 看钩子对一次调用的裁决（不执行）。过了再 `cordis_plugin reload`
-     装进用户的会话（没有这颗工具就请用户开新会话或切「创造」预设，见 `references/plugins.md`）。
+     装进用户的会话（它平时按需，用 `search_tool` 找；真没有再看 `references/plugins.md`）。
    - 工作流：同 `workflow` 工具的 `validate_only`，`--args '<JSON>'` 选路径；换几组参数多跑几次。
      另外列出流程图、运行卡缺的展示说明（`title`、阶段的 `detail` 等），补到一条不剩。
    - 预设：加载规则 + 常见写错（拼错的键、不存在的工具名、按需工具不在名单里、子代理没法回报……）。
@@ -92,5 +92,5 @@ metadata:
 - 插件用 Rhai，工作流用 JS，别混。Rhai 里 map 是 `#{ }`、空值是 `()`、`try` 只能当语句、`s.trim()` 原地改并返回 `()`。
   插件看 `references/plugins/rhai-pitfalls.md`。
 - 停掉、失败的工作流能接着跑，做完的子代理不重跑；用户没说就别自己接。子代理不继承你的上下文，prompt 要自足。
-- 内置预设（`code` `explore` `review` `minimal` `cordis` `master`）不改安装包：写 `~/.dock/presets/<id>.yml` 覆盖层，先问用户。
+- 内置预设（`code` `explore` `review` `minimal` `master`）不改安装包：写 `~/.dock/presets/<id>.yml` 覆盖层，先问用户。
 - 「写进记忆」不等于规矩会被遵守；要保证就写插件钩子。

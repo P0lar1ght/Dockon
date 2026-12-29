@@ -57,7 +57,7 @@
 ## 改已有的预设
 
 - 先读它现在的文件，只改用户要改的那几项，别的原样留着。
-- 内置的（编码 `code`、调查 `explore`、审查 `review`、极简 `minimal`、创造 `cordis`、`master`）不改安装包：
+- 内置的（编码 `code`、调查 `explore`、审查 `review`、极简 `minimal`、`master`）不改安装包：
   在 `~/.dock/presets/<id>.yml` 写一份覆盖，**先问用户**。
   只写要改的几项，没写的沿用内置的（以后内置更新也跟着变）；要回到默认就明写（`tools: null` = 全部工具，`read_only: false`）。
   比如 `explore.yml` 里只写一行 `model: …`，就只给调查换个模型。

@@ -57,9 +57,8 @@ reload 回执会提醒。
 ## `tool-cordis`
 
 - **ctx**：→ `"tools"`（inject `"dynamicCordisRunner"`）
-- **模型工具**：`cordis_inspect`、`cordis_plugin`。创造预设（`cordis`）里常驻；
-  `code` / `minimal` 不带；从零新建的预设默认按需（种子 `on_demand_tools` 带
-  `cordis_*`）。不进系统提示；写法在内置技能 `dock-harness` 的 `references/plugins.md`（见文末）。
+- **模型工具**：`cordis_inspect`、`cordis_plugin`。`code`（编码）和从零新建的预设里按需；
+  `minimal` 不带。`cordis_plugin` 只归主会话，被派出去的叫不动。不进系统提示；写法在内置技能 `dock-harness` 的 `references/plugins.md`（见文末）。
 
 ### `cordis_inspect`（只读，免确认，可并行）
 
@@ -72,7 +71,10 @@ reload 回执会提醒。
   bag，与只是挂着的名字分两段）/ `tools` / `builtins`（Rhai host API 签名）/ `events`
   （九个钩子的载荷与返回值）/ `slots`。
 
-### `cordis_plugin`（过权限门）
+### `cordis_plugin`（每次都要用户点头）
+
+- 装上之后它管着每一次调用，所以自动批准、智能授权都不替用户点（`Tools` 的 `gate`）。点过「始终允许」的
+  同一个插件照旧免问，见下「确认按插件和它批的东西记」。`disable` 是收回权限，照平常的权限门走。
 
 - `action`：`reload` 或 `disable`（`enable` / `load` / `stop` 这类同义词照认）。
 - `id`：目录名。`scope`：`project` / `user`，默认项目级优先。

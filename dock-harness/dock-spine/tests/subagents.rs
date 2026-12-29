@@ -1763,7 +1763,7 @@ async fn task_reads_the_calling_pages_presets() {
     let tools = h.root.require::<Tools>(TOOLS).unwrap();
     let root_presets = h.root.require::<AgentPresets>(AGENT_PRESETS).unwrap();
     let page_presets = root_presets.fork();
-    page_presets.apply("cordis").unwrap();
+    page_presets.apply("master").unwrap();
     let page = h.root.isolate("agentPresets");
     page.provide(AGENT_PRESETS, page_presets).unwrap();
 
@@ -1784,7 +1784,10 @@ async fn task_reads_the_calling_pages_presets() {
         }
     };
     let on_page = reload(page).await;
-    assert!(on_page.contains("cordis (创造) can dispatch"), "{on_page}");
+    assert!(
+        on_page.contains("master (Master) can dispatch"),
+        "{on_page}"
+    );
     let on_root = reload(h.root.clone()).await;
     assert!(
         on_root.contains("code (编码) can dispatch"),

@@ -1024,6 +1024,11 @@ async fn gate(
 ) -> Decision {
     let agent = subagent_of(exec);
     let mode = perms.effective_mode(agent.as_deref());
+    // 装插件：它会管住之后的每一次调用，自动批准、智能授权都不替用户点头。点过「始终允许」的
+    // 同一个插件（挂的钩子、要联的网没变）照旧免问，改它的代码不用每次点。
+    if crate::tools::tool_cordis::installs(&call.name, &call.arguments) && !perms.is_always(key) {
+        return perms.decide_strict(key, summary, agent).await;
+    }
     if mode == PermissionMode::Allow || perms.is_never(key) {
         return perms.decide(key, summary, agent).await;
     }

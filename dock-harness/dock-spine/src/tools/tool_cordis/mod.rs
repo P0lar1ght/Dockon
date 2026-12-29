@@ -39,7 +39,7 @@ pub(crate) const PLUGIN: &str = "cordis_plugin";
 const INSPECT_DESC: &str = "Read-only view of the plugin host; never runs plugin code. No arguments: this session's plugin directories and every plugin with its status (running, failed and why, disabled). `plugin`: one plugin — directory, enabled, what its running version registered (tools, slash commands, slots, hooks), declared HTTP hosts, last error. `what`: one reference section — services (what a Rhai host can reach), tools (live tool names), builtins (Rhai host API signatures), events (hook names and payloads), slots (panels). Load the dock-harness skill (references/plugins.md) before writing a plugin.";
 const INSPECT_PARAMS: &str = r#"{"type":"object","properties":{"plugin":{"type":"string","description":"Plugin id (its directory name under .dock/plugins/)."},"what":{"type":"string","enum":["plugins","services","tools","builtins","events","slots"],"description":"One reference section. Ignored when plugin is given."}}}"#;
 
-const PLUGIN_DESC: &str = "Load, hot-reload, or disable a plugin. A plugin is a directory: .dock/plugins/<id>/ in the project (scope \"user\": ~/.dock/plugins/<id>/) holding source.rhai and an optional plugin.toml. Write and edit those files with the file tools, then action \"reload\" compiles them as they are now and starts them, replacing the running version; if the new version fails, the previous one keeps running and the error (with line and position) comes back. Reload also sets enabled = true. Action \"disable\" stops the plugin and writes enabled = false; files stay. Asks the user like bash; the request lists the plugin's hooks and declared HTTP hosts, and choosing always covers later reloads of that plugin until it adds a hook or an HTTP host. Changes reach every session and survive restart. After reload, call the tools it registered through use_tool to verify. Load the dock-harness skill (references/plugins.md) before writing a plugin.";
+const PLUGIN_DESC: &str = "Load, hot-reload, or disable a plugin. A plugin is a directory: .dock/plugins/<id>/ in the project (scope \"user\": ~/.dock/plugins/<id>/) holding source.rhai and an optional plugin.toml. Write and edit those files with the file tools, then action \"reload\" compiles them as they are now and starts them, replacing the running version; if the new version fails, the previous one keeps running and the error (with line and position) comes back. Reload also sets enabled = true. Action \"disable\" stops the plugin and writes enabled = false; files stay. Reload always asks the user, even when other tools are auto-approved; the request lists the plugin's hooks and declared HTTP hosts, and choosing always covers later reloads of that plugin until it adds a hook or an HTTP host. Changes reach every session and survive restart. After reload, call the tools it registered through use_tool to verify. Load the dock-harness skill (references/plugins.md) before writing a plugin.";
 const PLUGIN_PARAMS: &str = r#"{"type":"object","required":["action","id"],"properties":{"action":{"type":"string","enum":["reload","disable"]},"id":{"type":"string","description":"Plugin id = directory name: 2–32 chars, lowercase letter first, then a-z 0-9 -."},"scope":{"type":"string","enum":["project","user"],"description":"Which plugins root. Default: project if .dock/plugins/<id>/ exists there, else user."}}}"#;
 
 /// The registered surface, for the text guard below.
@@ -474,6 +474,13 @@ pub(crate) fn permission_request(exec: &Context, arguments: &str) -> (String, St
         }
     }
     (key, summary)
+}
+
+/// 这次调用是不是要装（或重装）一个插件。停用不算：那是收回权限。
+pub(crate) fn installs(tool: &str, arguments: &str) -> bool {
+    let v: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
+    let action = parse_action(&text_arg(&v, "action").unwrap_or_default());
+    tool == PLUGIN && matches!(action, Ok(Action::Reload))
 }
 
 fn json(call: &ToolCall) -> Value {

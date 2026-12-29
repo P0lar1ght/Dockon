@@ -25,7 +25,6 @@ pub const MINIMAL_PRESET_ID: &str = "minimal";
 /// 唯一的 spawn 工具（`TOOLS.md`：只有 `task`）。它的 schema 随当前名册改写，
 /// 所以在排序里不算「到处都允许」。
 const SPAWN_TOOL_NAME: &str = "task";
-pub const CORDIS_PRESET_ID: &str = "cordis";
 /// 不绑项目的全局会话（日常聊天 + 总控）。绑定规则见 `session/chat.rs` 的 `bound_preset`。
 pub const MASTER_PRESET_ID: &str = "master";
 
@@ -47,13 +46,12 @@ const FILE_HEADER: &str = "# Dock agent 定义：一个文件一个 agent，文�
 pub(crate) const WORKSPACE_DIR: &str = ".dock/presets";
 
 /// 内置的 agent：id 和它的那份文件。按「能动什么」和「站在哪一边」分，不按主题分：编码把事
-/// 做成，调查把事查清（只读），审查专门挑错（只读）；极简、创造、Master 是编码的变体。
+/// 做成，调查把事查清（只读），审查专门挑错（只读）；极简、Master 是编码的变体。
 const SHIPPED: &[(&str, &str)] = &[
     (DEFAULT_PRESET_ID, include_str!("../../presets/code.yml")),
     ("explore", include_str!("../../presets/explore.yml")),
     ("review", include_str!("../../presets/review.yml")),
     (MINIMAL_PRESET_ID, include_str!("../../presets/minimal.yml")),
-    (CORDIS_PRESET_ID, include_str!("../../presets/cordis.yml")),
     (MASTER_PRESET_ID, include_str!("../../presets/master.yml")),
 ];
 
@@ -431,10 +429,15 @@ impl AgentPresets {
         self.depth
     }
 
-    /// 对着用户那一头的事：直接问用户、管这场对话的目标、请用户接手。被派出去的做不了，名单里
-    /// 写了也一样，有话跟派它的说。摆不出来，搜不到，硬调也拒（`Tools::outside_allowlist`）。
+    /// 对着用户那一头的事：直接问用户、管这场对话的目标、请用户接手，还有装停插件（它管住的是
+    /// 之后每一次调用，不该由派出去的来定）。被派出去的做不了，名单里写了也一样，有话跟派它的说。摆不出来，搜不到，硬调也拒（`Tools::outside_allowlist`）。
     pub fn is_for_main_only(&self, name: &str) -> bool {
-        const MAIN_ONLY: [&str; 3] = ["ask_user_question", "update_goal", "handoff_to_user"];
+        const MAIN_ONLY: [&str; 4] = [
+            "ask_user_question",
+            "update_goal",
+            "handoff_to_user",
+            crate::tools::tool_cordis::PLUGIN,
+        ];
         self.depth > 0 && MAIN_ONLY.contains(&name)
     }
 
@@ -2015,7 +2018,7 @@ pub fn resident_matches(list: &[String], name: &str) -> bool {
 
 /// 默认预设（`code`）不准、所以没列进它按需名单的低频工具。从零新建的预设
 /// `tools` 省略 = 全部工具，它们要补进按需名单，不然全挤在工具表上。
-const SEED_EXTRA_ON_DEMAND: [&str; 2] = ["scheduler_*", "cordis_*"];
+const SEED_EXTRA_ON_DEMAND: [&str; 1] = ["scheduler_*"];
 
 /// 从零新建的预设先抄一份默认预设（`code`）的按需名单（加上
 /// [`SEED_EXTRA_ON_DEMAND`]），写进它自己的 YAML：不抄的话 `tools` 省略 = 全部工具，
@@ -2473,6 +2476,10 @@ fn preset_id_for_display_name(
     presets: &IndexMap<String, AgentPreset>,
     label: &str,
 ) -> Option<String> {
+    // 「创造」已经不是内置的了，照这个名字建的旧目录还读：里面的各成一个 agent。
+    if label == "创造" {
+        return Some("cordis".into());
+    }
     let mut fallback = None;
     for (id, preset) in presets {
         if preset.name != label {
@@ -2987,22 +2994,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let presets = AgentPresets::load(dir.path().to_path_buf());
         let all: Vec<String> = presets.list().into_iter().map(|p| p.id).collect();
-        assert_eq!(
-            all,
-            ["code", "explore", "review", "minimal", "cordis", "master"]
-        );
+        assert_eq!(all, ["code", "explore", "review", "minimal", "master"]);
         for p in presets.list() {
             assert!(p.broken.is_none(), "{}: {:?}", p.id, p.broken);
             assert!(!p.name.is_empty() && !p.description.is_empty(), "{}", p.id);
             assert!(p.tools.as_ref().is_some_and(|t| !t.is_empty()), "{}", p.id);
+            // 人设只说它是谁、怎么做事：怎么写插件、有哪些技能归技能目录讲，写进来每轮都在付费。
+            for word in ["插件", "技能"] {
+                assert!(!p.persona.contains(word), "{} 的人设提了{word}", p.id);
+            }
             // 谁都能派，包括另起一个自己；Master 只用在不绑项目的会话里。
             let can: Vec<&str> = p.agents.keys().map(String::as_str).collect();
-            assert_eq!(
-                can,
-                ["code", "explore", "review", "minimal", "cordis"],
-                "{}",
-                p.id
-            );
+            assert_eq!(can, ["code", "explore", "review", "minimal"], "{}", p.id);
         }
     }
 
@@ -3119,6 +3122,7 @@ mod tests {
             "workflow",
             "task",
             "interrupt_agent",
+            "cordis_plugin",
         ] {
             assert!(main.offers(tool), "{tool}");
             assert!(!sent.offers(tool), "{tool}");
@@ -3143,13 +3147,13 @@ mod tests {
     fn pin_does_not_touch_the_default() {
         let dir = tempfile::tempdir().unwrap();
         let root = AgentPresets::load(dir.path().to_path_buf());
-        root.apply(CORDIS_PRESET_ID).unwrap();
+        root.apply("explore").unwrap();
         let page = root.fork();
         page.pin(MINIMAL_PRESET_ID).unwrap();
         assert_eq!(page.current_id(), MINIMAL_PRESET_ID);
-        assert_eq!(root.current_id(), CORDIS_PRESET_ID);
+        assert_eq!(root.current_id(), "explore");
         let reloaded = AgentPresets::load(dir.path().to_path_buf());
-        assert_eq!(reloaded.current_id(), CORDIS_PRESET_ID, "默认不该被改");
+        assert_eq!(reloaded.current_id(), "explore", "默认不该被改");
         assert!(page.pin("no-such").is_err());
         assert_eq!(page.current_id(), MINIMAL_PRESET_ID);
     }
@@ -3160,12 +3164,12 @@ mod tests {
     fn forked_presets_switch_independently() {
         let dir = tempfile::tempdir().unwrap();
         let page1 = AgentPresets::load(dir.path().to_path_buf());
-        page1.apply(CORDIS_PRESET_ID).unwrap();
+        page1.apply("explore").unwrap();
         let page2 = page1.fork();
-        assert_eq!(page2.current_id(), CORDIS_PRESET_ID, "新页照抄当前预设");
+        assert_eq!(page2.current_id(), "explore", "新页照抄当前预设");
 
         page2.apply(MINIMAL_PRESET_ID).unwrap();
-        assert_eq!(page1.current_id(), CORDIS_PRESET_ID, "第 1 页不该跟着切");
+        assert_eq!(page1.current_id(), "explore", "第 1 页不该跟着切");
 
         let project = tempfile::tempdir().unwrap();
         page2.set_workspace_root(project.path());
@@ -3200,7 +3204,6 @@ mod tests {
                 "explore",
                 "review",
                 MINIMAL_PRESET_ID,
-                CORDIS_PRESET_ID,
                 MASTER_PRESET_ID,
             ]
         );
@@ -3216,8 +3219,11 @@ mod tests {
         // 浏览器走内置 MCP（`mcp_browser__*`，经 use_tool，不看允许名单）；名单里不再列 browser_*。
         assert!(!presets.allows("browser_open"));
         assert!(!presets.allows("report"));
-        assert!(!presets.allows("cordis_plugin"));
         assert!(!presets.allows("scheduler_create"));
+        // 写插件、装插件不用换预设：两颗工具在这儿，平时按需。
+        for tool in ["cordis_inspect", "cordis_plugin"] {
+            assert!(presets.allows(tool) && presets.is_on_demand(tool), "{tool}");
+        }
 
         presets.apply(MINIMAL_PRESET_ID).unwrap();
         assert!(presets.allows("read_file"));
@@ -3226,15 +3232,6 @@ mod tests {
         assert!(!presets.allows("use_tool"));
         assert!(!presets.allows("browser_open"));
         assert!(!presets.allows("cordis_plugin"));
-
-        presets.apply(CORDIS_PRESET_ID).unwrap();
-        assert!(presets.allows("cordis_inspect"));
-        assert!(presets.allows("skill"));
-        assert!(presets.allows("search_tool"));
-        assert!(presets.allows("use_tool"));
-        assert!(!presets.allows("browser_open"));
-        assert!(presets.allows("cordis_plugin"));
-        assert!(!presets.allows("scheduler_create"));
     }
 
     /// `report` 并进了 `send_message`。用户自己写的角色 YAML 里还列着旧名时，
@@ -3648,7 +3645,7 @@ mod tests {
         }
         let cwd = std::env::current_dir().unwrap().display().to_string();
         assert!(!hint.contains(&cwd), "{hint}");
-        presets.apply(CORDIS_PRESET_ID).unwrap();
+        presets.apply(MINIMAL_PRESET_ID).unwrap();
         assert_eq!(presets.subagent_role_hint(), hint);
     }
 
@@ -4282,13 +4279,12 @@ mod tests {
         assert_eq!(overlay.current().name, "探");
         assert_eq!(overlay.current().tools, Some(vec!["read_file".into()]));
         assert!(overlay.get("code").is_none());
-        assert!(overlay.get("cordis").is_none());
     }
 
     #[test]
     fn display_name_dir_overlays_shipped_roster() {
         let dir = tempfile::tempdir().unwrap();
-        let alias = dir.path().join("创造");
+        let alias = dir.path().join("编码");
         std::fs::create_dir_all(alias.join("agents")).unwrap();
         std::fs::write(
             alias.join("agents").join("review.yml"),
@@ -4296,8 +4292,8 @@ mod tests {
         )
         .unwrap();
         let presets = AgentPresets::load(dir.path().to_path_buf());
-        assert!(presets.get("创造").is_none());
-        presets.apply(CORDIS_PRESET_ID).unwrap();
+        assert!(presets.get("编码").is_none());
+        presets.apply(DEFAULT_PRESET_ID).unwrap();
         let roster = presets.current_roster();
         assert!(roster.contains_key("review"), "{roster:?}");
         assert!(roster.contains_key("explore"));
@@ -4580,7 +4576,9 @@ mod tests {
             (&format!("{long}/agent.yml"), "name: 长名"),
             (&format!("{long}/agents/explore.yml"), "persona: 长名的调查"),
             ("code/agents/explore.yml", "persona: 编码的调查"),
-            ("cordis/agents/explore.yml", "persona: 创造的调查"),
+            ("master/agents/explore.yml", "persona: 总控的调查"),
+            ("创造/agent.yml", "name: 创造"),
+            ("创造/agents/helper.yml", "persona: 创造的帮手"),
             ("code/agents/minimal.yml", "persona: 叫极简的角色"),
             ("roster/agent.yml", "persona: 叫 roster 的预设"),
             ("general-purpose.yml", "persona: 单独的一份"),
@@ -4627,7 +4625,7 @@ mod tests {
         for member in &beta.teams.as_ref().unwrap()[0].members {
             assert!(beta.agents.contains_key(member), "分组跟着改：{member}");
         }
-        let borrowed = before.iter().find(|a| a.1 == "创造的调查").unwrap();
+        let borrowed = before.iter().find(|a| a.1 == "总控的调查").unwrap();
         let borrowed = presets.get(&borrowed.0).unwrap();
         assert!(borrowed.read_only, "只写了几项的，底子还是内置的调查");
         assert_eq!(presets.get("code").unwrap().origin, PresetOrigin::Shipped);
@@ -4859,14 +4857,8 @@ mod tests {
         assert!(presets.is_on_demand("workflow"));
         assert!(!presets.is_on_demand("web_search"));
         assert!(!presets.is_on_demand("search_tool"));
-        // `code` 不准调度 / cordis_*，按需名单也不列。`cordis` 是写插件的预设：
-        // 那两颗是主业，常驻；别的低频工具照样按需。
+        // `code` 不准调度，按需名单也不列。
         assert!(!presets.is_on_demand("scheduler_create"));
-        assert!(!presets.is_on_demand("cordis_plugin"));
-        presets.pin(CORDIS_PRESET_ID).unwrap();
-        assert!(!presets.is_on_demand("cordis_plugin"));
-        assert!(!presets.is_on_demand("cordis_inspect"));
-        assert!(presets.is_on_demand("workflow"));
         presets.pin(MINIMAL_PRESET_ID).unwrap();
         assert!(!presets.is_on_demand("list_agents"));
     }
@@ -5069,7 +5061,7 @@ mod tests {
             ("角色全部工具", |e| role(e, "review").tools = None),
             ("角色清空人设", |e| role(e, "review").persona.clear()),
             ("角色常驻加模型", |e| {
-                role(e, "review").keep_alive = Some(true);
+                role(e, "explore").keep_alive = Some(true);
                 role(e, "review").model = Some("m".into());
             }),
             ("加一个角色", |e| {
@@ -5079,7 +5071,7 @@ mod tests {
                     .push(("新的".into(), AgentPreset::new("新的")));
             }),
         ];
-        for id in ["code", "cordis", "master"] {
+        for id in ["code", "review", "master"] {
             for (what, change) in &changes {
                 let home = tempfile::tempdir().unwrap();
                 let presets = AgentPresets::load(home.path().to_path_buf());
