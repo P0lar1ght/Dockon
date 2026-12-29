@@ -1047,7 +1047,7 @@ pub fn skill_item_detail(ctx: &Context, name: &str) -> Option<OccupancyDetail> {
     })
 }
 
-/// 单个工作流的下钻明细：来源、文件路径、Token 估计、以及 Rhai 脚本的正文全文。
+/// 单个工作流的下钻明细：来源、文件路径、Token 估计、以及脚本的正文全文。
 pub fn workflow_item_detail(_ctx: &Context, name: &str) -> Option<OccupancyDetail> {
     let (info, script) = crate::tools::workflow::workflow_detail(name)?;
     let tokens = estimate_text_tokens(&script);
@@ -2142,7 +2142,7 @@ context_window = 128000
         assert!(skill_item_detail(&ctx, "no-such-skill").is_none());
     }
 
-    /// 工作流单项下钻：来源、token 估算与 Rhai 脚本全文。
+    /// 工作流单项下钻：来源、token 估算与脚本全文。
     #[tokio::test]
     async fn workflow_item_detail_reads_the_script() {
         let dir = tempfile::tempdir().unwrap();

@@ -1,5 +1,5 @@
 //! 内置 deep-research 脚本的评分逻辑：用一个按提示词扮演 planner / researcher /
-//! verifier / synthesizer 的假模型，跑真的 `deep_research.rhai`，看报告的 status 与覆盖说明。
+//! verifier / synthesizer 的假模型，跑真的 `deep_research.js`，看报告的 status 与覆盖说明。
 
 use std::sync::Arc;
 use std::time::Duration;

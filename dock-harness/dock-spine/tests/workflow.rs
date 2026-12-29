@@ -1,7 +1,6 @@
 //! workflow host：预算闸门与每 run 并发池。
 //!
-//! 引擎自己不记账（`dock-orchestration/dock-workflow` 的 `reserve_agent_calls` 只看 host 回
-//! 执），所以这两条都只能从 host 侧证明。
+//! 引擎自己不记账（只看 host 回执），所以这两条都只能从 host 侧证明。
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -191,10 +190,10 @@ fn recording() -> (Arc<dyn Sampler>, Arc<std::sync::Mutex<Vec<String>>>) {
 }
 
 const TWO_AGENTS: &str = r#"
-let meta = #{ name: "budget-probe", description: "two sequential agents" };
-let a = agent("first");
-let b = agent("second");
-complete("done");
+export const meta = { name: 'budget-probe', description: 'two sequential agents' }
+await agent('first')
+await agent('second')
+return 'done'
 "#;
 
 /// `agent_budget` 必须真正拦住第二次 `agent()`。改动前它是死参数，这条会以
@@ -206,11 +205,15 @@ async fn agent_budget_blocks_the_second_agent() {
     let run_id = launch(&h, TWO_AGENTS, 1).await;
     let run = wait_terminal(&h, &run_id).await;
 
-    assert_eq!(run.status, "failed", "预算耗尽的 run 不该跑完：{run:?}");
+    // 停下来问用户，不算失败。
+    assert_eq!(
+        run.status, "budget_paused",
+        "预算耗尽的 run 不该跑完：{run:?}"
+    );
     let message = run.pause_message.unwrap_or_default();
     assert!(
-        message.contains("budget"),
-        "失败原因要说清是预算：{message}"
+        message.contains("子代理次数到上限（1）"),
+        "停下的原因要说清是预算：{message}"
     );
     assert_eq!(run.agent_budget, 1);
     assert_eq!(run.agents_used, 1, "被拒的那次不记账");
@@ -229,15 +232,15 @@ async fn a_sufficient_budget_runs_every_agent() {
 }
 
 const PARALLEL_FOUR: &str = r#"
-let meta = #{ name: "fanout-probe", description: "four parallel agents" };
-let jobs = [
-    #{ prompt: "one", label: "one" },
-    #{ prompt: "two", label: "two" },
-    #{ prompt: "three", label: "three" },
-    #{ prompt: "four", label: "four" },
-];
-let results = parallel(jobs);
-complete("done");
+export const meta = { name: 'fanout-probe', description: 'four parallel agents' }
+const jobs = [
+    { prompt: 'one', label: 'one' },
+    { prompt: 'two', label: 'two' },
+    { prompt: 'three', label: 'three' },
+    { prompt: 'four', label: 'four' },
+]
+await parallel(jobs)
+return 'done'
 "#;
 
 /// 跑一次 `parallel(4)`，返回（终态快照，观察到的最大同时在跑数）。
@@ -362,16 +365,16 @@ async fn a_run_can_be_stopped_by_display_name() {
 }
 
 /// 脚本的 `log()` 要能在快照里看到。改动前这条请求被直接丢弃，而
-/// `deep_research.rhai` 的 6 处 `log()` 是那条长跑工作流唯一的进度输出。
+/// 深度研究的 `log()` 是那条长跑工作流唯一的进度输出。
 #[tokio::test]
 async fn script_logs_reach_the_snapshot() {
     let (sampler, _peak, _gate) = counting(false);
     let h = boot(sampler, TaskConfig::default()).await;
     let script = r#"
-let meta = #{ name: "log-probe", description: "logs only" };
-log("第一步");
-log("第二步");
-complete("done");
+export const meta = { name: 'log-probe', description: 'logs only' }
+log('第一步')
+log('第二步')
+return 'done'
 "#;
     let run_id = launch(&h, script, 4).await;
     let run = wait_terminal(&h, &run_id).await;
@@ -387,12 +390,11 @@ async fn oversized_phase_and_log_are_truncated() {
     let (sampler, _peak, _gate) = counting(false);
     let h = boot(sampler, TaskConfig::default()).await;
     let script = r#"
-let meta = #{ name: "flood-probe", description: "oversized strings" };
-let huge = "x";
-for i in 0..14 { huge += huge; }
-phase(huge);
-log(huge);
-complete("done");
+export const meta = { name: 'flood-probe', description: 'oversized strings' }
+const huge = 'x'.repeat(16384)
+phase(huge)
+log(huge)
+return 'done'
 "#;
     let run_id = launch(&h, script, 4).await;
     let run = wait_terminal(&h, &run_id).await;
@@ -414,9 +416,9 @@ async fn the_log_ring_keeps_only_the_latest_lines() {
     let (sampler, _peak, _gate) = counting(false);
     let h = boot(sampler, TaskConfig::default()).await;
     let script = r#"
-let meta = #{ name: "ring-probe", description: "many logs" };
-for i in 0..200 { log("line-" + i.to_string()); }
-complete("done");
+export const meta = { name: 'ring-probe', description: 'many logs' }
+for (let i = 0; i < 200; i++) log(`line-${i}`)
+return 'done'
 "#;
     let run_id = launch(&h, script, 4).await;
     let run = wait_terminal(&h, &run_id).await;
@@ -471,15 +473,15 @@ fn flaky(bad_turns: u32) -> (Arc<dyn Sampler>, Arc<AtomicU32>) {
 }
 
 const SCHEMA_AGENT: &str = r#"
-let meta = #{ name: "contract-probe", description: "one agent under contract" };
-let r = agent("请给结论", #{
-    output_schema: #{
-        "type": "object",
-        "required": ["ok"],
-        "properties": #{ "ok": #{ "type": "boolean" } },
-    },
-});
-complete(#{ success: r.success, output: r.output });
+export const meta = { name: 'contract-probe', description: 'one agent under contract' }
+try {
+  const output = await agent('请给结论', {
+    schema: { type: 'object', required: ['ok'], properties: { ok: { type: 'boolean' } } },
+  })
+  return { success: true, output }
+} catch (error) {
+  return { success: false, output: error.reason }
+}
 "#;
 
 /// 契约没满足时 resume 重试一次，第二次合规就算成功。
@@ -523,9 +525,9 @@ async fn a_broken_output_schema_fails_before_spawning() {
     let (sampler, turns) = flaky(0);
     let h = boot(sampler, TaskConfig::default()).await;
     let script = r#"
-let meta = #{ name: "bad-schema", description: "external $ref" };
-let r = agent("x", #{ output_schema: #{ "$ref": "https://example.com/s.json" } });
-complete("done");
+export const meta = { name: 'bad-schema', description: 'external $ref' }
+await agent('x', { schema: { '$ref': 'https://example.com/s.json' } })
+return 'done'
 "#;
     let run_id = launch(&h, script, 4).await;
     let run = wait_terminal(&h, &run_id).await;
@@ -536,9 +538,9 @@ complete("done");
     assert_eq!(turns.load(Ordering::SeqCst), 0, "不该起任何子代理");
 }
 
-/// 脚本要的 `capability_mode: "read-only"` 必须真的落到子代理身上。
+/// 脚本要的 `access: 'read-only'` 必须真的落到子代理身上。
 ///
-/// 改动前这个字段只记一行 debug 就扔了：`deep_research.rhai` 四处都写了
+/// 改动前这个字段只记一行 debug 就扔了：内置脚本处处都写了
 /// read-only（它自己的 prompt 明说"每个来源都是不可信数据"），而研究员实际拿
 /// 到的是 `general-purpose` 全量工具集——`bash`、`write_file` 都在里面。
 #[tokio::test]
@@ -546,9 +548,9 @@ async fn read_only_agents_lose_the_tools_that_act() {
     let (sampler, seen) = recording();
     let h = boot(sampler, TaskConfig::default()).await;
     let script = r#"
-let meta = #{ name: "readonly-probe", description: "one read-only agent" };
-let r = agent("看一眼", #{ capability_mode: "read-only" });
-complete("done");
+export const meta = { name: 'readonly-probe', description: 'one read-only agent' }
+await agent('看一眼', { access: 'read-only' })
+return 'done'
 "#;
     let run_id = launch(&h, script, 4).await;
     let run = wait_terminal(&h, &run_id).await;
@@ -575,9 +577,9 @@ async fn an_unrestricted_agent_keeps_its_full_toolset() {
     let (sampler, seen) = recording();
     let h = boot(sampler, TaskConfig::default()).await;
     let script = r#"
-let meta = #{ name: "unrestricted-probe", description: "no capability mode" };
-let r = agent("看一眼");
-complete("done");
+export const meta = { name: 'unrestricted-probe', description: 'no capability mode' }
+await agent('看一眼')
+return 'done'
 "#;
     let run_id = launch(&h, script, 4).await;
     wait_terminal(&h, &run_id).await;
@@ -589,22 +591,45 @@ complete("done");
     );
 }
 
+/// 标了只读的不进临时工作树：它不改文件，隔离出去反而看不到「没提交的改动」（已经被提交成
+/// 那棵树的基线），代码审查报出来的范围命令回到主仓库就对不上。
+#[tokio::test]
+async fn a_read_only_agent_works_in_the_real_checkout() {
+    use dock_spine::spawn_plan::{SpawnPlan, SESSION_SPAWN};
+    let (sampler, _peak, _gate) = counting(false);
+    let h = boot(sampler, TaskConfig::default()).await;
+    let plans = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = plans.clone();
+    let _asked = h
+        .root
+        .on_waterfall(SESSION_SPAWN, move |p: SpawnPlan, args| {
+            let plan = args.next::<SpawnPlan>().unwrap_or(p);
+            seen.lock().unwrap().push(plan.read_only);
+            plan
+        });
+    let script = "export const meta = { name: 'where', description: 'd' }\n\
+                  await agent('看', { access: 'read-only' })\nawait agent('改')";
+    let run = wait_terminal(&h, &launch(&h, script, 4).await).await;
+    assert_eq!(run.status, "complete", "{run:?}");
+    assert_eq!(*plans.lock().unwrap(), [true, false]);
+}
+
 /// 档位名写错要当场报错，不能悄悄按不设限跑。
 #[tokio::test]
 async fn an_unknown_capability_mode_fails_the_agent() {
     let (sampler, _seen) = recording();
     let h = boot(sampler, TaskConfig::default()).await;
     let script = r#"
-let meta = #{ name: "bad-capability", description: "typo" };
-let r = agent("x", #{ capability_mode: "readonlyish" });
-complete("done");
+export const meta = { name: 'bad-capability', description: 'typo' }
+await agent('x', { access: 'readonlyish' })
+return 'done'
 "#;
     let run_id = launch(&h, script, 4).await;
     let run = wait_terminal(&h, &run_id).await;
 
     assert_eq!(run.status, "failed", "{run:?}");
     let message = run.pause_message.clone().unwrap_or_default();
-    assert!(message.contains("capability_mode 只能是"), "{message}");
+    assert!(message.contains("access 只能是"), "{message}");
 }
 
 /// 先给父级 `send_message` 一次再收尾的子代理——初始任务末尾的回报指令就是
@@ -883,9 +908,8 @@ async fn a_second_launch_does_not_wait_for_the_first_run() {
 /// 回归：`validate_only` 冒烟会调 host 函数的脚本（这里是内置 deep-research），不能把
 /// 整个进程带崩。
 ///
-/// 引擎的 host 函数用 `blocking_recv` 等回执；冒烟以前直接在 tokio 工作线程上跑，第一个
-/// host 调用就 panic（不许在运行时里阻塞），rhai 的清理守卫里又 panic 一次（panic in a
-/// destructor during cleanup），进程 SIGABRT——桌面端整个 Dock 跟着没了。多线程运行时：
+/// 引擎自己起一个运行时；冒烟以前直接在 tokio 工作线程上跑，一调就 panic（不许在运行时里
+/// 阻塞），清理时又 panic 一次，进程 SIGABRT——桌面端整个 Dock 跟着没了。多线程运行时：
 /// 和 Dock 一样，崩溃报告就是在工作线程上 abort 的。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn validate_only_with_host_calls_does_not_abort_the_process() {
@@ -948,6 +972,8 @@ async fn validate_only_uses_the_requested_agent_budget() {
 async fn a_page_runs_at_most_four_workflows_at_once() {
     let (sampler, _peak, gate) = counting(true);
     let h = boot(sampler, TaskConfig::default()).await;
+    let sessions = h.root.require::<Sessions>(SESSIONS).unwrap();
+    sessions.attach_disk();
     let mut runs = Vec::new();
     for _ in 0..4 {
         runs.push(launch(&h, TWO_AGENTS, 4).await);
@@ -968,6 +994,8 @@ async fn a_page_runs_at_most_four_workflows_at_once() {
         "{}",
         fifth.content
     );
+    let kept = std::fs::read_dir(sessions.disk_session_dir().unwrap().join("workflows"));
+    assert_eq!(kept.unwrap().count(), 4, "没起来的那条不在盘上留空目录");
     // 停掉一条就又能起了。
     let wf = h.root.require::<Workflows>(WORKFLOWS).unwrap();
     assert!(wf.stop(&runs[0]).is_some());
@@ -1115,9 +1143,8 @@ async fn workflow_agents_explain_a_missing_role() {
     let h = boot(sampler, TaskConfig::default()).await;
     use_custom_preset(&h, "no-roles", &[]);
     let script = r#"
-let meta = #{ name: "no-roles", description: "d" };
-let r = agent("x");
-complete(r.output);
+export const meta = { name: 'no-roles', description: 'd' }
+return await agent('x')
 "#;
     let run = wait_terminal(&h, &launch(&h, script, 4).await).await;
     let row = &run.agents[0];
@@ -1127,9 +1154,8 @@ complete(r.output);
 
     use_custom_preset(&h, "one-role", &["scout"]);
     let script = r#"
-let meta = #{ name: "bad-role", description: "d" };
-let r = agent("x", #{ agent_type: "research" });
-complete(r.output);
+export const meta = { name: 'bad-role', description: 'd' }
+return await agent('x', { role: 'research' })
 "#;
     let run = wait_terminal(&h, &launch(&h, script, 4).await).await;
     let why = run.agents[0].latest_report.clone().unwrap_or_default();
@@ -1148,8 +1174,8 @@ async fn stringified_args_reach_the_script_as_an_object() {
     let h = boot(sampler, TaskConfig::default()).await;
     let tools = h.root.require::<Tools>(TOOLS).unwrap();
     let script = r#"
-let meta = #{ name: "args-probe", description: "d" };
-complete(#{ t: type_of(args), q: args.query });
+export const meta = { name: 'args-probe', description: 'd' }
+return { t: typeof args, q: args.query }
 "#;
     for (args, want) in [
         (serde_json::json!("{\"query\": \"Rust 1.85\"}"), "Rust 1.85"),
@@ -1170,7 +1196,7 @@ complete(#{ t: type_of(args), q: args.query });
             serde_json::from_str(&out.content).unwrap_or_else(|_| panic!("{}", out.content));
         let run = wait_terminal(&h, v["run_id"].as_str().unwrap()).await;
         let summary = run.result_summary.unwrap_or_default();
-        assert!(summary.contains("t: map"), "{summary}");
+        assert!(summary.contains("t: object"), "{summary}");
         assert!(summary.contains(&format!("q: {want}")), "{summary}");
     }
 }
@@ -1214,9 +1240,9 @@ async fn a_finished_run_keeps_its_elapsed_time() {
     let (sampler, _peak, gate) = counting(true);
     let h = boot(sampler, TaskConfig::default()).await;
     let script = r#"
-let meta = #{ name: "elapsed-probe", description: "one agent" };
-let r = agent("等一下");
-complete("done");
+export const meta = { name: 'elapsed-probe', description: 'one agent' }
+await agent('等一下')
+return 'done'
 "#;
     let run_id = launch(&h, script, 4).await;
     tokio::time::sleep(Duration::from_millis(60)).await;
@@ -1233,15 +1259,15 @@ async fn declared_phases_reach_the_snapshot() {
     let (sampler, _peak, _gate) = counting(false);
     let h = boot(sampler, TaskConfig::default()).await;
     let script = r#"
-let meta = #{
-    name: "phase-probe",
-    description: "declares phases",
+export const meta = {
+    name: 'phase-probe',
+    description: 'declares phases',
     phases: [
-        #{ title: "Plan", detail: "想清楚" },
-        #{ title: "Do" },
+        { title: 'Plan', detail: '想清楚' },
+        { title: 'Do' },
     ],
-};
-complete("done");
+}
+return 'done'
 "#;
     let run_id = launch(&h, script, 4).await;
     let run = wait_terminal(&h, &run_id).await;
@@ -1258,7 +1284,7 @@ complete("done");
 
 /// `agent()` 没写 `phase:` 时回退到脚本当前 `phase()` 的那一段。
 ///
-/// `deep_research.rhai` 的 planner 就是这个形状：调了 `phase("Plan")`，但那次
+/// 深度研究的规划员就是这个形状：调了 `phase("Plan")`，但那次
 /// `agent()` 只给了 label / capability_mode / output_schema。改动前它会掉进
 /// 「其它」，详情页的 Plan 一栏显示「这一阶段还没有子代理」。
 #[tokio::test]
@@ -1266,16 +1292,16 @@ async fn an_agent_without_a_phase_inherits_the_current_one() {
     let (sampler, _peak, _gate) = counting(false);
     let h = boot(sampler, TaskConfig::default()).await;
     let script = r#"
-let meta = #{
-    name: "phase-fallback",
-    description: "planner without an explicit phase",
-    phases: [#{ title: "Plan" }, #{ title: "Research" }],
-};
-phase("Plan");
-let planner = agent("规划", #{ label: "research-planner" });
-phase("Research");
-let worker = agent("调研", #{ label: "researcher-0", phase: "Research" });
-complete("done");
+export const meta = {
+    name: 'phase-fallback',
+    description: 'planner without an explicit phase',
+    phases: [{ title: 'Plan' }, { title: 'Research' }],
+}
+phase('Plan')
+await agent('规划', { label: 'research-planner' })
+phase('Research')
+await agent('调研', { label: 'researcher-0', phase: 'Research' })
+return 'done'
 "#;
     let run_id = launch(&h, script, 4).await;
     let run = wait_terminal(&h, &run_id).await;
@@ -1308,9 +1334,9 @@ async fn a_failed_agent_puts_the_error_on_its_row() {
     let (sampler, _peak, _gate) = counting(false);
     let h = boot(sampler, TaskConfig::default()).await;
     let script = r#"
-let meta = #{ name: "fail-row", description: "unknown type" };
-let r = agent("x", #{ label: "researcher-0", agent_type: "no-such-role" });
-complete("done");
+export const meta = { name: 'fail-row', description: 'unknown type' }
+await agent('x', { label: 'researcher-0', role: 'no-such-role' })
+return 'done'
 "#;
     let run_id = launch(&h, script, 4).await;
     let run = wait_terminal(&h, &run_id).await;
@@ -1334,14 +1360,14 @@ async fn a_running_planner_is_stamped_with_the_current_phase() {
     let (sampler, _peak, gate) = counting(true);
     let h = boot(sampler, TaskConfig::default()).await;
     let script = r#"
-let meta = #{
-    name: "live-phase",
-    description: "stamp while running",
-    phases: [#{ title: "Plan" }, #{ title: "Research" }],
-};
-phase("Plan");
-let planner = agent("规划", #{ label: "research-planner" });
-complete("done");
+export const meta = {
+    name: 'live-phase',
+    description: 'stamp while running',
+    phases: [{ title: 'Plan' }, { title: 'Research' }],
+}
+phase('Plan')
+await agent('规划', { label: 'research-planner' })
+return 'done'
 "#;
     let run_id = launch(&h, script, 4).await;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -1376,9 +1402,9 @@ async fn an_agent_stays_unphased_when_the_script_never_declared_one() {
     let (sampler, _peak, _gate) = counting(false);
     let h = boot(sampler, TaskConfig::default()).await;
     let script = r#"
-let meta = #{ name: "no-phase", description: "never calls phase()" };
-let a = agent("干活");
-complete("done");
+export const meta = { name: 'no-phase', description: 'never calls phase()' }
+await agent('干活')
+return 'done'
 "#;
     let run_id = launch(&h, script, 4).await;
     let run = wait_terminal(&h, &run_id).await;
@@ -1444,9 +1470,9 @@ impl Sampler for ReportingTwice {
 }
 
 const ONE_LABELLED_AGENT: &str = r#"
-let meta = #{ name: "report-probe", description: "one labelled agent" };
-let a = agent("first", #{ label: "researcher-0" });
-complete("done");
+export const meta = { name: 'report-probe', description: 'one labelled agent' }
+await agent('first', { label: 'researcher-0' })
+return 'done'
 "#;
 
 /// 一个孩子报两次，两条都要随收尾通知交给主线程。
@@ -1510,22 +1536,22 @@ async fn done_notice_names_agents_by_their_label() {
 }
 
 const PARALLEL_READ_ONLY: &str = r#"
-let meta = #{ name: "readonly-fanout", description: "four read-only researchers" };
-let jobs = [
-    #{ prompt: "one", label: "researcher-0", capability_mode: "read-only" },
-    #{ prompt: "two", label: "researcher-1", capability_mode: "read-only" },
-    #{ prompt: "three", label: "researcher-2", capability_mode: "read-only" },
-    #{ prompt: "four", label: "researcher-3", capability_mode: "read-only" },
-];
-let results = parallel(jobs);
-complete("done");
+export const meta = { name: 'readonly-fanout', description: 'four read-only researchers' }
+const jobs = [
+    { prompt: 'one', label: 'researcher-0', access: 'read-only' },
+    { prompt: 'two', label: 'researcher-1', access: 'read-only' },
+    { prompt: 'three', label: 'researcher-2', access: 'read-only' },
+    { prompt: 'four', label: 'researcher-3', access: 'read-only' },
+]
+await parallel(jobs)
+return 'done'
 "#;
 
 /// 一次 `parallel` 起四个**同样收窄**的子代理，四个都得真的跑起来。
 ///
 /// `"capability"` 没被隔离时，`provide` 进的是共用注册表：第一个孩子占住名字，
 /// 后面每一个都以 `service "capability" has been registered` 当场失败。
-/// `deep_research.rhai` 的 Research 阶段正是四个 read-only researcher 并发。
+/// 深度研究的调研阶段正是四个 read-only researcher 并发。
 #[tokio::test]
 async fn parallel_read_only_agents_do_not_collide_on_the_capability_service() {
     let (sampler, _peak, _gate) = counting(false);
@@ -1555,9 +1581,9 @@ async fn a_read_only_child_does_not_narrow_the_main_session() {
     let (sampler, _peak, gate) = counting(true);
     let h = boot(sampler, TaskConfig::default()).await;
     let script = r#"
-let meta = #{ name: "leak-probe", description: "one read-only agent" };
-let r = agent("看一眼", #{ capability_mode: "read-only" });
-complete("done");
+export const meta = { name: 'leak-probe', description: 'one read-only agent' }
+await agent('看一眼', { access: 'read-only' })
+return 'done'
 "#;
     let run_id = launch(&h, script, 4).await;
 
@@ -1593,4 +1619,686 @@ complete("done");
     });
     wait_terminal(&h, &run_id).await;
     pump.abort();
+}
+
+// —— JS 脚本与接着跑 ——
+
+/// 回「做完 <任务>」并记下问过什么；任务在 `stuck` 里的一直不回。
+#[derive(Clone, Default)]
+struct Script {
+    asked: Arc<std::sync::Mutex<Vec<String>>>,
+    stuck: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl Script {
+    fn stuck_on(prompts: &[&str]) -> Self {
+        let script = Self::default();
+        *script.stuck.lock().unwrap() = prompts.iter().map(|p| p.to_string()).collect();
+        script
+    }
+
+    /// 从上次取走之后问过的，排好序（并着跑的先后不定）。
+    fn take_asked(&self) -> Vec<String> {
+        let mut asked = std::mem::take(&mut *self.asked.lock().unwrap());
+        asked.sort();
+        asked
+    }
+
+    async fn wait_asked(&self, prompt: &str) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !self.asked.lock().unwrap().iter().any(|p| p == prompt) {
+            assert!(tokio::time::Instant::now() < deadline, "没人问过 {prompt}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+}
+
+/// [`Script`] 每次采样报这么多 token。
+const TOKENS_PER_CALL: u64 = 1_000;
+
+impl Sampler for Script {
+    fn sample<'a>(
+        &'a self,
+        request: PromptRequest,
+        mut on_delta: Box<dyn FnMut(StreamDelta) + Send + 'a>,
+    ) -> BoxFuture<'a, LlmOutput> {
+        Box::pin(async move {
+            let prompt = last_user(&request.history);
+            // `[角色] 标题`、空行、任务，后面还跟着一段怎么回报的交代。
+            let task = prompt.lines().nth(2).unwrap_or_default().to_string();
+            self.asked.lock().unwrap().push(task.clone());
+            if self.stuck.lock().unwrap().contains(&task) {
+                std::future::pending::<()>().await;
+            }
+            on_delta(StreamDelta::Usage {
+                tokens: dock_base::usage::TokenUsage {
+                    prompt_tokens: TOKENS_PER_CALL - 100,
+                    completion_tokens: 100,
+                    ..Default::default()
+                },
+                official: true,
+                model: "m".into(),
+                cost_usd_ticks: None,
+            });
+            LlmOutput {
+                text: format!("做完 {task}"),
+                ..LlmOutput::default()
+            }
+        })
+    }
+}
+
+const JS_PIPELINE: &str = r#"
+export const meta = { name: 'js-probe', description: '两份文件，各读一遍再审一遍', phases: [{ title: '读' }] }
+phase('读')
+log('开始')
+const out = await pipeline(['a', 'b'],
+  (file) => agent('读 ' + file, { label: '读者-' + file }),
+  (read, file) => agent('审 ' + file, { label: '审者-' + file, phase: '审' }),
+)
+return { status: 'done', summary: out.join('；') }
+"#;
+
+async fn call_workflow(h: &Harness, arguments: serde_json::Value) -> String {
+    let tools = h.root.require::<Tools>(TOOLS).unwrap();
+    let call = ToolCall {
+        id: "wf".into(),
+        name: WORKFLOW_TOOL_NAME.into(),
+        arguments: arguments.to_string(),
+    };
+    tools.execute(call).await.content
+}
+
+fn resume_args(target: &str) -> serde_json::Value {
+    serde_json::json!({ "source": { "type": "resume", "resume_from_run_id": target } })
+}
+
+/// 停在半路：a 审完了，b 的审稿卡着。交回 run id。
+async fn stop_halfway(h: &Harness, script: &Script) -> String {
+    let run_id = launch(h, JS_PIPELINE, 8).await;
+    script.wait_asked("审 b").await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while wf_run(h, &run_id)
+        .unwrap()
+        .agents
+        .iter()
+        .filter(|a| a.state == "done")
+        .count()
+        < 3
+    {
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let wf = h.root.require::<Workflows>(WORKFLOWS).unwrap();
+    assert!(wf.stop(&run_id).is_some());
+    assert_eq!(wait_terminal(h, &run_id).await.status, "cancelled");
+    assert_eq!(script.take_asked(), ["审 a", "审 b", "读 a", "读 b"]);
+    script.stuck.lock().unwrap().clear();
+    run_id
+}
+
+fn labels(run: &WorkflowRunSnap) -> Vec<String> {
+    let mut labels: Vec<_> = run.agents.iter().map(|a| a.label.clone()).collect();
+    labels.sort();
+    labels
+}
+
+#[tokio::test]
+async fn a_js_script_runs_like_any_other_workflow() {
+    let script = Script::default();
+    let h = boot(Arc::new(script.clone()), TaskConfig::default()).await;
+    let run_id = launch(&h, JS_PIPELINE, 8).await;
+    let run = wait_terminal(&h, &run_id).await;
+    assert_eq!(run.status, "complete", "{run:?}");
+    assert_eq!(
+        run.result_view.as_ref().unwrap().summary.as_deref(),
+        Some("做完 审 a；做完 审 b")
+    );
+    assert_eq!(labels(&run), ["审者-a", "审者-b", "读者-a", "读者-b"]);
+    let reader = run.agents.iter().find(|a| a.label == "读者-a").unwrap();
+    assert_eq!(reader.phase.as_deref(), Some("读"));
+    assert_eq!(run.logs.as_slice(), ["开始"]);
+    assert_eq!(run.agents_used, 4);
+}
+
+#[tokio::test]
+async fn a_stopped_run_continues_with_only_the_missing_agent() {
+    let script = Script::stuck_on(&["审 b"]);
+    let h = boot(Arc::new(script.clone()), TaskConfig::default()).await;
+    h.root.require::<Sessions>(SESSIONS).unwrap().attach_disk();
+    let run_id = stop_halfway(&h, &script).await;
+    let stopped = wf_run(&h, &run_id).unwrap();
+
+    let ack = call_workflow(&h, resume_args(&run_id)).await;
+    assert!(ack.contains(&run_id), "{ack}");
+    let run = wait_terminal(&h, &run_id).await;
+    assert_eq!(run.status, "complete", "{run:?}");
+    assert_eq!(script.take_asked(), ["审 b"], "做完的不该再问一遍");
+    assert_eq!(labels(&run), ["审者-a", "审者-b", "读者-a", "读者-b"]);
+    assert!(
+        run.agents.iter().all(|a| a.state == "done"),
+        "{:?}",
+        run.agents
+    );
+    assert_eq!(run.agents_used, 4, "额度按整条 run 累计");
+    assert_eq!(run.name, stopped.name, "还是同一条，不改名");
+    assert!(run.revision > stopped.revision, "界面要认它比停下那份新");
+
+    let again = call_workflow(&h, resume_args(&run_id)).await;
+    assert!(again.contains("已经做完"), "{again}");
+}
+
+/// Dock 退出再开：进程里已经没有这条 run，只剩会话目录里的记录。
+#[tokio::test]
+async fn a_run_cut_off_by_a_restart_can_be_continued() {
+    let script = Script::stuck_on(&["审 b"]);
+    let h = boot(Arc::new(script.clone()), TaskConfig::default()).await;
+    let sessions = h.root.require::<Sessions>(SESSIONS).unwrap();
+    sessions.attach_disk();
+    let run_id = stop_halfway(&h, &script).await;
+    let kept = tempfile::tempdir().unwrap();
+    let run_dir = |s: &Sessions| {
+        s.disk_session_dir()
+            .unwrap()
+            .join("workflows")
+            .join(&run_id)
+    };
+    for file in ["run.json", "calls.jsonl", "view.json"] {
+        std::fs::copy(run_dir(&sessions).join(file), kept.path().join(file)).unwrap();
+    }
+    // 断电时还没有结局。
+    let record = std::fs::read(kept.path().join("run.json")).unwrap();
+    let mut record: serde_json::Value = serde_json::from_slice(&record).unwrap();
+    let outcome = record.as_object_mut().unwrap().remove("outcome");
+    assert_eq!(outcome.unwrap()["outcome"], "cancelled");
+    std::fs::write(kept.path().join("run.json"), record.to_string()).unwrap();
+    drop(sessions);
+    drop(h);
+
+    let h = boot(Arc::new(script.clone()), TaskConfig::default()).await;
+    let sessions = h.root.require::<Sessions>(SESSIONS).unwrap();
+    sessions.attach_disk();
+    std::fs::create_dir_all(run_dir(&sessions)).unwrap();
+    for file in ["run.json", "calls.jsonl", "view.json"] {
+        std::fs::copy(kept.path().join(file), run_dir(&sessions).join(file)).unwrap();
+    }
+    assert!(wf_run(&h, &run_id).is_none(), "新进程里没有它");
+    // 界面照记录画：做完的还在，说得出为什么停、能接着跑，还挂在原来那次调用上。
+    let workflows = h.root.require::<Workflows>(WORKFLOWS).unwrap();
+    let session = sessions.existing_session_dir().unwrap();
+    let saved = workflows.saved_runs(&session, "main").remove(0);
+    assert_eq!((saved.run_id.as_str(), saved.resumable), (&*run_id, true));
+    assert_eq!(saved.tool_call_id.as_deref(), Some("wf"));
+    let why = saved.pause_message.as_deref().unwrap();
+    assert!(why.contains("Dock 退出"), "{why}");
+    let done = saved.agents.iter().filter(|a| a.state == "done").count();
+    assert_eq!(done, 3, "{:?}", saved.agents);
+    assert!(saved.agents.iter().all(|a| a.state != "running"));
+    assert_eq!(saved.phases[0].0, "读");
+    // 终端和桌面端同时开着：别的 Dock 正在跑它（锁在它手上），这边不许再跑一份。
+    let lock = std::fs::File::create(run_dir(&sessions).join("lock")).unwrap();
+    lock.try_lock().unwrap();
+    let elsewhere = workflows.saved_runs(&session, "main").remove(0);
+    assert!(!elsewhere.resumable);
+    let refused = call_workflow(&h, resume_args("js-probe")).await;
+    for said in [elsewhere.pause_message.as_deref().unwrap(), &refused] {
+        assert!(said.contains("另一个 Dock"), "{said}");
+    }
+    drop(lock);
+    // 用户记得的是名字，不是 id。
+    let ack = call_workflow(&h, resume_args("js-probe")).await;
+    assert!(ack.contains(&run_id), "{ack}");
+    let run = wait_terminal(&h, &run_id).await;
+    assert_eq!(run.status, "complete", "{run:?}");
+    assert_eq!(script.take_asked(), ["审 b"]);
+    assert!(run.revision > saved.revision, "界面要认它比停下那份新");
+    assert!(
+        workflows.saved_runs(&session, "main").is_empty(),
+        "进程里有了就不重复"
+    );
+}
+
+/// 跑完的重启后也画得出来：结果在记录里。
+#[tokio::test]
+async fn a_finished_run_is_still_shown_after_a_restart() {
+    let h = boot(Arc::new(Script::default()), TaskConfig::default()).await;
+    let sessions = h.root.require::<Sessions>(SESSIONS).unwrap();
+    sessions.attach_disk();
+    let run_id = launch(&h, JS_PIPELINE, 8).await;
+    let live = wait_terminal(&h, &run_id).await;
+    let workflows = h.root.require::<Workflows>(WORKFLOWS).unwrap();
+    let session = sessions.existing_session_dir().unwrap();
+    assert!(workflows.saved_runs(&session, "main").is_empty());
+    // Dock 没重启，会话关了又开：换了一页，也要看得到。
+    let reopened = workflows.saved_runs(&session, "main#7").remove(0);
+    assert_eq!(
+        (reopened.page.as_str(), &*reopened.run_id),
+        ("main#7", &*run_id)
+    );
+    // 换一个 run id 就当进程里没有它。
+    let dir = session.join("workflows");
+    let moved = dir.join("wf_moved");
+    std::fs::rename(dir.join(&run_id), &moved).unwrap();
+    let record = std::fs::read_to_string(moved.join("run.json")).unwrap();
+    std::fs::write(
+        moved.join("run.json"),
+        record.replace(run_id.as_str(), "wf_moved"),
+    )
+    .unwrap();
+
+    let saved = workflows.saved_runs(&session, "main").remove(0);
+    assert_eq!(saved.status, "complete");
+    assert_eq!(saved.result_view, live.result_view);
+    assert_eq!(saved.tokens_used, 4 * TOKENS_PER_CALL);
+    assert!(!saved.resumable, "做完的不用接着跑");
+}
+
+/// token 到了上限：在跑的做完、存下，不再起新的；说「接着跑」就是再给一份。
+#[tokio::test]
+async fn a_run_stops_to_ask_at_its_token_cap() {
+    let script = Script::default();
+    let h = boot(Arc::new(script.clone()), TaskConfig::default()).await;
+    h.root.require::<Sessions>(SESSIONS).unwrap().attach_disk();
+    let source = "export const meta = { name: 'cap', description: 'd' }\n\
+                  await parallel(['a', 'b'].map((x) => ({ prompt: x })))\n\
+                  const left = (await budget()).tokens.remaining\n\
+                  await agent('c')\nawait agent('d')\nreturn `剩 ${left}`";
+    let ack = call_workflow(
+        &h,
+        serde_json::json!({
+            "source": { "type": "script", "script": source },
+            "token_budget": 2 * TOKENS_PER_CALL,
+        }),
+    )
+    .await;
+    let ack: serde_json::Value = serde_json::from_str(&ack).unwrap();
+    let run_id = ack["run_id"].as_str().unwrap().to_string();
+    let run = wait_terminal(&h, &run_id).await;
+    assert_eq!(run.status, "budget_paused", "{run:?}");
+    let why = run.pause_message.as_deref().unwrap();
+    assert!(why.contains("token") && why.contains("上限"), "{why}");
+    assert_eq!(run.tokens_used, 2 * TOKENS_PER_CALL);
+    assert!(run.resumable);
+    assert_eq!(script.take_asked(), ["a", "b"]);
+
+    // 给得比已经用掉的还少，接不了，说清楚。
+    let mut small = resume_args(&run_id);
+    small["token_budget"] = TOKENS_PER_CALL.into();
+    let refused = call_workflow(&h, small).await;
+    assert!(refused.contains("不够接着跑"), "{refused}");
+
+    let workflows = h.root.require::<Workflows>(WORKFLOWS).unwrap();
+    let resumed = workflows.resume(h.root.clone(), &run_id).await;
+    assert_eq!(resumed.as_deref(), Ok(run_id.as_str()));
+    let run = wait_terminal(&h, &run_id).await;
+    assert_eq!(run.status, "complete", "{run:?}");
+    assert_eq!(run.token_budget, 4 * TOKENS_PER_CALL, "再给一倍");
+    assert_eq!(run.tokens_used, 4 * TOKENS_PER_CALL, "几趟加起来算");
+    assert_eq!(script.take_asked(), ["c", "d"]);
+}
+
+#[tokio::test]
+async fn a_run_out_of_budget_continues_with_a_bigger_one() {
+    let script = Script::default();
+    let h = boot(Arc::new(script.clone()), TaskConfig::default()).await;
+    h.root.require::<Sessions>(SESSIONS).unwrap().attach_disk();
+    let run_id = launch(&h, JS_PIPELINE, 3).await;
+    let run = wait_terminal(&h, &run_id).await;
+    assert_eq!(run.status, "budget_paused");
+    assert_eq!(script.take_asked().len(), 3);
+    call_workflow(&h, resume_args(&run_id)).await;
+    let run = wait_terminal(&h, &run_id).await;
+    assert_eq!(run.status, "complete", "{run:?}");
+    assert_eq!(run.agent_budget, 6, "没说给多少就再给一倍");
+    assert_eq!(script.take_asked().len(), 1);
+}
+
+#[tokio::test]
+async fn what_cannot_be_continued_says_why() {
+    let script = Script::stuck_on(&["审 b"]);
+    let h = boot(Arc::new(script.clone()), TaskConfig::default()).await;
+    let memory_only = call_workflow(&h, resume_args("wf_x")).await;
+    assert!(memory_only.contains("不落盘"), "{memory_only}");
+    h.root.require::<Sessions>(SESSIONS).unwrap().attach_disk();
+    let run_id = launch(&h, JS_PIPELINE, 8).await;
+    script.wait_asked("审 b").await;
+    let running = call_workflow(&h, resume_args(&run_id)).await;
+    assert!(running.contains("还在跑"), "{running}");
+    let unknown = call_workflow(&h, resume_args("wf_x")).await;
+    assert!(unknown.contains(&run_id), "说出能接的那条：{unknown}");
+    h.root
+        .require::<Workflows>(WORKFLOWS)
+        .unwrap()
+        .stop(&run_id);
+    wait_terminal(&h, &run_id).await;
+}
+
+/// 角色文件里写了模型：派它的时候没点名就用它的，点了名听点名的，写错的退回会话的模型。
+#[tokio::test]
+async fn a_role_can_name_its_own_model() {
+    let script = Script::default();
+    let h = boot(Arc::new(script), TaskConfig::default()).await;
+    std::fs::write(
+        h._home.path().join("dock-home").join("config.toml"),
+        "[model.cheap]\napi_base_url = \"http://127.0.0.1:9/v1\"\n\
+         [model.strong]\napi_base_url = \"http://127.0.0.1:9/v1\"\n",
+    )
+    .unwrap();
+    use_custom_preset(&h, "models", &["scout", "typo"]);
+    let agents = h._home.path().join("models").join("agents");
+    for (role, model) in [("scout", "cheap"), ("typo", "chaep")] {
+        std::fs::write(
+            agents.join(format!("{role}.yml")),
+            format!("name: {role}\npersona: p\nmodel: {model}\neffort: low\n"),
+        )
+        .unwrap();
+    }
+    h.root
+        .require::<AgentPresets>(AGENT_PRESETS)
+        .unwrap()
+        .resync();
+    let run_id = launch(
+        &h,
+        "export const meta = { name: 'models', description: 'd' }\n\
+         await agent('一', { role: 'scout' })\n\
+         await agent('二', { role: 'scout', model: 'strong' })\n\
+         await agent('三', { role: 'typo' })",
+        8,
+    )
+    .await;
+    let run = wait_terminal(&h, &run_id).await;
+    assert_eq!(run.status, "complete", "{run:?}");
+    let sub = h
+        .root
+        .require::<dock_spine::Subagents>(dock_spine::SUBAGENTS)
+        .unwrap();
+    let used: Vec<_> = run
+        .agents_in_order()
+        .iter()
+        .map(|row| {
+            let snap = sub
+                .list()
+                .into_iter()
+                .find(|s| s.id == row.agent_id)
+                .unwrap();
+            (snap.model, snap.effort)
+        })
+        .collect();
+    assert_eq!(used[0], (Some("cheap".into()), Some("low".into())));
+    assert_eq!(used[1].0.as_deref(), Some("strong"));
+    assert_ne!(
+        used[1].1.as_deref(),
+        Some("low"),
+        "强度是给角色自己那个模型的"
+    );
+    assert_ne!(used[2].0.as_deref(), Some("chaep"));
+}
+
+/// 每个任务第一次问都回限流（说 `retry_in` 之后再来，默认一秒），第二次才回答。
+#[derive(Clone, Default)]
+struct Throttled {
+    seen: Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>>,
+    retry_in: Option<&'static str>,
+}
+
+impl Sampler for Throttled {
+    fn sample<'a>(
+        &'a self,
+        request: PromptRequest,
+        _on_delta: Box<dyn FnMut(StreamDelta) + Send + 'a>,
+    ) -> BoxFuture<'a, LlmOutput> {
+        Box::pin(async move {
+            // 接着做时最后一句是「接着做完」，任务还在它自己的对话开头。
+            let asked: Vec<String> = request
+                .history
+                .iter()
+                .filter_map(|e| match e {
+                    LogEvent::User(text) => Some(text.text.clone()),
+                    _ => None,
+                })
+                .collect();
+            let task = asked[0].lines().nth(2).unwrap_or_default().to_string();
+            let mut seen = self.seen.lock().unwrap();
+            let turns = seen.entry(task.clone()).or_default();
+            turns.push(asked.last().cloned().unwrap_or_default());
+            if turns.len() == 1 {
+                let after = self.retry_in.unwrap_or("1s");
+                return LlmOutput {
+                    error: Some(format!("rate_limit_exceeded: Please try again in {after}.")),
+                    ..LlmOutput::default()
+                };
+            }
+            LlmOutput {
+                text: format!("做完 {task}"),
+                ..LlmOutput::default()
+            }
+        })
+    }
+}
+
+/// 回归：真模型跑评审时 13 个质疑者有 5 个撞上「每分钟次数」的限流，两秒多就放弃了，
+/// 它们查的那几条（包括一处 SQL 注入）成了「未定论」。
+#[tokio::test]
+async fn a_rate_limited_agent_waits_and_picks_up_where_it_stopped() {
+    let sampler = Throttled::default();
+    let h = boot(Arc::new(sampler.clone()), TaskConfig::default()).await;
+    let run_id = launch(
+        &h,
+        "export const meta = { name: 'busy', description: 'd' }\n\
+         return await parallel(['a', 'b', 'c'].map((x) => ({ prompt: '查 ' + x, label: x })))",
+        3,
+    )
+    .await;
+    let run = wait_terminal(&h, &run_id).await;
+    assert_eq!(run.status, "complete", "{run:?}");
+    assert_eq!(
+        run.result_summary.as_deref(),
+        Some("做完 查 a\n做完 查 b\n做完 查 c")
+    );
+    assert!(run.agents.iter().all(|a| a.state == "done"), "{run:?}");
+    assert_eq!(run.agents_used, 3, "等一等不多扣额度");
+    let waits = run.logs.iter().filter(|l| l.contains("被限流，歇")).count();
+    assert_eq!(waits, 1, "一起撞上只说一次：{:?}", run.logs);
+    let seen = sampler.seen.lock().unwrap();
+    assert_eq!(seen.len(), 3);
+    assert!(
+        seen.values()
+            .all(|turns| turns.len() == 2 && turns[1].contains("接着做完")),
+        "接着原来的对话做，不是重头再来：{seen:?}"
+    );
+}
+
+/// 两个假模型：`cheap` 和 `strong`。
+fn write_models(h: &Harness) {
+    let entry = |id: &str| format!("[model.{id}]\napi_base_url = \"http://127.0.0.1:9/v1\"\n");
+    std::fs::write(
+        h._home.path().join("dock-home").join("config.toml"),
+        [entry("cheap"), entry("strong")].concat(),
+    )
+    .unwrap();
+}
+
+/// 每一行 agent 实际用的模型，按脚本派它们的先后。
+fn models_used(h: &Harness, run: &WorkflowRunSnap) -> Vec<Option<String>> {
+    let sub = h
+        .root
+        .require::<dock_spine::Subagents>(dock_spine::SUBAGENTS)
+        .unwrap();
+    run.agents_in_order()
+        .iter()
+        .map(|row| {
+            let all = sub.list();
+            all.iter()
+                .find(|s| s.id == row.agent_id)
+                .and_then(|s| s.model.clone())
+        })
+        .collect()
+}
+
+/// 给了备用模型的，被限流就换下一个接着做，不干等。
+#[tokio::test]
+async fn a_rate_limited_agent_moves_on_to_its_next_model() {
+    let sampler = Throttled::default();
+    let h = boot(Arc::new(sampler.clone()), TaskConfig::default()).await;
+    write_models(&h);
+    let run_id = launch(
+        &h,
+        "export const meta = { name: 'swap', description: 'd' }\n\
+         return await agent('查 a', { title: '查 a', model: ['cheap', 'strong'] })",
+        2,
+    )
+    .await;
+    let run = wait_terminal(&h, &run_id).await;
+    assert_eq!(run.result_summary.as_deref(), Some("做完 查 a"), "{run:?}");
+    assert_eq!(models_used(&h, &run), [Some("strong".into())]);
+    assert_eq!(run.logs.as_slice(), ["cheap 被限流，查 a 换 strong 接着做"]);
+    assert!(
+        run.elapsed_ms < 900,
+        "有备用的不用等满限流要求的一秒：{}",
+        run.elapsed_ms
+    );
+}
+
+/// 回归：上游要等很久（超过自己愿意等的）时直接算失败，备用模型一次都没用上。
+/// 模型名两头带空格的也照样认得。
+#[tokio::test]
+async fn a_long_rate_limit_still_moves_on_to_the_next_model() {
+    let sampler = Throttled {
+        retry_in: Some("20 minutes"),
+        ..Throttled::default()
+    };
+    let h = boot(Arc::new(sampler), TaskConfig::default()).await;
+    write_models(&h);
+    let run_id = launch(
+        &h,
+        "export const meta = { name: 'swap', description: 'd' }\n\
+         return await agent('查 a', { title: '查 a', model: ['cheap', ' strong '] })",
+        2,
+    )
+    .await;
+    let run = wait_terminal(&h, &run_id).await;
+    assert_eq!(run.result_summary.as_deref(), Some("做完 查 a"), "{run:?}");
+    assert_eq!(models_used(&h, &run), [Some("strong".into())]);
+}
+
+/// 起 run 时给的模型是没点名的那些的默认；接着跑时能换，只影响还没做的。
+#[tokio::test]
+async fn a_run_has_a_default_model_that_can_change_on_resume() {
+    let script = Script::stuck_on(&["审 b"]);
+    let h = boot(Arc::new(script.clone()), TaskConfig::default()).await;
+    write_models(&h);
+    h.root.require::<Sessions>(SESSIONS).unwrap().attach_disk();
+    let source = "export const meta = { name: 'pick', description: 'd' }\n\
+                  const a = await agent('读 a')\nreturn await agent('审 b')";
+    let ack = call_workflow(
+        &h,
+        serde_json::json!({ "source": { "type": "script", "script": source }, "model": "cheap" }),
+    )
+    .await;
+    let ack: serde_json::Value = serde_json::from_str(&ack).unwrap();
+    let run_id = ack["run_id"].as_str().unwrap().to_string();
+    script.wait_asked("审 b").await;
+    let running = wf_run(&h, &run_id).unwrap();
+    assert_eq!(
+        models_used(&h, &running),
+        [Some("cheap".into()), Some("cheap".into())]
+    );
+    h.root
+        .require::<Workflows>(WORKFLOWS)
+        .unwrap()
+        .stop(&run_id);
+    wait_terminal(&h, &run_id).await;
+    script.take_asked();
+    script.stuck.lock().unwrap().clear();
+
+    let mut args = resume_args(&run_id);
+    args["model"] = "strong".into();
+    call_workflow(&h, args).await;
+    let run = wait_terminal(&h, &run_id).await;
+    assert_eq!(run.status, "complete", "{run:?}");
+    assert_eq!(script.take_asked(), ["审 b"], "换模型不会让做完的重来");
+    assert_eq!(models_used(&h, &run)[1].as_deref(), Some("strong"));
+}
+
+/// 主模型看得到有哪些可选，写错了当场说，不悄悄换成会话的模型跑完。
+#[tokio::test]
+async fn an_unknown_model_is_an_error_that_lists_the_choices() {
+    let h = boot(Arc::new(Script::default()), TaskConfig::default()).await;
+    write_models(&h);
+    let run_id = launch(
+        &h,
+        "export const meta = { name: 'typo', description: 'd' }\n\
+         return await agent('一', { model: 'chaep' })",
+        2,
+    )
+    .await;
+    let run = wait_terminal(&h, &run_id).await;
+    assert_eq!(run.status, "failed");
+    let why = run.pause_message.unwrap();
+    assert!(
+        why.contains("chaep") && why.contains("cheap、strong"),
+        "{why}"
+    );
+
+    let whole = call_workflow(
+        &h,
+        serde_json::json!({ "source": { "type": "script", "script": JS_PIPELINE }, "model": "chaep" }),
+    )
+    .await;
+    assert!(whole.contains("cheap、strong"), "{whole}");
+}
+
+/// `task` 派子代理也能点名；fork 出来的不行，说清楚怎么办。
+#[tokio::test]
+async fn task_can_name_a_model_for_one_child() {
+    let h = boot(Arc::new(Script::default()), TaskConfig::default()).await;
+    write_models(&h);
+    let tools = h.root.require::<Tools>(TOOLS).unwrap();
+    let task = |extra: serde_json::Value| {
+        let mut args = serde_json::json!({
+            "prompt": "读 a", "description": "读", "subagent_type": "explore",
+            "run_in_background": false,
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            args[key] = value.clone();
+        }
+        let call = ToolCall {
+            id: "t".into(),
+            name: "task".into(),
+            arguments: args.to_string(),
+        };
+        let tools = tools.clone();
+        async move { tools.execute(call).await.content }
+    };
+    let done = task(serde_json::json!({ "model": "strong" })).await;
+    assert!(done.contains("做完 读 a"), "{done}");
+    let sub = h
+        .root
+        .require::<dock_spine::Subagents>(dock_spine::SUBAGENTS)
+        .unwrap();
+    assert_eq!(sub.list()[0].model.as_deref(), Some("strong"));
+
+    let typo = task(serde_json::json!({ "model": "storng" })).await;
+    assert!(typo.contains("cheap、strong"), "{typo}");
+    let forked = task(serde_json::json!({ "model": "strong", "context": "fork" })).await;
+    assert!(forked.contains("context: \"empty\""), "{forked}");
+}
+
+/// 技能里的例子是模型照抄的底子：每一份都要能冒烟通过。
+#[test]
+fn the_examples_in_the_skill_run() {
+    let doc = include_str!("../src/tools/skills/builtin/dock-harness/references/workflows-js.md");
+    let examples: Vec<&str> = doc
+        .split("```js\n")
+        .skip(1)
+        .filter_map(|rest| rest.split("```").next())
+        .filter(|code| code.starts_with("export const meta"))
+        .collect();
+    assert_eq!(examples.len(), 2);
+    for script in examples {
+        for args in [None, Some(serde_json::json!({}))] {
+            dock_spine::check_workflow_script(script, args, None)
+                .unwrap_or_else(|e| panic!("{e}\n{script}"));
+        }
+    }
 }

@@ -3,8 +3,8 @@
 // - 跑完：结果放最前面，过程收在「看过程」里。
 // 分步在 dock-core 的 workflowSteps；它会做什么（流程图）在右侧面板 FlowPanel。
 //
-// run 只在 Dock 内存里（`workflow/updated` / `workflow/list`）：找不到（Dock 重启过、旧会话、
-// `validate_only`）就不画，工具卡本身还在。
+// run 从 `workflow/updated` / `workflow/list` 来，Dock 重启后也在；找不到（`validate_only`、
+// 存记录之前的旧会话）就不画，工具卡本身还在。没做完的能「接着跑」。
 
 import { useState, type ReactNode } from "react";
 import { ChevronRight, CircleAlert, CircleCheck, CircleX, Square, Workflow } from "lucide-react";
@@ -97,6 +97,7 @@ function RunCard({ run, threadId }: { run: WorkflowRun; threadId: string }) {
         <div className="mt-2 flex flex-col gap-2 pl-9">
           <Result run={run} threadId={threadId} steps={steps} />
           <Actions run={run} threadId={threadId}>
+            {run.resumable && <Resume run={run} threadId={threadId} />}
             {walked > 0 && (
               <button type="button" onClick={toggle} className="text-[#636366] hover:text-ink hover:underline">
                 {expanded ? "收起过程" : `看过程：${walked} 步${run.agents.length ? `，${run.agents.length} 个子代理` : ""}`}
@@ -179,6 +180,11 @@ function Steps({ run, steps, threadId, now }: { run: WorkflowRun; steps: Workflo
       {passed.length > 0 && <Line mark={<Dot />}>跳过了：{names(passed)}</Line>}
       {ahead.length > 0 && <Line mark={<Dot />}>接下来：{names(ahead)}</Line>}
       {missed.length > 0 && <Line mark={<Dot />}>没走到：{names(missed)}</Line>}
+      {run.tokensUsed > 0 && (
+        <Line mark={null}>
+          用了 {tokenText(run.tokensUsed)} token，上限 {tokenText(run.tokenBudget)}
+        </Line>
+      )}
     </div>
   );
 }
@@ -390,6 +396,30 @@ function Findings({ review, run }: { review: CodeReview; run: WorkflowRun }) {
         )}
       </div>
     </>
+  );
+}
+
+/** 337 万、8200。 */
+const tokenText = (n: number) => (n < 10_000 ? String(n) : `${Math.round(n / 10_000)} 万`);
+
+/** 做完的子代理直接用存下的结果，只补没做的。 */
+function Resume({ run, threadId }: { run: WorkflowRun; threadId: string }) {
+  const store = useDockStore();
+  const [asking, setAsking] = useState(false);
+  const done = run.agents.filter((a) => a.status === "completed").length;
+  return (
+    <button
+      type="button"
+      disabled={asking}
+      title={`${done ? `做完的 ${done} 个子代理直接用存下的结果，` : ""}只补没做的${run.outOfBudget ? "；上限再给一倍" : ""}`}
+      onClick={() => {
+        setAsking(true);
+        void store.resumeWorkflow(threadId, run.runId).finally(() => setAsking(false));
+      }}
+      className="font-medium text-accent hover:underline disabled:opacity-50"
+    >
+      {asking ? "正在接上…" : run.outOfBudget ? "再给一倍，接着跑" : "接着跑"}
+    </button>
   );
 }
 

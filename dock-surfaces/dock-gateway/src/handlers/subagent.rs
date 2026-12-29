@@ -121,7 +121,7 @@ fn role_for(
 }
 
 /// 线程的落盘会话目录：开着的页问它的会话；关着的按名册找。
-fn session_dir(gateway: &GatewayHandle, thread_id: &str) -> Option<PathBuf> {
+pub(crate) fn session_dir(gateway: &GatewayHandle, thread_id: &str) -> Option<PathBuf> {
     if let Ok(page) = threads::resolve(gateway, thread_id) {
         return page.ctx.get::<Sessions>(SESSIONS)?.existing_session_dir();
     }

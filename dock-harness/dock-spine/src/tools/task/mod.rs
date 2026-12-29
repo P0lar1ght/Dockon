@@ -37,6 +37,7 @@ mod coordinator_state;
 pub mod detach;
 mod execute;
 pub(crate) mod format;
+pub(crate) mod models;
 mod preview;
 mod runner;
 mod store;
@@ -642,7 +643,10 @@ fn roster_body(exec: &Context) -> Option<String> {
     if hint.is_empty() {
         return None;
     }
-    Some(format!("{ROSTER_MARKER}\n{hint}\n</system-reminder>"))
+    let models = models::roster_section().unwrap_or_default();
+    Some(format!(
+        "{ROSTER_MARKER}\n{hint}\n{models}\n</system-reminder>"
+    ))
 }
 
 /// `host.view("roster")`：`body`（名册，含角色说明与写路径；`null` = 不适用）、`marker`。

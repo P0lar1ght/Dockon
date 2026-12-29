@@ -31,12 +31,12 @@ dock-infra/        基础设施：隔离、存储、观测、模型网关；不�
 dock-harness/      Harness：agent 循环 + 提示词 / 上下文工程 + 工具包；具体有哪几个 harness 由预设 YAML 决定
   dock-spine/      Agent 循环、工具、MCP、会话、预设；install_app 挂整棵产品树
                    src 按 agent / session / llm / prompt / tools / host 分层
-  dock-scripting/  Rhai 脚本分析：读语法树抽工作流流程图、插件登记的工具，不执行脚本；不含插件
+  dock-scripting/  Rhai 插件脚本分析：读语法树抽登记的工具，不执行脚本；不含插件
   dock-lsp/        LSP 客户端引擎（按项目根起 language server、诊断、请求）；接成 `lsp` 工具的是 spine 的 tools/lsp.rs
   dock-web/        联网引擎：取网页、搜网页（多个来源自动切换）、SSRF 策略；不含插件，spine 的 tools/web.rs 接成 `web_fetch` / `web_search`
   dock-mcp/        MCP 客户端引擎：协议、stdio / HTTP / SSE 传输、OAuth、elicitation、tools/call；不含插件，spine 的 tools/mcp 接成 `mcp-client`
 dock-orchestration/  Orchestrator + Triggers：多会话控制面（派单、跨会话调度、触发），提供机制，策略用 Rhai 写；跨会话的能力都在这层，入口谁驱动都行（模型工具 / 插件宿主 / 事件）；只作用于本会话的 task / fork / 子代理属 Harness（见 docs/ARCHITECTURE.md「分层」）
-  dock-workflow/   Rhai 工作流引擎（派生自 grok-build xai-workflow，Apache-2.0，见其 README）；不含插件，宿主在 spine 的 tools/workflow
+  dock-workflow/   JS 工作流引擎（QuickJS；派生自 grok-build xai-workflow，Apache-2.0，见其 README）；不含插件，宿主在 spine 的 tools/workflow
   dock-triggers/   定时任务引擎：interval / cron / at / watch / 文件变化 / 手动触发，落盘 schedules.json；不含插件，spine 的 tools/cron.rs 挂成 `"cron"`，`/loop` 与 scheduler 工具在 tools/sched
   dock-orchestrator/ 跨会话的能力：多会话原语（起会话、发消息、列 / 停会话树、并发排队）+ Rhai `host.session_*`（经 spine 的 `"rhaiExtensions"` 扩展点）+ 模型工具 `project_task`；插件 crate，依赖 spine，由 dock-cli 挂
 dock-integrations/ 集成：独立进程的 MCP 服务，任何 MCP 宿主都能接；Dock 经 `dock mcp <名>` 拉起、按 MCP 接进来（spine 不链接它们）

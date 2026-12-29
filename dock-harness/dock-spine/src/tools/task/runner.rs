@@ -202,7 +202,7 @@ fn isolate_child(
     typ: &str,
     self_identity: bool,
     fork: &Option<super::types::ForkSeed>,
-    preset: &AgentPreset,
+    read_only: bool,
 ) {
     use crate::session::spawn_plan::{self, SpawnKind, SpawnPlan};
     let space = crate::session::cwd::session_space(parent);
@@ -225,7 +225,7 @@ fn isolate_child(
             context: fork
                 .as_ref()
                 .map_or(crate::session::lineage::Seed::Empty, |f| f.context),
-            read_only: preset.read_only,
+            read_only,
             cwd: cwd.clone(),
             git,
             isolate: false,
@@ -297,7 +297,7 @@ impl Drop for ChildServices {
 async fn run_dock_child(
     parent: Context,
     store: ChildStore,
-    run: ChildRunRequest<DockChildControl>,
+    mut run: ChildRunRequest<DockChildControl>,
 ) -> ChildRunOutput {
     let wall = Instant::now();
     let id = run.request.id.clone();
@@ -342,6 +342,14 @@ async fn run_dock_child(
             false,
         );
     };
+
+    // 角色文件里写的模型。fork 出来的沿用来源冻结的请求头，换了模型前缀就全白付，不套。
+    if let (None, Some(def)) = (&fork, &def) {
+        def.fill_model(
+            &mut run.request.runtime_overrides.llm,
+            crate::agent::presets::is_agent_model,
+        );
+    }
 
     let resume = run
         .request
@@ -575,7 +583,8 @@ async fn run_dock_child(
             &typ,
             self_identity,
             &fork,
-            &preset,
+            // 角色本来只读，或这次委派只许它读，都算。
+            preset.read_only || cap_mode == Some(CapabilityMode::ReadOnly),
         );
     }
     // 它能做到哪一档：只读角色就是只读，否则按工具集算，再压上这次委派的收窄。它叫醒
@@ -774,6 +783,7 @@ async fn drive_child(
             &id,
             crate::prompt::context_usage::usage_from(&base, sessions.as_deref()),
         );
+        let mut turn_tokens = 0;
         if let (Some(child_s), Some(parent_s)) = (
             child.get::<Sessions>(SESSIONS),
             parent.get::<Sessions>(SESSIONS),
@@ -786,6 +796,7 @@ async fn drive_child(
             if cancelled.load(Ordering::Relaxed) && delta.totals.model_calls > 0 {
                 delta.mark_incomplete();
             }
+            turn_tokens = delta.totals.input_tokens + delta.totals.output_tokens;
             parent_s.fold_subagent_ledger(&delta);
             folded = child_ledger;
         }
@@ -865,6 +876,7 @@ async fn drive_child(
                 subagent_id: id.clone(),
                 child_session_id: id.clone(),
                 duration_ms,
+                total_tokens_used: turn_tokens,
                 ..Default::default()
             },
         };

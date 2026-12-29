@@ -201,7 +201,7 @@ disabled = ["~/.dock/skills/release-notes"]   # 技能目录，绝对路径或 ~
 
 ## Workflow
 
-Rhai 脚本目录（同名不覆盖已有）：内置 → `{cwd}/.dock/workflows/<name>.rhai`
+JS 脚本目录（同名不覆盖已有）：内置 → `{cwd}/.dock/workflows/<name>.js`
 → `~/.dock/workflows/`。`/<工作流名> [参数]` 直接执行，不经模型。
 
 ## Agent 预设

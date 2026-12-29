@@ -264,8 +264,9 @@ pub use tools::tool_images::{
 };
 pub use tools::web::{tool_web, web_fetch_params};
 pub use tools::workflow::{
-    check_workflow_script, extra_tool_slash_arguments, tool_workflow, workflow_catalog,
-    workflow_command, workflow_command_arguments, workflow_slash_arguments, WorkflowAgentRow,
-    WorkflowCatalogEntry, WorkflowChanged, WorkflowCheck, WorkflowInfo, WorkflowPhaseRun,
-    WorkflowResultView, WorkflowRunSnap, Workflows, WORKFLOW_TOOL_NAME,
+    check_workflow_script, extra_tool_slash_arguments, is_workflow_script, tool_workflow,
+    workflow_catalog, workflow_command, workflow_command_arguments, workflow_outline,
+    workflow_slash_arguments, WorkflowAgentRow, WorkflowCatalogEntry, WorkflowChanged,
+    WorkflowCheck, WorkflowInfo, WorkflowPhaseRun, WorkflowResultView, WorkflowRunSnap, Workflows,
+    WORKFLOW_TOOL_NAME,
 };

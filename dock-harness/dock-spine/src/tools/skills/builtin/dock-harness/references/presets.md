@@ -183,6 +183,7 @@ shared_state:
 | `read_only` | `true` = 只读角色：bash 只放行只读命令，别的都问用户 |
 | `listings` | `true` = 带技能 / 工作流目录（默认不带，省上下文） |
 | `keep_alive` | `true` = 空闲 15 分钟也不回收（观察者一类） |
+| `model` / `effort` | 这个角色用的模型（`config.toml` 里的 id）和推理强度。不写就跟派它的会话；fork 出来的不套用 |
 
 - 技能、MCP 服务、插件、hooks 的范围、分组、共享状态跟着所属预设走，子代理文件里不写。
 - 要它能回报就给 `send_message`；在组里要互发也靠它。

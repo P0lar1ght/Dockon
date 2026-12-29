@@ -89,7 +89,7 @@ else
 fi
 say "DOCK_HOME：$HOME_DIR"
 if [ -n "$BIN" ]; then
-    say "Dock 二进制：$BIN（$("$BIN" --version 2>/dev/null || echo 版本未知)）"
+    say "Dock 二进制：${BIN}（$("$BIN" --version 2>/dev/null || echo 版本未知)）"
 else
     say "Dock 二进制：找不到（没有 \$DOCK_BIN，PATH 上也没有 dock）——check.sh 用不了"
 fi
@@ -103,8 +103,8 @@ list_dirs "$PROJECT/.dock/presets"
 say ""
 say "## 工作流（/<名字> 运行）"
 say "    内置：deep-research code-review"
-list_files "$HOME_DIR/workflows" rhai
-list_files "$PROJECT/.dock/workflows" rhai
+list_files "$HOME_DIR/workflows" js
+list_files "$PROJECT/.dock/workflows" js
 
 say ""
 say "## 插件（项目级覆盖同名用户级）"

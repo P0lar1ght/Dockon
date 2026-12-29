@@ -43,8 +43,11 @@ jobs:
               - '**/*.rs'
               # Seatbelt 规则是 include_str! 进 dock-sandbox 的，只改它也要跑。
               - '**/*.sbpl'
-              # 内置插件 / 工作流的 .rhai 也是 include_str! 进二进制的，测试 fixture 也是 .rhai。
+              # 内置插件的 .rhai 也是 include_str! 进二进制的，测试 fixture 也是 .rhai。
               - '**/*.rhai'
+              # 内置工作流和引擎的垫片是 .js，同样 include_str! 进二进制。
+              - 'dock-harness/**/*.js'
+              - 'dock-orchestration/**/*.js'
               - '**/Cargo.toml'
               - 'Cargo.lock'
               - 'rust-toolchain*'

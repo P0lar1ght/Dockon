@@ -244,7 +244,7 @@ Usage:
   dock serve --remote [--bind <addr>] [options]
   dock device add <name> | list | revoke <name|id>
   dock schedule list | run <id> [--input <text>] | pause <id> | resume <id>
-  dock check plugin <dir> [--call <tool> [<json>]] | workflow <file.rhai> [--args <json>] | preset <dir>
+  dock check plugin <dir> [--call <tool> [<json>]] | workflow <file.js> [--args <json>] | preset <dir>
   dock mcp browser
   dock mcp canvas
 

@@ -3,7 +3,7 @@ name = "dock-scripting"
 version.workspace = true
 edition = "2021"
 rust-version.workspace = true
-description = "Dock Rhai tooling: read a script's AST (workflow agent flow, plugin tool registrations) without running it"
+description = "Dock Rhai tooling: read a plugin script's AST (tool registrations) without running it"
 license = "Apache-2.0"
 
 [dependencies]

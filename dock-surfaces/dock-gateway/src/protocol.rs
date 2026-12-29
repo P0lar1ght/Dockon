@@ -391,10 +391,12 @@ pub const WORKFLOW_LIST: &str = "workflow/list";
 pub const WORKFLOW_CATALOG: &str = "workflow/catalog";
 /// 一条 run 启动时那份脚本的流程图（同 `rhai/outline` 的结果）。只认起它的那一页。
 pub const WORKFLOW_OUTLINE: &str = "workflow/outline";
-/// 用 Rhai 语法树看一份脚本：`meta`、流程图节点和 register_tool 登记。不需要开会话。
+/// 看一份脚本：工作流给 `meta` 和流程图节点，插件给 register_tool 登记。不需要开会话。
 pub const RHAI_OUTLINE: &str = "rhai/outline";
 /// 停下一条在跑的 run（连同它派的子代理）。
 pub const WORKFLOW_STOP: &str = "workflow/stop";
+/// 接着跑一条没做完的 run，不经模型；做完的子代理直接用存下的结果。
+pub const WORKFLOW_RESUME: &str = "workflow/resume";
 
 pub const BROWSER_VIEW_OPEN: &str = "browser/view/open";
 pub const BROWSER_VIEW_INPUT: &str = "browser/view/input";
