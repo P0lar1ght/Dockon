@@ -184,6 +184,32 @@ fn options_reach_the_host_under_their_engine_names() {
 }
 
 #[test]
+fn a_list_of_models_is_the_first_one_plus_spares() {
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let slot = got.clone();
+    let (outcome, _) = run_with(
+        Setup::default(),
+        "await agent('a', { model: ['x', 'y', 'z'] })\nawait agent('b', { model: 'x' })\n\
+         await agent('c', { model: [] })",
+        move |opts, reply| {
+            slot.lock()
+                .unwrap()
+                .push((opts.model, opts.fallback_models));
+            let _ = reply.send(ok("好".into()));
+        },
+    );
+    assert!(error(outcome).contains("至少要有一个"));
+    let spares = |list: &[&str]| list.iter().map(|m| m.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        *got.lock().unwrap(),
+        [
+            (Some("x".into()), spares(&["y", "z"])),
+            (Some("x".into()), spares(&[]))
+        ]
+    );
+}
+
+#[test]
 fn without_a_schema_a_json_looking_answer_is_still_text() {
     let (outcome, _) = run_with(
         Setup::default(),

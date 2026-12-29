@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use dock_workflow::{
-    extract_meta, run_workflow, validate_script_with_agent_budget, History, WorkflowMeta,
-    WorkflowOutcome, WorkflowRunParams,
+    extract_meta, run_workflow, validate_script_with_agent_budget, History, ScriptLang,
+    WorkflowMeta, WorkflowOutcome, WorkflowRunParams,
 };
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -495,6 +495,7 @@ fn fresh_launch(
         args: input.args.clone().unwrap_or_else(|| serde_json::json!({})),
         agent_budget: input.agent_budget.unwrap_or(DEFAULT_AGENT_BUDGET),
         scratch: scratch_dir(&run_id),
+        model: input.model.clone(),
         builtin: matches!(resolved.source, super::registry::WorkflowSource::Builtin),
         status: "active".into(),
         resumes: 0,
@@ -514,7 +515,7 @@ fn fresh_launch(
 async fn resume_launch(
     state: &WorkflowState,
     needle: &str,
-    agent_budget: Option<u64>,
+    input: &WorkflowToolInput,
     session: Option<&std::path::Path>,
 ) -> Result<Launch, String> {
     let session = session.ok_or("这个会话不落盘，断掉的 run 没有留下记录，接不上")?;
@@ -523,7 +524,8 @@ async fn resume_launch(
     let history = History::load(&record.script, record.calls_path(session))
         .map_err(|e| format!("读不了上次的记录：{e}"))?;
     let meta = extract_meta(&record.script).map_err(|e| e.to_string())?;
-    record.agent_budget = agent_budget.unwrap_or(record.agent_budget);
+    record.agent_budget = input.agent_budget.unwrap_or(record.agent_budget);
+    record.model = input.model.clone().or(record.model);
     record.status = "active".into();
     record.resumes += 1;
     Ok(Launch {
@@ -573,6 +575,18 @@ async fn handle_launch(
         return;
     }
 
+    if let Some(detail) = input
+        .model
+        .as_deref()
+        .and_then(|model| crate::tools::task::models::check(model).err())
+    {
+        let _ = ack.send(WorkflowLaunchAck::Rejected {
+            code: "workflow_invalid_input",
+            detail,
+        });
+        return;
+    }
+
     let session = ctx
         .get::<Sessions>(SESSIONS)
         .and_then(|sessions| sessions.disk_session_dir());
@@ -585,14 +599,7 @@ async fn handle_launch(
             resolve_by_path(std::path::Path::new(script_path), &cwd, None).map_err(resolve_detail)
         }
         WorkflowSource::Resume { resume_from_run_id } => {
-            match resume_launch(
-                &state,
-                resume_from_run_id,
-                input.agent_budget,
-                session.as_deref(),
-            )
-            .await
-            {
+            match resume_launch(&state, resume_from_run_id, &input, session.as_deref()).await {
                 Ok(launch) => run_launch(state, ctx, launch, session, tool_call_id, ack).await,
                 Err(detail) => {
                     let _ = ack.send(WorkflowLaunchAck::Rejected {
@@ -740,6 +747,8 @@ async fn run_launch(
         agent_budget: record.agent_budget,
         max_concurrent_agents: host::max_concurrent_agents(configured),
         scratch: record.scratch.clone(),
+        model: record.model.clone(),
+        strict_model: ScriptLang::of(&record.script) == ScriptLang::Js,
     };
     // 守卫放在任务里：host 崩了也算收完，不然接着跑要干等到超时。
     let closing = closed.drop_guard();
@@ -907,7 +916,7 @@ fn notify_done(ctx: &cordis::Context, state: &Arc<WorkflowState>, run_id: &str, 
     let summary = if resumable {
         format!(
             "{summary}\n\n做完的子代理结果都存着。用户要接着跑时：workflow 的 source 传 \
-             {{\"type\":\"resume\",\"resume_from_run_id\":\"{run_id}\"}}（额度用完的要传更大的 agent_budget）。\
+             {{\"type\":\"resume\",\"resume_from_run_id\":\"{run_id}\"}}（额度用完的传更大的 agent_budget，被限流的可以传 model 换一个）。\
              没让接着跑就别自己接。"
         )
     } else {

@@ -12,6 +12,9 @@ pub struct AgentOpts {
     pub title: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    /// 前一个被限流时依次换上的模型（JS 里 `model` 写成一串）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback_models: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     #[serde(default)]

@@ -52,6 +52,12 @@
       if (Object.hasOwn(out, name)) throw new TypeError(`agent() 的 role 和 agentType 是一回事，只写一个`);
       out[name] = value;
     }
+    if (Array.isArray(out.model)) {
+      const [first, ...rest] = out.model;
+      if (!first) throw new TypeError("agent() 的 model 写成一串时至少要有一个");
+      out.model = first;
+      out.fallback_models = rest;
+    }
     return out;
   };
 

@@ -8,6 +8,7 @@
 //! 并发同理：`admission.rs` 对 workflow owner 的子代理直接放行（"follow the
 //! run's own pool"），那个 pool 就是这里的 [`WorkflowHost::slots`]。
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -135,6 +136,10 @@ pub(super) struct WorkflowHostParams {
     /// 这次 run 同时在跑的子代理上限；更宽的 fan-out 按到达顺序排队。
     pub max_concurrent_agents: usize,
     pub scratch: PathBuf,
+    /// 没点名模型的 agent 用哪个（起 run 时给的）。
+    pub model: Option<String>,
+    /// JS 脚本点错模型名直接报错；Rhai 照旧退回会话的模型（老脚本里写着别家的名字）。
+    pub strict_model: bool,
 }
 
 /// 一次 `agent()` 调用在契约循环里要带的全部状态。
@@ -149,6 +154,8 @@ struct ContractRun {
     capability_mode: Option<CapabilityMode>,
     /// `agent(model:/effort:/max_output_tokens:)`。空 = 跟父会话的模型走。
     llm: ModelOverride,
+    /// 限流时依次换上的模型。
+    fallback_models: Vec<String>,
 }
 
 pub(super) struct WorkflowHost {
@@ -162,8 +169,8 @@ pub(super) struct WorkflowHost {
     /// 收到过几次 `SpawnAgent`：按请求到的先后给子代理编号。
     dispatched: std::sync::atomic::AtomicU64,
     slots: tokio::sync::Semaphore,
-    /// 限流时整条 run 一起歇到什么时候：别人还在歇，新的就别去撞。
-    calm_until: Mutex<Option<Instant>>,
+    /// 被限流的模型各自歇到什么时候：别人还在歇，用同一个模型的新人就别去撞。
+    calm_until: Mutex<HashMap<String, Instant>>,
 }
 
 /// 这次失败是不是上游限流；是的话该歇多久。`None` = 不是限流，或者要等得太久。
@@ -203,7 +210,7 @@ pub(super) async fn run(
         agent_runs: Mutex::new(0),
         dispatched: Default::default(),
         slots,
-        calm_until: Mutex::new(None),
+        calm_until: Mutex::default(),
     });
     let cancelled = loop {
         tokio::select! {
@@ -476,11 +483,12 @@ impl WorkflowHost {
         }
     }
 
-    /// 有人刚被限流：等到说好的时刻再往下。取消优先。
-    async fn wait_calm(&self) -> Result<(), HostError> {
+    /// 用同一个模型的刚被限流：等到说好的时刻再往下。取消优先。
+    async fn wait_calm(&self, model: &Option<String>) -> Result<(), HostError> {
+        let model = model.clone().unwrap_or_default();
         loop {
-            let Some(until) = (*self.calm_until.lock().unwrap()).filter(|at| *at > Instant::now())
-            else {
+            let until = self.calm_until.lock().unwrap().get(&model).copied();
+            let Some(until) = until.filter(|at| *at > Instant::now()) else {
                 return Ok(());
             };
             tokio::select! {
@@ -491,19 +499,19 @@ impl WorkflowHost {
         }
     }
 
-    /// 被限流了：整条 run 歇到 `wait` 之后，并在进度里说一声（几个一起撞上只说一次）。
-    fn calm_down(&self, wait: std::time::Duration) {
-        let until = Instant::now() + wait;
-        {
+    /// 被限流了：用这个模型的都歇到 `wait` 之后，并在进度里说一声（几个一起撞上只说一次）。
+    fn calm_down(&self, model: &Option<String>, wait: std::time::Duration) {
+        let (now, until) = (Instant::now(), Instant::now() + wait);
+        let before = {
             let mut calm = self.calm_until.lock().unwrap();
-            let already = calm.is_some_and(|at| at > Instant::now());
-            *calm = Some(calm.map_or(until, |at| at.max(until)));
-            if already {
-                return;
-            }
+            let at = calm.entry(model.clone().unwrap_or_default()).or_insert(now);
+            std::mem::replace(at, until.max(*at))
+        };
+        if before <= now {
+            let name = model.as_deref().unwrap_or("会话的模型");
+            let message = format!("{name} 被限流，歇 {} 秒再接着做", wait.as_secs().max(1));
+            self.patch(|snap| push_log(snap, message));
         }
-        let message = format!("上游限流，歇 {} 秒再接着做", wait.as_secs().max(1));
-        self.patch(|snap| push_log(snap, message));
     }
 
     async fn spawn_agent(&self, order: u64, opts: AgentOpts) -> Result<AgentResult, HostError> {
@@ -542,7 +550,7 @@ impl WorkflowHost {
                 ))
             })?),
         };
-        let llm = self.llm_override(&opts);
+        let llm = self.llm_override(&opts)?;
         // dock 的子代理没有独立 worktree，也不继承父会话上下文，`resume_from` 归
         // 契约重试自己管。悄悄吞掉会让脚本以为自己隔离过了，至少记一条。
         if opts.isolation_worktree || opts.fork_context || opts.resume_from.is_some() {
@@ -555,7 +563,7 @@ impl WorkflowHost {
         // 先占位再记 running：排队中的子代理不该显示成在跑。整个契约循环共用
         // 一个位子，重试不额外占并发。
         let _slot = self.acquire_agent_slot().await?;
-        self.wait_calm().await?;
+        self.wait_calm(&llm.model).await?;
         let first_id = uuid::Uuid::now_v7().to_string();
         let row = self.agent_started(order, &first_id, &label, title, opts.phase.clone());
         self.patch(|snap| snap.agents_running = snap.agents_running.saturating_add(1));
@@ -572,6 +580,7 @@ impl WorkflowHost {
                         subagent_type,
                         capability_mode,
                         llm,
+                        fallback_models: opts.fallback_models.clone(),
                     },
                     validator.as_ref(),
                 );
@@ -634,12 +643,23 @@ impl WorkflowHost {
     /// 脚本 API 写的，脚本里那个名字大概率是 grok 的模型；照单全收只会把这个
     /// 孩子打到一个解析不出端点的 id 上，收到 404 比忽略它糟得多。认不出来的
     /// 就退回父会话的模型，并记一条 warn 说清楚是哪一个。
-    fn llm_override(&self, opts: &AgentOpts) -> ModelOverride {
-        llm_override_from(
+    ///
+    /// JS 脚本不走这条退路：主模型看得到有哪些模型可选，写错了就该当场知道。
+    fn llm_override(&self, opts: &AgentOpts) -> Result<ModelOverride, HostError> {
+        if self.params.strict_model {
+            for model in opts.model.iter().chain(&opts.fallback_models) {
+                crate::tools::task::models::check(model.trim()).map_err(HostError::Failed)?;
+            }
+        }
+        let mut llm = llm_override_from(
             opts,
             &self.params.run_id,
             crate::agent::presets::is_agent_model,
-        )
+        );
+        if llm.model.is_none() {
+            llm.model = self.params.model.clone();
+        }
+        Ok(llm)
     }
 
     fn current_phase(&self) -> Option<String> {
@@ -841,8 +861,10 @@ impl WorkflowHost {
             description,
             subagent_type,
             capability_mode,
-            llm,
+            mut llm,
+            fallback_models,
         } = run;
+        let mut spare_models = fallback_models.into_iter();
         let started = Instant::now();
         let mut attempts: u32 = 0;
         let mut throttled: u32 = 0;
@@ -889,12 +911,21 @@ impl WorkflowHost {
                 .then(|| throttle_wait(result.error.as_deref(), throttled))
                 .flatten()
             {
-                throttled += 1;
                 // 不算契约重试，也不占真实调用的上限：它没做错什么，只是没排上。
                 attempts -= 1;
                 self.unbump_agent_runs();
-                self.calm_down(wait);
-                self.wait_calm().await?;
+                if let Some(next) = spare_models.next() {
+                    // 有备用的就不等了。强度是给原来那个模型的，不带过去。
+                    let from = llm.model.as_deref().unwrap_or("会话的模型");
+                    let message = format!("{from} 被限流，{description} 换 {next} 接着做");
+                    self.patch(|snap| push_log(snap, message));
+                    llm.model = Some(next);
+                    llm.effort = None;
+                } else {
+                    throttled += 1;
+                    self.calm_down(&llm.model, wait);
+                }
+                self.wait_calm(&llm.model).await?;
                 // 从它自己断掉的地方接着做，读过的文件、想过的都还在。
                 resume_from = Some(result.child_session_id.clone());
                 next_prompt =
@@ -1248,12 +1279,14 @@ mod tests {
                 agent_budget,
                 max_concurrent_agents: 1,
                 scratch,
+                model: None,
+                strict_model: true,
             },
             used: Mutex::new(0),
             dispatched: Default::default(),
             agent_runs: Mutex::new(0),
             slots: tokio::sync::Semaphore::new(1),
-            calm_until: Mutex::new(None),
+            calm_until: Mutex::default(),
         }
     }
 

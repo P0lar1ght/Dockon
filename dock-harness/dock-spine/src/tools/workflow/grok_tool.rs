@@ -56,6 +56,12 @@ pub struct WorkflowToolInput {
         description = "Run a path-specific smoke check without launching: validate metadata, compile the full script, and execute the single path selected by the supplied args and canned host results. It does not exercise every branch or prove live tools and agent outputs work."
     )]
     pub validate_only: bool,
+
+    #[serde(default)]
+    #[schemars(
+        description = "Model id for every agent in this run whose agent() call does not name one. On resume it applies to the agents still to run."
+    )]
+    pub model: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -69,6 +75,8 @@ struct WorkflowToolInputWire {
     args: Option<serde_json::Value>,
     #[serde(default)]
     validate_only: bool,
+    #[serde(default)]
+    model: Option<String>,
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
@@ -135,6 +143,7 @@ impl<'de> serde::Deserialize<'de> for WorkflowToolInput {
             agent_budget: wire.agent_budget,
             args: wire.args.and_then(args_from_value),
             validate_only: wire.validate_only,
+            model: nonblank(wire.model).map(|m| m.trim().to_string()),
         })
     }
 }

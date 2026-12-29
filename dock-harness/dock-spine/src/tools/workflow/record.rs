@@ -22,6 +22,9 @@ pub(super) struct RunRecord {
     pub args: serde_json::Value,
     pub agent_budget: u64,
     pub scratch: PathBuf,
+    /// 没点名模型的 agent 用哪个。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     #[serde(default)]
     pub builtin: bool,
     /// 同快照的 `status`；`active` 而进程里没有它 = Dock 没等它跑完就退出了。
@@ -109,6 +112,7 @@ mod tests {
             args: serde_json::Value::Null,
             agent_budget: 1,
             scratch: PathBuf::new(),
+            model: None,
             builtin: false,
             status: status.into(),
             resumes: 0,

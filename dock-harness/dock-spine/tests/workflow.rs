@@ -1973,7 +1973,7 @@ async fn a_rate_limited_agent_waits_and_picks_up_where_it_stopped() {
     );
     assert!(run.agents.iter().all(|a| a.state == "done"), "{run:?}");
     assert_eq!(run.agents_used, 3, "等一等不多扣额度");
-    let waits = run.logs.iter().filter(|l| l.contains("上游限流")).count();
+    let waits = run.logs.iter().filter(|l| l.contains("被限流，歇")).count();
     assert_eq!(waits, 1, "一起撞上只说一次：{:?}", run.logs);
     let seen = sampler.0.lock().unwrap();
     assert_eq!(seen.len(), 3);
@@ -1982,6 +1982,160 @@ async fn a_rate_limited_agent_waits_and_picks_up_where_it_stopped() {
             .all(|turns| turns.len() == 2 && turns[1].contains("接着做完")),
         "接着原来的对话做，不是重头再来：{seen:?}"
     );
+}
+
+/// 两个假模型：`cheap` 和 `strong`。
+fn write_models(h: &Harness) {
+    let entry = |id: &str| format!("[model.{id}]\napi_base_url = \"http://127.0.0.1:9/v1\"\n");
+    std::fs::write(
+        h._home.path().join("dock-home").join("config.toml"),
+        [entry("cheap"), entry("strong")].concat(),
+    )
+    .unwrap();
+}
+
+/// 每一行 agent 实际用的模型，按脚本派它们的先后。
+fn models_used(h: &Harness, run: &WorkflowRunSnap) -> Vec<Option<String>> {
+    let sub = h
+        .root
+        .require::<dock_spine::Subagents>(dock_spine::SUBAGENTS)
+        .unwrap();
+    run.agents_in_order()
+        .iter()
+        .map(|row| {
+            let all = sub.list();
+            all.iter()
+                .find(|s| s.id == row.agent_id)
+                .and_then(|s| s.model.clone())
+        })
+        .collect()
+}
+
+/// 给了备用模型的，被限流就换下一个接着做，不干等。
+#[tokio::test]
+async fn a_rate_limited_agent_moves_on_to_its_next_model() {
+    let sampler = Throttled::default();
+    let h = boot(Arc::new(sampler.clone()), TaskConfig::default()).await;
+    write_models(&h);
+    let run_id = launch(
+        &h,
+        "export const meta = { name: 'swap', description: 'd' }\n\
+         return await agent('查 a', { title: '查 a', model: ['cheap', 'strong'] })",
+        2,
+    )
+    .await;
+    let run = wait_terminal(&h, &run_id).await;
+    assert_eq!(run.result_summary.as_deref(), Some("做完 查 a"), "{run:?}");
+    assert_eq!(models_used(&h, &run), [Some("strong".into())]);
+    assert_eq!(run.logs.as_slice(), ["cheap 被限流，查 a 换 strong 接着做"]);
+    assert!(
+        run.elapsed_ms < 900,
+        "有备用的不用等满限流要求的一秒：{}",
+        run.elapsed_ms
+    );
+}
+
+/// 起 run 时给的模型是没点名的那些的默认；接着跑时能换，只影响还没做的。
+#[tokio::test]
+async fn a_run_has_a_default_model_that_can_change_on_resume() {
+    let script = Script::stuck_on(&["审 b"]);
+    let h = boot(Arc::new(script.clone()), TaskConfig::default()).await;
+    write_models(&h);
+    h.root.require::<Sessions>(SESSIONS).unwrap().attach_disk();
+    let source = "export const meta = { name: 'pick', description: 'd' }\n\
+                  const a = await agent('读 a')\nreturn await agent('审 b')";
+    let ack = call_workflow(
+        &h,
+        serde_json::json!({ "source": { "type": "script", "script": source }, "model": "cheap" }),
+    )
+    .await;
+    let ack: serde_json::Value = serde_json::from_str(&ack).unwrap();
+    let run_id = ack["run_id"].as_str().unwrap().to_string();
+    script.wait_asked("审 b").await;
+    let running = wf_run(&h, &run_id).unwrap();
+    assert_eq!(
+        models_used(&h, &running),
+        [Some("cheap".into()), Some("cheap".into())]
+    );
+    h.root
+        .require::<Workflows>(WORKFLOWS)
+        .unwrap()
+        .stop(&run_id);
+    wait_terminal(&h, &run_id).await;
+    script.take_asked();
+    script.stuck.lock().unwrap().clear();
+
+    let mut args = resume_args(&run_id);
+    args["model"] = "strong".into();
+    call_workflow(&h, args).await;
+    let run = wait_terminal(&h, &run_id).await;
+    assert_eq!(run.status, "complete", "{run:?}");
+    assert_eq!(script.take_asked(), ["审 b"], "换模型不会让做完的重来");
+    assert_eq!(models_used(&h, &run)[1].as_deref(), Some("strong"));
+}
+
+/// 主模型看得到有哪些可选，写错了当场说，不悄悄换成会话的模型跑完。
+#[tokio::test]
+async fn an_unknown_model_is_an_error_that_lists_the_choices() {
+    let h = boot(Arc::new(Script::default()), TaskConfig::default()).await;
+    write_models(&h);
+    let run_id = launch(
+        &h,
+        "export const meta = { name: 'typo', description: 'd' }\n\
+         return await agent('一', { model: 'chaep' })",
+        2,
+    )
+    .await;
+    let run = wait_terminal(&h, &run_id).await;
+    assert_eq!(run.status, "failed");
+    let why = run.pause_message.unwrap();
+    assert!(
+        why.contains("chaep") && why.contains("cheap、strong"),
+        "{why}"
+    );
+
+    let whole = call_workflow(
+        &h,
+        serde_json::json!({ "source": { "type": "script", "script": JS_PIPELINE }, "model": "chaep" }),
+    )
+    .await;
+    assert!(whole.contains("cheap、strong"), "{whole}");
+}
+
+/// `task` 派子代理也能点名；fork 出来的不行，说清楚怎么办。
+#[tokio::test]
+async fn task_can_name_a_model_for_one_child() {
+    let h = boot(Arc::new(Script::default()), TaskConfig::default()).await;
+    write_models(&h);
+    let tools = h.root.require::<Tools>(TOOLS).unwrap();
+    let task = |extra: serde_json::Value| {
+        let mut args = serde_json::json!({
+            "prompt": "读 a", "description": "读", "subagent_type": "explore",
+            "run_in_background": false,
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            args[key] = value.clone();
+        }
+        let call = ToolCall {
+            id: "t".into(),
+            name: "task".into(),
+            arguments: args.to_string(),
+        };
+        let tools = tools.clone();
+        async move { tools.execute(call).await.content }
+    };
+    let done = task(serde_json::json!({ "model": "strong" })).await;
+    assert!(done.contains("做完 读 a"), "{done}");
+    let sub = h
+        .root
+        .require::<dock_spine::Subagents>(dock_spine::SUBAGENTS)
+        .unwrap();
+    assert_eq!(sub.list()[0].model.as_deref(), Some("strong"));
+
+    let typo = task(serde_json::json!({ "model": "storng" })).await;
+    assert!(typo.contains("cheap、strong"), "{typo}");
+    let forked = task(serde_json::json!({ "model": "strong", "context": "fork" })).await;
+    assert!(forked.contains("context: \"empty\""), "{forked}");
 }
 
 /// 技能里的例子是模型照抄的底子：每一份都要能冒烟通过。
