@@ -618,12 +618,12 @@ mod tests {
                 true,
                 ToolNotificationHandle::noop(),
             ))));
-        // 参数不全直接回，不等它看完。
+        // 参数不全直接回，不等它看完。这时它一直没看完，去等的话会等满上限。
         let from = std::time::Instant::now();
         let bad = serde_json::json!({ "operation": "hover", "file_path": file });
         let bad = serde_json::from_value(bad).unwrap();
         assert!(adapter.dispatch(&bad).await.text.contains("Required"));
-        assert!(from.elapsed() < std::time::Duration::from_millis(300));
+        assert!(from.elapsed() < LOADING_LIMIT, "{:?}", from.elapsed());
 
         let from = std::time::Instant::now();
         tokio::spawn({
