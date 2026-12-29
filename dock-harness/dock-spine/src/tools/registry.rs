@@ -60,6 +60,18 @@ fn capability_denies(exec: &Context, name: &str) -> bool {
     }
 }
 
+/// 这一页叫不动 `name` 时回给模型的话。名单里有、只是只读收掉了的写文件工具，说清是只读，
+/// 不让它去改预设的工具集。
+fn blocked_message(exec: &Context, name: &str) -> &'static str {
+    let listed = exec
+        .get::<AgentPresets>(AGENT_PRESETS)
+        .is_none_or(|p| p.allows(name));
+    if listed && crate::tools::read_only::edit_tool_offered(exec, name) == Some(false) {
+        return crate::tools::read_only::EDIT_DENIED;
+    }
+    blocked_tool_message()
+}
+
 /// Context of the agent currently running (child isolate when nested) — set
 /// around tool execution and around the `agent/step-start` waterfall.
 ///
@@ -639,8 +651,8 @@ impl Tools {
                 &arguments,
                 ToolResult {
                     call_id: call.id,
+                    content: blocked_message(exec, &call.name).into(),
                     name: call.name,
-                    content: blocked_tool_message().into(),
                     is_error: true,
                     ..Default::default()
                 },
@@ -691,7 +703,7 @@ impl Tools {
                 ToolResult {
                     call_id: call.id,
                     name: pre.name().to_string(),
-                    content: blocked_tool_message().into(),
+                    content: blocked_message(exec, pre.name()).into(),
                     is_error: true,
                     ..Default::default()
                 },

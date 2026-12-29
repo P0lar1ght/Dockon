@@ -3381,22 +3381,55 @@ async fn call_task(h: &Harness, role: &str) -> dock_spine::ToolResult {
         .await
 }
 
-/// 只读往下传：只读的 agent 派出去的也只读，派一个能写的绕不开。
+/// 先写一个文件，再把工具结果和收到的任务原样当正文交回。
+struct WriteThenTell;
+
+impl Sampler for WriteThenTell {
+    fn sample<'a>(
+        &'a self,
+        request: PromptRequest,
+        _on_delta: Box<dyn FnMut(StreamDelta) + Send + 'a>,
+    ) -> BoxFuture<'a, LlmOutput> {
+        Box::pin(async move {
+            let mut out = LlmOutput::default();
+            match request.history.last() {
+                Some(LogEvent::ToolExecute { content, .. }) => {
+                    out.text = format!("写的结果：{content}\n{}", last_user(&request.history));
+                }
+                _ => {
+                    out.tool_calls = vec![ToolCall {
+                        id: "w".into(),
+                        name: "write_file".into(),
+                        arguments: r#"{"target_file":"x.rs","contents":"改了"}"#.into(),
+                    }];
+                }
+            }
+            out
+        })
+    }
+}
+
+/// 只读往下传：只读的 agent 派出去的也只读，派一个能写的绕不开——告诉了它，它硬写也被拒。
 ///
-/// 回归：以前只看角色自己标没标，`general-purpose` 这样的照样拿到写文件工具。
+/// 回归：以前只看角色自己标没标，`general-purpose` 这样的照样能写。
 #[tokio::test]
 async fn what_a_read_only_agent_delegates_to_is_read_only_too() {
-    let h = boot(Arc::new(LastUser)).await;
-    let read_only = "read_only: true\ntools: [read_file, task]\n";
+    let h = boot(Arc::new(WriteThenTell)).await;
     let writer = "name: 写手\ntools: [read_file, write_file, send_message]\n";
-    solo_mode(&h, read_only, writer);
+    solo_mode(&h, "read_only: true\ntools: [read_file, task]\n", writer);
     let out = call_task(&h, "r").await;
     assert!(out.content.contains("这次只许读"), "{}", out.content);
+    assert!(
+        out.content.contains("写的结果：只读模式"),
+        "{}",
+        out.content
+    );
 
-    // 派它的能写，它就照自己的定义来。
+    // 派它的能写，它就照自己的定义来（这里的假工具表原样回显参数）。
     solo_mode(&h, "tools: [read_file, task]\n", writer);
     let out = call_task(&h, "r").await;
     assert!(!out.content.contains("只许读"), "{}", out.content);
+    assert!(out.content.contains("写的结果：{"), "{}", out.content);
 }
 
 /// 角色文件写坏了：说清错在哪，不派；改预设别处时不拿空的盖掉它；改好了就能派。

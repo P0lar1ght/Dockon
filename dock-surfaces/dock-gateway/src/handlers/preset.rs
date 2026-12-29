@@ -463,11 +463,20 @@ fn parse_edit(body: &Value, existing: Option<&AgentPreset>) -> Result<PresetEdit
             ));
         }
         let old = existing_role(&role);
-        // 文件写坏的那个：客户端原样带回来（`error` 还在）就是没动它，留着让人改文件；
-        // 不带 `error` 是重写一份。
-        if let Some(broken) = old.filter(|d| d.broken.is_some() && a["error"].is_string()) {
-            agents.push((role, broken.clone()));
-            continue;
+        // 文件写坏的那个：明说 `error: null` 才是重写一份；原样带回来、或老客户端没这个字段，
+        // 都留着原文件让人改。照着它新建的没有原文件可留，拒——不能变成一个不受限的空角色。
+        match old.filter(|d| d.broken.is_some()) {
+            Some(broken) if a.get("error") != Some(&Value::Null) => {
+                agents.push((role, broken.clone()));
+                continue;
+            }
+            None if a["error"].is_string() => {
+                return Err(RpcError::app(
+                    "invalid_params",
+                    format!("子代理 {role} 的文件写坏了，先改好，或去掉它再建"),
+                ));
+            }
+            _ => {}
         }
         let def = AgentPreset {
             name: text(a, "name"),

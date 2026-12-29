@@ -611,18 +611,16 @@ impl WorkflowHost {
             return Ok(requested.unwrap_or("general-purpose").to_string());
         };
         let roster: Vec<String> = presets.current_roster().keys().cloned().collect();
-        if roster.is_empty() {
+        let Some(chosen) = requested
+            .map(str::to_string)
+            .or_else(|| presets.default_role())
+        else {
             return Err(HostError::Failed(format!(
                 "当前 Agent 预设「{}」没有子代理角色，工作流的 agent() 派不了活。\
                  给它加一个角色（{}/<角色>.yml，比如 general-purpose），或换一个有子代理的预设。",
                 presets.current_id(),
                 presets.workspace_agents_dir()
             )));
-        }
-        let chosen = match requested {
-            Some(t) => t.to_string(),
-            None if roster.iter().any(|r| r == "general-purpose") => "general-purpose".into(),
-            None => roster[0].clone(),
         };
         if let Some(reason) = presets.broken_role(&chosen) {
             return Err(HostError::Failed(crate::tools::task::broken_role(
@@ -632,10 +630,14 @@ impl WorkflowHost {
             )));
         }
         if !roster.contains(&chosen) {
-            return Err(HostError::Failed(format!(
-                "当前 Agent 预设「{}」没有子代理角色 {chosen}；可用：{}",
-                presets.current_id(),
+            let available = if roster.is_empty() {
+                "（一个都没有）".to_string()
+            } else {
                 roster.join("、")
+            };
+            return Err(HostError::Failed(format!(
+                "当前 Agent 预设「{}」没有子代理角色 {chosen}；可用：{available}",
+                presets.current_id(),
             )));
         }
         Ok(chosen)

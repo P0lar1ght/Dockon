@@ -570,14 +570,9 @@ async fn detach(
 }
 
 fn default_type(ctx: &cordis::Context) -> String {
-    let Some(presets) = ctx.get::<AgentPresets>(AGENT_PRESETS) else {
-        return String::new();
-    };
-    let roster = presets.current_roster();
-    if roster.contains_key("general-purpose") {
-        return "general-purpose".into();
-    }
-    roster.keys().next().cloned().unwrap_or_default()
+    ctx.get::<AgentPresets>(AGENT_PRESETS)
+        .and_then(|p| p.default_role())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

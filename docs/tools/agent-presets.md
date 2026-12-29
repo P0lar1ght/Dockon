@@ -21,7 +21,8 @@
 - 只在一头起作用的键（写在另一头 `dock check preset` 会提醒）：
   - 当主会话时：`order` `icon` `starters` `teams` `shared_state` `subagents`（后三项说的是它派出去的那一整组，角色总是跟着派它的走）。
   - 被派出去时：`listings` `keep_alive` `model` `effort`。
-- 被派出去的没写 `on_demand_tools` / `skills` / `mcp_servers` / `plugins` / `hooks`，就跟派它的走（`AgentPreset::inherit_scope`）；写了用自己的。
+- 被派出去的没写 `on_demand_tools` / `skills` / `mcp_servers` / `plugins` / `hooks`，就跟派它的走（`AgentPreset::inherit_scope`）；写了用自己的，**可以比派它的宽**（派它的 `hooks: false`，角色写 `hooks: true` 就跑）：
+  这几项管的是带上什么，不是权限。只往下收窄的是只读和能力档位。
 - 跟位置有关的规矩由 Dock 加，不写进定义：
   - 第几层记在 agent 自己那份 `agentPresets` 上（`AgentPresets::depth`，主会话 0）。到了 `subagents.max_depth` 工具表里没有 `task`；
     被派出去的没有 `workflow`（`AgentPresets::offers`）。`self` 分出来的照抄父会话的工具表，看得见，调了被拒。
@@ -40,8 +41,8 @@
 
 - `agent.yml` 写坏：这个预设选不了，报出原因。
 - `agents/<id>.yml` 写坏：这个角色派不出去（`task` / 工作流都说清错在哪），不列进 `subagent_type`；别的角色照常。
-  不会当成空角色跑——那样 `read_only` 没了，工具也不限了。
-- 改预设的别处时写坏的角色文件原样留着；桌面端的名册上标红，点「重写」才会换掉它。
+  不会当成空角色跑——那样 `read_only` 没了，工具也不限了。读不出来的（没权限、不是 UTF-8）一样算写坏，不拿下层同名的顶上。
+- 改预设的别处时写坏的角色文件原样留着；桌面端的名册上标红，点「重写」才会换掉它。改名、复制整个预设、照着它新建都会被拒。
 
 ### 按需工具（`on_demand_tools`）
 

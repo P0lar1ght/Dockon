@@ -235,7 +235,7 @@ MCP 服务器向用户要信息（表单 / URL）。网关把提问投影成 `el
 - `preset/get`：列表那几项，外加 `name` / `order` / `persona` / `replacePrompt`。
 - `tools`：`null` = 全部已注册工具，`[]` = 不用工具，数组 = 允许名单。
 - `agents[]`：`id` / `name` / `description` / `persona` / `tools` / `replacePrompt` / `listings` / `readOnly` / `keepAlive`；`error` 是角色文件写坏的原因（好的是 `null`）。
-  保存时带着 `error` 原样传回 = 没动它，Dock 留着原文件；`error` 为 `null` = 重写。
+  保存时原样传回、或不带 `error` = 没动它，Dock 留着原文件；`error: null` = 重写。`preset/create` 里带着 `error` 的角色会被拒。
 - `skills` / `mcpServers` / `plugins`：`null` = 全部，数组 = 名单（能力 `presetScopes`）。
 - `hooks`：`null` = 默认（跑），`false` = 不跑。
 - `starters`：开场示例（最多 6 条，每条 ≤300 字）；`preset/list` 每项也带。

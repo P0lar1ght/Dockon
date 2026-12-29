@@ -3374,6 +3374,26 @@ async fn a_broken_role_file_survives_saving_the_rest_of_the_preset() {
     let agent = std::fs::read_to_string(dir.join("agent.yml")).unwrap();
     assert!(agent.contains("只改了说明"), "{agent}");
 
+    // 不认识 `error` 的老客户端整份写回，也不能把它盖掉。
+    let mut old_client = draft.clone();
+    old_client["agents"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("error");
+    let saved = rpc
+        .call(
+            "preset/update",
+            json!({ "id": "brokenrole", "preset": old_client }),
+        )
+        .await;
+    assert!(saved.get("error").is_none(), "{saved}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+
+    // 照着它新建（桌面端「照已有的预设」）：写坏的那个不能变成一个不受限的空角色。
+    let copy = rpc.call("preset/create", json!({ "preset": draft })).await;
+    let refused = copy["error"]["message"].as_str().expect("该拒");
+    assert!(refused.contains("写坏了"), "{refused}");
+
     draft["agents"][0]["error"] = Value::Null;
     draft["agents"][0]["tools"] = json!(["read_file"]);
     let saved = rpc

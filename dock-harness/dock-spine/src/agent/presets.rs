@@ -646,6 +646,7 @@ impl AgentPresets {
                 if base.broken.is_some() {
                     return Err("损坏的预设不能当底子".into());
                 }
+                roles_intact(&base)?;
                 base
             }
             None => AgentPreset {
@@ -772,6 +773,7 @@ impl AgentPresets {
         if preset.broken.is_some() {
             return Err("损坏的预设不能复制".into());
         }
+        roles_intact(&preset)?;
         let origin = persist_origin(&inner);
         let id = mint_id(&inner, origin)?;
         preset.id = id.clone();
@@ -1021,6 +1023,7 @@ impl AgentPresets {
         }
         let id_changed = from != to_id;
         self.mutate(mode_id, |preset| {
+            editable_role(preset, from)?;
             if id_changed {
                 if preset.agents.contains_key(to_id) {
                     return Err(format!("子代理 id 已存在: {to_id}"));
@@ -1273,6 +1276,17 @@ impl AgentPresets {
         agents
     }
 
+    /// 派活没点名角色时用哪个：有 `general-purpose` 用它，否则第一个派得动的。
+    /// `general-purpose` 写坏了照样回它：派的时候会说清错在哪，不悄悄换成别的角色。
+    pub(crate) fn default_role(&self) -> Option<String> {
+        const DEFAULT: &str = "general-purpose";
+        let roster = self.current_roster();
+        if roster.contains_key(DEFAULT) || self.broken_role(DEFAULT).is_some() {
+            return Some(DEFAULT.into());
+        }
+        roster.keys().next().cloned()
+    }
+
     /// 角色 `type_id` 写坏了：错在哪。没这个角色、或它好好的是 `None`。
     pub fn broken_role(&self, type_id: &str) -> Option<String> {
         self.current().agents.get(type_id)?.broken.clone()
@@ -1470,6 +1484,17 @@ fn editable_role<'a>(preset: &'a mut AgentPreset, id: &str) -> Result<&'a mut Ag
     match &role.broken {
         Some(reason) => Err(format!("子代理 {id} 的文件写坏了，先改好文件：{reason}")),
         None => Ok(role),
+    }
+}
+
+/// 照着一份新建之前：里面有写坏的角色就拒。写坏的不落盘，抄过去就没了，分组里还留着它。
+fn roles_intact(preset: &AgentPreset) -> Result<(), String> {
+    match preset.agents.iter().find(|(_, def)| def.broken.is_some()) {
+        Some((id, _)) => Err(format!(
+            "预设「{}」的子代理 {id} 文件写坏了，先改好或去掉它再复制",
+            preset.name
+        )),
+        None => Ok(()),
     }
 }
 
@@ -1730,7 +1755,7 @@ const KEYS: &[&str] = &[
     "subagents",
 ];
 /// 写在 `agent.yml` 里现在不起作用的：只在被派出去时有用。
-const SPAWNED_ONLY_KEYS: &[&str] = &["keep_alive", "model", "effort"];
+const SPAWNED_ONLY_KEYS: &[&str] = &["listings", "keep_alive", "model", "effort"];
 /// 写在 `agents/<id>.yml` 里不起作用的：说的是主会话，或派它的那一整组。
 const MAIN_ONLY_KEYS: &[&str] = &[
     "order",
@@ -2408,11 +2433,9 @@ fn read_mode_dir(dir: &Path, id: &str, origin: PresetOrigin) -> Option<AgentPres
                 if !valid_agent_type_id(tid) {
                     continue;
                 }
-                let Ok(raw) = std::fs::read_to_string(&path) else {
-                    continue;
-                };
-                let def = parse_yaml_preset(&raw, tid, origin);
-                preset.agents.insert(tid.to_string(), def);
+                if let Some(def) = read_path_preset(&path, tid, origin) {
+                    preset.agents.insert(tid.to_string(), def);
+                }
             }
         }
     }
@@ -2428,9 +2451,19 @@ fn read_dir_preset(dir: &Path, id: &str, origin: PresetOrigin) -> Option<AgentPr
     read_path_preset(&path, id, origin)
 }
 
+/// 没有这个文件是 `None`。有却读不出来（没权限、不是 UTF-8）算写坏：当它不存在的话，下层同名
+/// 的那份会顶上来，用户以为自己的在生效。
 fn read_path_preset(path: &Path, id: &str, origin: PresetOrigin) -> Option<AgentPreset> {
-    let raw = std::fs::read_to_string(path).ok()?;
-    Some(parse_yaml_preset(&raw, id, origin))
+    match std::fs::read_to_string(path) {
+        Ok(raw) => Some(parse_yaml_preset(&raw, id, origin)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            let mut preset = AgentPreset::new(id);
+            preset.origin = origin;
+            preset.broken = Some(format!("文件读不出来：{e}"));
+            Some(preset)
+        }
+    }
 }
 
 fn migrate_legacy_toml(dir: &Path, presets: &mut IndexMap<String, AgentPreset>) -> bool {
@@ -4330,6 +4363,62 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    /// 写坏的角色文件，哪条路都不能把它弄丢、也不能变成一个不受限的空角色：改名、复制、
+    /// 照着它新建都拒，说清先改好哪个；读不出来的文件（不是 UTF-8）也算写坏。
+    #[test]
+    fn a_broken_role_is_never_lost_or_opened_up() {
+        let home = tempfile::tempdir().unwrap();
+        write_patrol(home.path());
+        let file = home.path().join("patrol").join(AGENTS_DIR).join("查.yml");
+        let broken = "name: 查\nread_only: true\ntools: read_file\n";
+        std::fs::write(&file, broken).unwrap();
+        let presets = AgentPresets::load(home.path().to_path_buf());
+        let before = presets.list().len();
+
+        for to in ["查", "查二"] {
+            let err = presets
+                .rename_subagent("patrol", "查", to, "新名字".into())
+                .unwrap_err();
+            assert!(err.contains("写坏了"), "{to}: {err}");
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+
+        let copied = presets.duplicate("patrol").unwrap_err();
+        assert!(
+            copied.contains("查") && copied.contains("写坏了"),
+            "{copied}"
+        );
+        let based = presets.create_custom("新的", None, "", Some("patrol"));
+        assert!(based.unwrap_err().contains("写坏了"));
+        assert_eq!(presets.list().len(), before);
+        let dirs = std::fs::read_dir(home.path()).unwrap().flatten();
+        let left: Vec<_> = dirs.filter(|e| e.path().is_dir()).collect();
+        assert_eq!(left.len(), 1, "不留半成品目录：{left:?}");
+
+        std::fs::write(&file, [0xff, 0xfe, 0x00]).unwrap();
+        presets.resync();
+        let patrol = presets.get("patrol").unwrap();
+        assert!(patrol.agents["查"].broken.is_some(), "{patrol:?}");
+    }
+
+    /// 没点名角色时用 `general-purpose`；它写坏了就报它，不悄悄换成别的。
+    #[test]
+    fn the_default_role_is_not_swapped_when_it_is_broken() {
+        let home = tempfile::tempdir().unwrap();
+        write_patrol(home.path());
+        let presets = AgentPresets::load(home.path().to_path_buf());
+        presets.pin("patrol").unwrap();
+        assert_eq!(
+            presets.default_role().as_deref(),
+            Some("查"),
+            "没有就用第一个"
+        );
+        let agents = home.path().join("patrol").join(AGENTS_DIR);
+        std::fs::write(agents.join("general-purpose.yml"), "tools: read_file\n").unwrap();
+        assert_eq!(presets.default_role().as_deref(), Some("general-purpose"));
+        assert!(presets.broken_role("general-purpose").is_some());
     }
 
     /// 上层的角色文件没写 `keep_alive` / `model` / `effort` 就沿用下层的：旧的一份覆盖不该
