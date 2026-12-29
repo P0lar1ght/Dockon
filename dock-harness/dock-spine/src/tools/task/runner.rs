@@ -202,7 +202,7 @@ fn isolate_child(
     typ: &str,
     self_identity: bool,
     fork: &Option<super::types::ForkSeed>,
-    preset: &AgentPreset,
+    read_only: bool,
 ) {
     use crate::session::spawn_plan::{self, SpawnKind, SpawnPlan};
     let space = crate::session::cwd::session_space(parent);
@@ -225,7 +225,7 @@ fn isolate_child(
             context: fork
                 .as_ref()
                 .map_or(crate::session::lineage::Seed::Empty, |f| f.context),
-            read_only: preset.read_only,
+            read_only,
             cwd: cwd.clone(),
             git,
             isolate: false,
@@ -583,7 +583,8 @@ async fn run_dock_child(
             &typ,
             self_identity,
             &fork,
-            &preset,
+            // 角色本来只读，或这次委派只许它读，都算。
+            preset.read_only || cap_mode == Some(CapabilityMode::ReadOnly),
         );
     }
     // 它能做到哪一档：只读角色就是只读，否则按工具集算，再压上这次委派的收窄。它叫醒

@@ -43,7 +43,7 @@ pub struct SpawnPlan {
     /// `self` 或角色名。
     pub agent: String,
     pub context: Seed,
-    /// 只读角色（探索、审查……）。
+    /// 只读：角色本来只读（探索、审查……），或这次委派只许它读。
     pub read_only: bool,
     /// 它要在哪个目录干活（默认 = 父会话的）。
     pub cwd: PathBuf,
