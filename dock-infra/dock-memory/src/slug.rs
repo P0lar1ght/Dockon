@@ -1,6 +1,6 @@
 //! Workspace directory slug: prefer `origin` org/repo + short hash, else cwd path hash.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// `{slug}-{hash8}` where slug comes from the repo name (or directory name) and
@@ -14,7 +14,9 @@ pub fn workspace_slug(cwd: &Path) -> String {
             (slugify(slug_source, 40), repo_id.clone())
         }
         None => {
-            let canonical = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+            let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+            let cwd = real(cwd);
+            let canonical = in_main_worktree(&cwd).map_or(cwd, |main| real(&main));
             let dir_name = canonical
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -31,6 +33,25 @@ pub fn workspace_slug(cwd: &Path) -> String {
     let hex = hash.to_hex();
     let hash8 = hex.get(..8).unwrap_or(&*hex);
     format!("{slug}-{hash8}")
+}
+
+/// `cwd` 在 `git worktree add` 出来的工作树里时，换算成主工作树里的同一个目录：没有远端的
+/// 仓库按路径认，不换算的话隔离出去的子代理读写的是另一份项目记忆。不在这种工作树里是 `None`。
+///
+/// 直接读 `.git` 文件，不起 `git`：每一步都会算工作区。
+fn in_main_worktree(cwd: &Path) -> Option<PathBuf> {
+    let top = cwd.ancestors().find(|dir| dir.join(".git").exists())?;
+    // 主工作树的 `.git` 是目录，读不出来；子模块的没有 `commondir`。
+    let link = std::fs::read_to_string(top.join(".git")).ok()?;
+    let git_dir = top.join(link.trim().strip_prefix("gitdir:")?.trim());
+    let common = std::fs::read_to_string(git_dir.join("commondir")).ok()?;
+    let common = git_dir.join(common.trim()).canonicalize().ok()?;
+    let main = match common.file_name() {
+        Some(name) if name == ".git" => common.parent()?,
+        // 裸仓库没有主工作树，认仓库本身。
+        _ => common.as_path(),
+    };
+    Some(main.join(cwd.strip_prefix(top).ok()?))
 }
 
 fn extract_repo_identity(cwd: &Path) -> Option<String> {
@@ -193,5 +214,36 @@ mod tests {
         let sub = tmp.path().join("nested");
         std::fs::create_dir_all(&sub).unwrap();
         assert_eq!(workspace_slug(&sub), slug);
+    }
+
+    /// 回归：没有远端的仓库里，隔离进工作树的子代理读写的是另一份项目记忆，
+    /// 并行的代理看不到彼此写下的死路。
+    #[test]
+    fn a_worktree_shares_the_memory_of_its_repo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("proj");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::write(repo.join("src/a.txt"), "a").unwrap();
+        let git = |args: &[&str]| {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
+            let out = Command::new("git")
+                .args(who)
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "init"]);
+        let before = (workspace_slug(&repo), workspace_slug(&repo.join("src")));
+        git(&["worktree", "add", "-q", "../elsewhere/wt"]);
+        let wt = tmp.path().join("elsewhere/wt");
+
+        assert!(before.0.starts_with("proj-"), "{}", before.0);
+        assert_eq!(workspace_slug(&wt), before.0);
+        assert_eq!(workspace_slug(&wt.join("src")), before.1, "子目录也对得上");
+        assert_eq!(workspace_slug(&repo), before.0, "主工作树的编号不变");
     }
 }
