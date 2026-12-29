@@ -243,7 +243,7 @@ MCP 服务器向用户要信息（表单 / URL）。网关把提问投影成 `el
   - 让本来藏在 `search_tool` 后面的工具（MCP、按需、动态包）直接进模型工具表。
 - `onDemandTools`（预设与 `agents[]` 各一份）：按需工具，写法同上，见 `docs/tools/agent-presets.md`。
   - `null` = 不设名单（全部常驻）；子代理继承预设的。`[]` = 全部常驻。
-- `teams`：子代理分组 `[{ name, members, hub?, note? }]`；`sharedState`：共享状态 `[{ path | memory, owner?, note? }]`（能力 `presetPreview`，见 `docs/tools/agent-presets.md`）。不传 = 保持原样，`null` = 不写（覆盖内置时沿用内置的），`[]` = 不要；按名册校验，不过回 `invalid_params`。
+- `teams`：子代理分组 `[{ name, members, hub?, note? }]`；`sharedState`：共享状态 `[{ path | memory, owner?, note? }]`（能力 `presetPreview`，见 `docs/tools/agent-presets.md`）。不传 = 保持原样，`null` / `[]` = 不要（内置的有也不要）；按名册校验，不过回 `invalid_params`。
 - `agents[].builtin`：内置预设自带的角色。
 - `path`：落盘的 `agent.yml`；内置没改过为 `null`。
 - 损坏的预设照样回：`available: false` + `error`。

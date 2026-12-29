@@ -164,8 +164,8 @@ pub fn update(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError>
     Ok(json!({ "preset": summary(saved) }))
 }
 
-/// `teams` / `sharedState`：不传 = 保持原样；`null` = 不写（覆盖内置预设时沿用内置的）；
-/// 数组 = 这一份（字段同 `preset/get`，`[]` = 不要）。逐项的校验在预设服务里。
+/// `teams` / `sharedState`：不传 = 保持原样；`null` / `[]` = 不要（内置的有也不要）；
+/// 数组 = 这一份（字段同 `preset/get`）。逐项的校验在预设服务里。
 fn collab_list<T: serde::de::DeserializeOwned>(
     v: &Value,
     key: &str,

@@ -1529,8 +1529,8 @@ pub struct PresetEdit {
     pub hooks: Option<Option<bool>>,
     /// 开场示例，见 [`AgentPreset::starters`]。`None` = 保持原样。
     pub starters: Option<Vec<String>>,
-    /// 分组，见 [`AgentPreset::teams`]。外层 `None` = 保持原样；`Some(None)` = 不写（沿用
-    /// 内置）；`Some(Some(list))` = 这份。
+    /// 分组，见 [`AgentPreset::teams`]。外层 `None` = 保持原样；`Some(None)` = 不分组；
+    /// `Some(Some(list))` = 这份。
     pub teams: Option<Option<Vec<TeamDef>>>,
     /// 共享状态，见 [`AgentPreset::shared_state`]。写法同 `teams`。
     pub shared_state: Option<Option<Vec<SharedState>>>,

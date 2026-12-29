@@ -69,14 +69,95 @@ pub(super) fn changes(below: &AgentPreset, now: &AgentPreset) -> Mapping {
         }
     }
     // 下层写了、这里回到默认值的：明写出来，不然就成了沿用下层。
-    for (key, value) in below.iter().filter(|(key, _)| !now.contains_key(*key)) {
-        let default = match (key.as_str(), value) {
-            (_, Value::Bool(_)) => false.into(),
-            (Some("description" | "persona"), _) => "".into(),
-            (Some("resident_tools" | "starters"), _) => Value::Sequence(Vec::new()),
+    for key in below.keys().filter(|key| !now.contains_key(*key)) {
+        let default = match key.as_str() {
+            Some("replace_prompt" | "listings" | "read_only") => false.into(),
+            Some("description" | "persona") => "".into(),
+            Some("resident_tools" | "starters") => Value::Sequence(Vec::new()),
+            // 别的都是「没写」本身有意思的：`hooks` 没写 = 跑，写 `false` = 不跑。
             _ => Value::Null,
         };
         out.insert(key.clone(), default);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::collab::{SharedState, TeamDef};
+    use crate::agent::presets::{CheckIn, PresetOrigin, SubagentPolicy};
+
+    /// 每个字段都写了值的一份。故意不用 `..`：加了新字段，这里编译不过，补上才算测到它。
+    fn everything() -> AgentPreset {
+        let list = || Some(vec!["a".to_string()]);
+        AgentPreset {
+            id: "x".into(),
+            name: "甲".into(),
+            description: "说明".into(),
+            persona: "人设".into(),
+            tools: list(),
+            resident_tools: vec!["r".into()],
+            on_demand_tools: list(),
+            replace_prompt: true,
+            listings: true,
+            read_only: true,
+            keep_alive: Some(true),
+            model: Some("m".into()),
+            effort: Some("low".into()),
+            order: Some(3),
+            icon: Some("shield".into()),
+            skills: list(),
+            mcp_servers: list(),
+            plugins: list(),
+            hooks: Some(false),
+            starters: vec!["问".into()],
+            teams: Some(vec![TeamDef {
+                name: "组".into(),
+                members: vec!["a".into(), "b".into()],
+                hub: None,
+                note: String::new(),
+            }]),
+            shared_state: Some(vec![SharedState {
+                path: None,
+                memory: Some("n".into()),
+                owner: None,
+                note: String::new(),
+            }]),
+            subagents: Some(SubagentPolicy {
+                max_depth: Some(2),
+                checkin: Some(CheckIn::DEFAULT),
+            }),
+            agents: Default::default(),
+            broken: None,
+            origin: PresetOrigin::User,
+            is_role: false,
+        }
+    }
+
+    /// 叠回去就是当时存的那份：上层写满、下层写满而上层全改回默认、只差一项，都一样。
+    ///
+    /// 回归：`hooks` / `keep_alive` 不写和写 `false` 不是一回事，改回默认时却写成了 `false`。
+    #[test]
+    fn laying_the_changes_back_gives_what_was_saved() {
+        let (full, bare) = (everything(), AgentPreset::new("x"));
+        let again = |below: &AgentPreset, now: &AgentPreset| {
+            let changes = changes(below, now);
+            // 走一遍文件：写得出、读得回、类型对。
+            let raw = serde_yaml::to_string(&changes).unwrap();
+            serde_yaml::from_str::<AgentPreset>(&raw).unwrap_or_else(|e| panic!("{e}\n{raw}"));
+            let read: Mapping = serde_yaml::from_str(&raw).unwrap();
+            let laid = onto(below, &read, false);
+            fields(&serde_yaml::from_value(laid.into()).unwrap())
+        };
+        assert_eq!(again(&bare, &full), fields(&full));
+        assert_eq!(again(&full, &bare), fields(&bare));
+        for key in fields(&full).keys().filter(|k| k.as_str() != Some("name")) {
+            let mut one = fields(&full);
+            one.remove(key);
+            let now: AgentPreset = serde_yaml::from_value(one.clone().into()).unwrap();
+            assert_eq!(again(&full, &now), one, "只把 {key:?} 改回默认");
+        }
+        assert!(changes(&full, &full).is_empty());
+    }
 }
