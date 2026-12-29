@@ -8,6 +8,7 @@ pub mod agents;
 pub mod capability;
 pub mod collab;
 pub mod loop_plugin;
+mod preset_overlay;
 pub mod presets;
 pub mod runtime;
 mod stationarity;

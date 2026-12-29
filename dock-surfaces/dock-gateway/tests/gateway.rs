@@ -3339,6 +3339,33 @@ async fn a_session_whose_preset_is_gone_still_opens() {
     rpc.call("thread/close", json!({ "threadId": id })).await;
 }
 
+/// 桌面端改内置预设的一项：`preset/get` 拿整份、改一处、整份传回去，盘上只有改的那一处。
+/// 没写的沿用内置的，以后内置的更新了也收得到。
+#[tokio::test]
+async fn saving_a_shipped_preset_from_a_client_writes_only_the_change() {
+    let _presets = presets_disk().await;
+    let h = Harness::boot_with_pages().await;
+    let ticket = h.pair_ticket().await;
+    let mut rpc = Rpc::connect(h.addr, &ticket).await;
+    let _ = rpc.call("initialize", json!({})).await;
+    let got = rpc.call("preset/get", json!({ "id": "cordis" })).await;
+    let mut draft = got["result"]["preset"].clone();
+    draft["description"] = json!("我的说法");
+    let saved = rpc
+        .call("preset/update", json!({ "id": "cordis", "preset": draft }))
+        .await;
+    assert!(saved.get("error").is_none(), "{saved}");
+    let dir = std::path::PathBuf::from(std::env::var("DOCK_HOME").unwrap())
+        .join("presets")
+        .join("cordis");
+    let raw = std::fs::read_to_string(dir.join("agent.yml")).unwrap();
+    let kept: Vec<&str> = raw.lines().filter(|l| !l.starts_with('#')).collect();
+    assert_eq!(kept, ["description: 我的说法"], "{raw}");
+    let roles = std::fs::read_dir(dir.join("agents")).unwrap().count();
+    assert_eq!(roles, 0, "没动过的角色不留文件");
+    let _ = rpc.call("preset/delete", json!({ "id": "cordis" })).await;
+}
+
 /// 角色文件写坏了：`preset/get` 带 `error`。客户端原样带回来就是没动它，磁盘上那份留着让人
 /// 改；不带 `error` 是重写一份。以前整份写回会拿空的把它盖掉。
 #[tokio::test]
