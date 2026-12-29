@@ -19,9 +19,11 @@ use crate::journal::{JournalError, MAX_JOURNAL_BYTES, read_bounded, request_hash
 struct Line {
     key: String,
     kind: String,
-    /// `None` = 这次没做成。
+    /// `None` = 这次没做成，原因在 `error`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     result: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
     at_ms: u64,
 }
 
@@ -99,13 +101,17 @@ impl SavedCalls {
         (key, saved)
     }
 
-    /// 真跑完了一次。`result` 是 `None` 表示没做成。
+    /// 真跑完了一次。`Err` 是没做成的原因。
     pub fn finish(
         &mut self,
         key: String,
         kind: &str,
-        result: Option<Value>,
+        outcome: Result<Value, String>,
     ) -> Result<(), JournalError> {
+        let (result, error) = match outcome {
+            Ok(result) => (Some(result), None),
+            Err(error) => (None, Some(error)),
+        };
         if matches!(self.calls.get(&key), Some(None)) {
             self.stale = true;
         }
@@ -113,6 +119,7 @@ impl SavedCalls {
             key: key.clone(),
             kind: kind.to_string(),
             result: result.clone(),
+            error,
             at_ms: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64),
@@ -159,8 +166,8 @@ mod tests {
         let (a, _) = call(&mut first, "a");
         let (b, _) = call(&mut first, "b");
         // b 先做完。
-        first.finish(b, "spawn_agent", Some(json!("B"))).unwrap();
-        first.finish(a, "spawn_agent", Some(json!("A"))).unwrap();
+        first.finish(b, "spawn_agent", Ok(json!("B"))).unwrap();
+        first.finish(a, "spawn_agent", Ok(json!("A"))).unwrap();
 
         let mut again = SavedCalls::load(path).unwrap();
         assert_eq!(again.len(), 2);
@@ -180,13 +187,17 @@ mod tests {
         let mut first = SavedCalls::new(Some(path.clone()));
         let (sibling, _) = call(&mut first, "sibling");
         first
-            .finish(sibling, "spawn_agent", Some(json!("ok")))
+            .finish(sibling, "spawn_agent", Ok(json!("ok")))
             .unwrap();
         let (broken, _) = call(&mut first, "broken");
-        first.finish(broken, "spawn_agent", None).unwrap();
+        first
+            .finish(broken, "spawn_agent", Err("限流".into()))
+            .unwrap();
+        let on_disk = std::fs::read_to_string(&path).unwrap();
+        assert!(on_disk.contains("限流"), "没做成的原因也要留下：{on_disk}");
         let (after, _) = call(&mut first, "after");
         first
-            .finish(after, "spawn_agent", Some(json!("built on a failure")))
+            .finish(after, "spawn_agent", Ok(json!("built on a failure")))
             .unwrap();
 
         let mut again = SavedCalls::load(path).unwrap();
@@ -194,7 +205,7 @@ mod tests {
         let (broken, saved) = call(&mut again, "broken");
         assert_eq!(saved, None, "没做成的要重跑");
         again
-            .finish(broken, "spawn_agent", Some(json!("fixed")))
+            .finish(broken, "spawn_agent", Ok(json!("fixed")))
             .unwrap();
         assert_eq!(call(&mut again, "after").1, None, "它看到的是失败时的样子");
     }
@@ -205,7 +216,7 @@ mod tests {
         let path = dir.path().join("calls.jsonl");
         let mut first = SavedCalls::new(Some(path.clone()));
         let (a, _) = call(&mut first, "a");
-        first.finish(a, "spawn_agent", Some(json!("A"))).unwrap();
+        first.finish(a, "spawn_agent", Ok(json!("A"))).unwrap();
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .open(&path)
@@ -215,7 +226,7 @@ mod tests {
 
         let mut again = SavedCalls::load(path.clone()).unwrap();
         let (b, _) = call(&mut again, "b");
-        again.finish(b, "spawn_agent", Some(json!("B"))).unwrap();
+        again.finish(b, "spawn_agent", Ok(json!("B"))).unwrap();
         assert_eq!(SavedCalls::load(path).unwrap().len(), 2);
     }
 

@@ -900,6 +900,10 @@ fn notify_done(ctx: &cordis::Context, state: &Arc<WorkflowState>, run_id: &str, 
             body: summary.clone(),
         });
     }
+    let summary = match failures_of(&snap) {
+        Some(failures) => format!("{summary}\n\n{failures}"),
+        None => summary,
+    };
     let summary = if resumable {
         format!(
             "{summary}\n\n做完的子代理结果都存着。用户要接着跑时：workflow 的 source 传 \
@@ -920,6 +924,48 @@ fn notify_done(ctx: &cordis::Context, state: &Arc<WorkflowState>, run_id: &str, 
         reports,
         dropped,
     );
+}
+
+/// 哪些子代理没做成、为什么。脚本多半只当它「没有」接着往下算，不说的话主线程得自己去翻
+/// 记录（真模型跑出来过：花了两分钟翻，还是没翻到原因）。同一个原因的并在一起。
+fn failures_of(snap: &WorkflowRunSnap) -> Option<String> {
+    const MAX_REASON: usize = 300;
+    let mut by_reason: Vec<(String, Vec<&str>)> = Vec::new();
+    for row in snap.agents_in_order() {
+        if row.state != "failed" {
+            continue;
+        }
+        let reason: String = row
+            .latest_report
+            .as_deref()
+            .unwrap_or("没留下原因")
+            .chars()
+            .take(MAX_REASON)
+            .collect();
+        // 每次请求的编号不一样，不能因为它把同一个原因拆成好几条。
+        let reason = reason
+            .split("request-id")
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches(['，', ',', ' ', '\n'])
+            .to_string();
+        match by_reason.iter_mut().find(|(known, _)| *known == reason) {
+            Some((_, labels)) => labels.push(&row.label),
+            None => by_reason.push((reason, vec![&row.label])),
+        }
+    }
+    if by_reason.is_empty() {
+        return None;
+    }
+    let total: usize = by_reason.iter().map(|(_, labels)| labels.len()).sum();
+    let lines: Vec<String> = by_reason
+        .iter()
+        .map(|(reason, labels)| format!("- {}：{reason}", labels.join("、")))
+        .collect();
+    Some(format!(
+        "{total} 个子代理没做成，结果里不含它们查的那部分：\n{}",
+        lines.join("\n")
+    ))
 }
 
 /// 把 `complete()` 的结果摊成人和模型都读得下去的文本。
@@ -1147,6 +1193,45 @@ mod tests {
         assert_eq!(view.report.as_deref(), Some("# 好"));
         assert_eq!(view.summary, None);
         assert_eq!(result_view(&serde_json::json!({ "ok": true })), None);
+    }
+
+    /// 五个撞上同一个限流：说一次原因、点全名字，不因为请求编号不同拆成五条。
+    #[test]
+    fn failed_agents_are_listed_with_their_reason() {
+        let row = |order: u64, label: &str, state: &str, report: Option<&str>| WorkflowAgentRow {
+            order,
+            agent_id: label.into(),
+            label: label.into(),
+            title: None,
+            phase: None,
+            state: state.into(),
+            tokens_used: 0,
+            duration_ms: 0,
+            latest_report: report.map(str::to_string),
+            outcome: None,
+        };
+        let mut snap = snap("wf_x", "complete", Instant::now());
+        assert_eq!(failures_of(&snap), None);
+        snap.agents = Arc::new(vec![
+            row(
+                2,
+                "乙",
+                "failed",
+                Some("LLM HTTP 429，request-id: req_2 {…}"),
+            ),
+            row(0, "好的", "done", Some("查完了")),
+            row(
+                1,
+                "甲",
+                "failed",
+                Some("LLM HTTP 429，request-id: req_1 {…}"),
+            ),
+            row(3, "丙", "failed", Some("没有角色 x")),
+        ]);
+        assert_eq!(
+            failures_of(&snap).unwrap(),
+            "3 个子代理没做成，结果里不含它们查的那部分：\n- 甲、乙：LLM HTTP 429\n- 丙：没有角色 x"
+        );
     }
 
     /// 两个 dock 同时开着，各自起的第一条 run 不能共用一个 scratch 目录；同一条 run 接着跑

@@ -315,7 +315,8 @@ pub fn render_ack(ack: WorkflowLaunchAck) -> Result<WorkflowToolOutput, (&'stati
                 .unwrap_or_default();
             Ok(WorkflowToolOutput {
                 message: format!(
-                    "工作流 '{name}' 已在后台启动。进度看 /workflow runs，完成后会自动汇报。                     '{name}' 是给用户和 /workflow 管理用的显示名；结构化 run id 保持内部。{iterate}"
+                    "工作流 '{name}' 已在后台启动。进度看 /workflow runs，完成后会自动汇报。\
+                     '{name}' 是给用户和 /workflow 管理用的显示名；结构化 run id 保持内部。{iterate}"
                 ),
                 run_id,
                 task_id,
@@ -329,7 +330,8 @@ pub fn render_ack(ack: WorkflowLaunchAck) -> Result<WorkflowToolOutput, (&'stati
             summary,
         } => Ok(WorkflowToolOutput {
             message: format!(
-                "工作流 '{name}' 冒烟检查通过（声明 {phases} 个阶段；canned-host 路径 {summary}）。                 这次没有真正启动，也没有覆盖所有分支或真实依赖。接下来可以正式跑一次。"
+                "工作流 '{name}' 冒烟检查通过（声明 {phases} 个阶段；canned-host 路径 {summary}）。\
+                 这次没有真正启动，也没有覆盖所有分支或真实依赖。接下来可以正式跑一次。"
             ),
             run_id: String::new(),
             task_id: String::new(),

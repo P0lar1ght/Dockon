@@ -41,6 +41,15 @@ pub const DEFAULT_MAX_CONCURRENT_AGENTS: usize = 32;
 /// host 收尾时最多等这么久让本次 run 的孩子落地。
 const WORKFLOW_CHILD_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
+/// 被限流的子代理歇一会儿从断的地方接着做，最多这么多次。
+///
+/// 网关自己只重试两次、一共等两秒多，扛不住「每分钟多少次」的限流；工作流一口气起十几个，
+/// 正好最容易撞上。上游没说等多久时按 20、40、60 秒等，加起来跨得过一两个整分钟。
+const WORKFLOW_MAX_THROTTLE_WAITS: u32 = 3;
+const WORKFLOW_THROTTLE_STEP: std::time::Duration = std::time::Duration::from_secs(20);
+/// 上游说要等得比这还久（额度几小时后才重置）就不等了，如实说没做成。
+const WORKFLOW_MAX_THROTTLE_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// scratch 配额。跑飞的脚本不该能写满盘，也不该能把一个文件撑到内存装不下。
 const WORKFLOW_MAX_SCRATCH_FILES: usize = 64;
 const WORKFLOW_MAX_SCRATCH_FILE_BYTES: usize = 10 * 1024 * 1024;
@@ -153,6 +162,20 @@ pub(super) struct WorkflowHost {
     /// 收到过几次 `SpawnAgent`：按请求到的先后给子代理编号。
     dispatched: std::sync::atomic::AtomicU64,
     slots: tokio::sync::Semaphore,
+    /// 限流时整条 run 一起歇到什么时候：别人还在歇，新的就别去撞。
+    calm_until: Mutex<Option<Instant>>,
+}
+
+/// 这次失败是不是上游限流；是的话该歇多久。`None` = 不是限流，或者要等得太久。
+fn throttle_wait(error: Option<&str>, waited: u32) -> Option<std::time::Duration> {
+    use dock_base::llm_error::{classify_error_text, LlmFailureKind};
+    let LlmFailureKind::RateLimit { retry_after_ms } = classify_error_text(error?) else {
+        return None;
+    };
+    let wait = retry_after_ms
+        .map(std::time::Duration::from_millis)
+        .unwrap_or(WORKFLOW_THROTTLE_STEP * (waited + 1));
+    (waited < WORKFLOW_MAX_THROTTLE_WAITS && wait <= WORKFLOW_MAX_THROTTLE_WAIT).then_some(wait)
 }
 
 /// 收 host 请求直到引擎收尾或本次 run 被取消。
@@ -180,6 +203,7 @@ pub(super) async fn run(
         agent_runs: Mutex::new(0),
         dispatched: Default::default(),
         slots,
+        calm_until: Mutex::new(None),
     });
     let cancelled = loop {
         tokio::select! {
@@ -263,11 +287,7 @@ impl WorkflowHost {
                 tracing::info!(run_id = %self.params.run_id, "workflow log: {message}");
                 self.patch(|snap| {
                     snap.note_phase(&message);
-                    let logs = Arc::make_mut(&mut snap.logs);
-                    if logs.len() >= WORKFLOW_MAX_LOG_LINES {
-                        logs.remove(0);
-                    }
-                    logs.push(message);
+                    push_log(snap, message);
                 });
             }
             // dock 没有埋点通道。丢掉是对的，但别丢得无声无息。
@@ -456,6 +476,36 @@ impl WorkflowHost {
         }
     }
 
+    /// 有人刚被限流：等到说好的时刻再往下。取消优先。
+    async fn wait_calm(&self) -> Result<(), HostError> {
+        loop {
+            let Some(until) = (*self.calm_until.lock().unwrap()).filter(|at| *at > Instant::now())
+            else {
+                return Ok(());
+            };
+            tokio::select! {
+                biased;
+                _ = self.params.cancel.cancelled() => return Err(HostError::Cancelled),
+                _ = tokio::time::sleep_until(until.into()) => {}
+            }
+        }
+    }
+
+    /// 被限流了：整条 run 歇到 `wait` 之后，并在进度里说一声（几个一起撞上只说一次）。
+    fn calm_down(&self, wait: std::time::Duration) {
+        let until = Instant::now() + wait;
+        {
+            let mut calm = self.calm_until.lock().unwrap();
+            let already = calm.is_some_and(|at| at > Instant::now());
+            *calm = Some(calm.map_or(until, |at| at.max(until)));
+            if already {
+                return;
+            }
+        }
+        let message = format!("上游限流，歇 {} 秒再接着做", wait.as_secs().max(1));
+        self.patch(|snap| push_log(snap, message));
+    }
+
     async fn spawn_agent(&self, order: u64, opts: AgentOpts) -> Result<AgentResult, HostError> {
         if self.params.cancel.is_cancelled() {
             return Err(HostError::Cancelled);
@@ -505,6 +555,7 @@ impl WorkflowHost {
         // 先占位再记 running：排队中的子代理不该显示成在跑。整个契约循环共用
         // 一个位子，重试不额外占并发。
         let _slot = self.acquire_agent_slot().await?;
+        self.wait_calm().await?;
         let first_id = uuid::Uuid::now_v7().to_string();
         let row = self.agent_started(order, &first_id, &label, title, opts.phase.clone());
         self.patch(|snap| snap.agents_running = snap.agents_running.saturating_add(1));
@@ -794,6 +845,7 @@ impl WorkflowHost {
         } = run;
         let started = Instant::now();
         let mut attempts: u32 = 0;
+        let mut throttled: u32 = 0;
         let mut total_tokens: u64 = 0;
         let mut total_duration: u64 = 0;
         let mut next_prompt = prompt;
@@ -832,6 +884,24 @@ impl WorkflowHost {
             total_duration = total_duration.saturating_add(result.duration_ms);
             if result.cancelled && self.params.cancel.is_cancelled() {
                 return Err(HostError::Cancelled);
+            }
+            if let Some(wait) = (!result.success && !result.cancelled)
+                .then(|| throttle_wait(result.error.as_deref(), throttled))
+                .flatten()
+            {
+                throttled += 1;
+                // 不算契约重试，也不占真实调用的上限：它没做错什么，只是没排上。
+                attempts -= 1;
+                self.unbump_agent_runs();
+                self.calm_down(wait);
+                self.wait_calm().await?;
+                // 从它自己断掉的地方接着做，读过的文件、想过的都还在。
+                resume_from = Some(result.child_session_id.clone());
+                next_prompt =
+                    "刚才上游限流，你被打断了。接着做完原来的任务，按原来的要求交结果。".into();
+                child_id = uuid::Uuid::now_v7().to_string();
+                self.rebind_agent(row, &child_id);
+                continue;
             }
 
             // 失败的孩子要如实说失败。脚本会把 output 当数据继续往下算，所以
@@ -893,6 +963,19 @@ impl WorkflowHost {
         *runs += 1;
         *runs
     }
+
+    fn unbump_agent_runs(&self) {
+        let mut runs = self.agent_runs.lock().unwrap();
+        *runs = runs.saturating_sub(1);
+    }
+}
+
+fn push_log(snap: &mut super::WorkflowRunSnap, message: String) {
+    let logs = Arc::make_mut(&mut snap.logs);
+    if logs.len() >= WORKFLOW_MAX_LOG_LINES {
+        logs.remove(0);
+    }
+    logs.push(message);
 }
 
 fn label_of(opts: &AgentOpts) -> String {
@@ -1064,6 +1147,27 @@ fn reply_cancelled(req: WorkflowHostRequest) {
 mod tests {
     use super::*;
 
+    /// 网关报出来的原话（换了编号）。没说等多久就按 20、40、60 秒等，跨得过「每分钟」的窗口。
+    #[test]
+    fn a_rate_limit_is_waited_out_but_not_forever() {
+        let real = "LLM HTTP 429 Too Many Requests，request-id: req_1\n{\"type\":\"error\",\"error\":\
+                    {\"type\":\"rate_limit_error\",\"message\":\"User rate limit reached on requests per min for model\"}}";
+        let waits: Vec<_> = (0..4)
+            .map(|n| throttle_wait(Some(real), n).map(|d| d.as_secs()))
+            .collect();
+        assert_eq!(waits, [Some(20), Some(40), Some(60), None]);
+        let told = throttle_wait(Some("rate_limit_exceeded: Please try again in 4s."), 0);
+        assert_eq!(told.map(|d| d.as_secs()), Some(4));
+        for other in [
+            None,
+            Some("LLM HTTP 500 Internal Server Error"),
+            Some("rate_limit_exceeded: try again in 20 minutes"),
+            Some("insufficient_quota: You exceeded your current quota"),
+        ] {
+            assert_eq!(throttle_wait(other, 0), None, "{other:?}");
+        }
+    }
+
     #[test]
     fn agent_output_parses_json_object_or_fence() {
         let obj = agent_output_value(r#"{"questions":["a"]}"#);
@@ -1149,6 +1253,7 @@ mod tests {
             dispatched: Default::default(),
             agent_runs: Mutex::new(0),
             slots: tokio::sync::Semaphore::new(1),
+            calm_until: Mutex::new(None),
         }
     }
 

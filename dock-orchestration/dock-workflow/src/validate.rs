@@ -106,10 +106,10 @@ pub fn validate_script_with_agent_budget(
                 }
                 R::BudgetQuery { reply } => {
                     let _ = reply.send(Ok(BudgetState {
-                        total: None,
-                        spent: 0,
+                        total: Some(agent_budget),
+                        spent: agent_calls,
                         reserved: 0,
-                        remaining: None,
+                        remaining: Some(agent_budget.saturating_sub(agent_calls)),
                     }));
                 }
                 R::RenderTemplate { reply, .. } => {

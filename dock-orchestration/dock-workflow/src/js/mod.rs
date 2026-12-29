@@ -118,8 +118,8 @@ impl Run {
         }
     }
 
-    async fn save(&self, key: String, kind: &str, result: Option<serde_json::Value>) {
-        let saved = self.saved.borrow_mut().finish(key, kind, result);
+    async fn save(&self, key: String, kind: &str, outcome: Result<serde_json::Value, String>) {
+        let saved = self.saved.borrow_mut().finish(key, kind, outcome);
         if let Err(e) = saved {
             self.stop::<()>(WorkflowOutcome::Failed {
                 error: e.to_string(),
@@ -168,8 +168,15 @@ impl Run {
         self.live.set(self.live.get() - 1);
         let answer = match reply {
             Ok(result) => {
-                let keep = result.success.then(|| serde_json::to_value(&result).ok());
-                self.save(key, "spawn_agent", keep.flatten()).await;
+                let outcome = if result.success {
+                    serde_json::to_value(&result).map_err(|e| e.to_string())
+                } else {
+                    Err(match &result.output {
+                        serde_json::Value::String(reason) => reason.clone(),
+                        other => other.to_string(),
+                    })
+                };
+                self.save(key, "spawn_agent", outcome).await;
                 done(&result)
             }
             Err(e) => self.host_error(e, Some(key)).await,
@@ -190,7 +197,7 @@ impl Run {
             }
             HostError::Unsupported(reason) | HostError::Failed(reason) => {
                 if let Some(key) = key {
-                    self.save(key, "spawn_agent", None).await;
+                    self.save(key, "spawn_agent", Err(reason.clone())).await;
                 }
                 failed(reason)
             }
@@ -233,7 +240,7 @@ impl Run {
         };
         match answer {
             Ok(text) => {
-                self.save(key, &kind, Some(text.clone().into())).await;
+                self.save(key, &kind, Ok(text.clone().into())).await;
                 Ok(text)
             }
             Err(HostError::Cancelled) => self.stop(WorkflowOutcome::Cancelled).await,
@@ -249,7 +256,7 @@ impl Run {
         if passed.is_some() {
             return;
         }
-        self.save(key, "pause", Some(true.into())).await;
+        self.save(key, "pause", Ok(true.into())).await;
         let kind = kind.parse().unwrap_or(PauseKind::User);
         self.stop(WorkflowOutcome::Paused { kind, message }).await
     }

@@ -782,6 +782,7 @@ async fn drive_child(
             &id,
             crate::prompt::context_usage::usage_from(&base, sessions.as_deref()),
         );
+        let mut turn_tokens = 0;
         if let (Some(child_s), Some(parent_s)) = (
             child.get::<Sessions>(SESSIONS),
             parent.get::<Sessions>(SESSIONS),
@@ -794,6 +795,7 @@ async fn drive_child(
             if cancelled.load(Ordering::Relaxed) && delta.totals.model_calls > 0 {
                 delta.mark_incomplete();
             }
+            turn_tokens = delta.totals.input_tokens + delta.totals.output_tokens;
             parent_s.fold_subagent_ledger(&delta);
             folded = child_ledger;
         }
@@ -873,6 +875,7 @@ async fn drive_child(
                 subagent_id: id.clone(),
                 child_session_id: id.clone(),
                 duration_ms,
+                total_tokens_used: turn_tokens,
                 ..Default::default()
             },
         };

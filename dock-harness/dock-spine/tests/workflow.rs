@@ -1914,6 +1914,76 @@ async fn a_role_can_name_its_own_model() {
     assert_ne!(used[2].0.as_deref(), Some("chaep"));
 }
 
+/// 每个任务第一次问都回限流，第二次才回答。
+#[derive(Clone, Default)]
+struct Throttled(Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>>);
+
+impl Sampler for Throttled {
+    fn sample<'a>(
+        &'a self,
+        request: PromptRequest,
+        _on_delta: Box<dyn FnMut(StreamDelta) + Send + 'a>,
+    ) -> BoxFuture<'a, LlmOutput> {
+        Box::pin(async move {
+            // 接着做时最后一句是「接着做完」，任务还在它自己的对话开头。
+            let asked: Vec<String> = request
+                .history
+                .iter()
+                .filter_map(|e| match e {
+                    LogEvent::User(text) => Some(text.text.clone()),
+                    _ => None,
+                })
+                .collect();
+            let task = asked[0].lines().nth(2).unwrap_or_default().to_string();
+            let mut seen = self.0.lock().unwrap();
+            let turns = seen.entry(task.clone()).or_default();
+            turns.push(asked.last().cloned().unwrap_or_default());
+            if turns.len() == 1 {
+                return LlmOutput {
+                    error: Some("rate_limit_exceeded: Please try again in 1s.".into()),
+                    ..LlmOutput::default()
+                };
+            }
+            LlmOutput {
+                text: format!("做完 {task}"),
+                ..LlmOutput::default()
+            }
+        })
+    }
+}
+
+/// 回归：真模型跑评审时 13 个质疑者有 5 个撞上「每分钟次数」的限流，两秒多就放弃了，
+/// 它们查的那几条（包括一处 SQL 注入）成了「未定论」。
+#[tokio::test]
+async fn a_rate_limited_agent_waits_and_picks_up_where_it_stopped() {
+    let sampler = Throttled::default();
+    let h = boot(Arc::new(sampler.clone()), TaskConfig::default()).await;
+    let run_id = launch(
+        &h,
+        "export const meta = { name: 'busy', description: 'd' }\n\
+         return await parallel(['a', 'b', 'c'].map((x) => ({ prompt: '查 ' + x, label: x })))",
+        3,
+    )
+    .await;
+    let run = wait_terminal(&h, &run_id).await;
+    assert_eq!(run.status, "complete", "{run:?}");
+    assert_eq!(
+        run.result_summary.as_deref(),
+        Some("做完 查 a\n做完 查 b\n做完 查 c")
+    );
+    assert!(run.agents.iter().all(|a| a.state == "done"), "{run:?}");
+    assert_eq!(run.agents_used, 3, "等一等不多扣额度");
+    let waits = run.logs.iter().filter(|l| l.contains("上游限流")).count();
+    assert_eq!(waits, 1, "一起撞上只说一次：{:?}", run.logs);
+    let seen = sampler.0.lock().unwrap();
+    assert_eq!(seen.len(), 3);
+    assert!(
+        seen.values()
+            .all(|turns| turns.len() == 2 && turns[1].contains("接着做完")),
+        "接着原来的对话做，不是重头再来：{seen:?}"
+    );
+}
+
 /// 技能里的例子是模型照抄的底子：每一份都要能冒烟通过。
 #[test]
 fn the_examples_in_the_skill_run() {

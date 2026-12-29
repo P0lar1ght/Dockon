@@ -89,7 +89,7 @@ else
 fi
 say "DOCK_HOME：$HOME_DIR"
 if [ -n "$BIN" ]; then
-    say "Dock 二进制：$BIN（$("$BIN" --version 2>/dev/null || echo 版本未知)）"
+    say "Dock 二进制：${BIN}（$("$BIN" --version 2>/dev/null || echo 版本未知)）"
 else
     say "Dock 二进制：找不到（没有 \$DOCK_BIN，PATH 上也没有 dock）——check.sh 用不了"
 fi

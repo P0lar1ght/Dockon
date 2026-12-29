@@ -573,6 +573,19 @@ async fn meta_can_be_read_from_async_code() {
     assert_eq!(extract_meta(HEAD).unwrap().name, "demo");
 }
 
+/// 照着额度做决定的脚本，冒烟时要走得到正常那条路。
+#[test]
+fn a_dry_run_reports_a_real_budget() {
+    let script = format!(
+        "{HEAD}const before = await budget()\nawait agent('x')\nreturn [before, await budget()]"
+    );
+    let report = crate::validate_script_with_agent_budget(&script, None, 5).unwrap();
+    assert_eq!(
+        report.outcome_summary,
+        r#"completed: [{"remaining":5,"reserved":0,"spent":0,"total":5},{"remaining":4,"reserved":0,"spent":1,"total":5}]"#
+    );
+}
+
 #[test]
 fn a_dry_run_makes_up_answers_that_fit_the_schema() {
     let report = crate::validate_script(
