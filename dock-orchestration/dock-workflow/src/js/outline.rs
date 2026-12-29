@@ -193,7 +193,7 @@ fn trace(
         };
         ctx.globals().set("args", args)?;
         let flush: Function = fake.get("flush")?;
-        let promise = eval(&ctx, wrap(script, "      "))?;
+        let promise = eval(&ctx, wrap(script))?;
         let end = loop {
             match promise.finish::<JsValue>() {
                 Err(rquickjs::Error::WouldBlock) => {

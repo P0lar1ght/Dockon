@@ -558,7 +558,7 @@ fn fresh_launch(
     let calls = session.map(|dir| record.calls_path(dir));
     Launch {
         saved: SavedCalls::new(calls),
-        lock: session.and_then(|dir| record::lock(dir, &record.run_id)),
+        lock: None,
         tokens_before: 0,
         record,
     }
@@ -775,6 +775,8 @@ async fn run_launch(
         });
         return;
     }
+    // 新起的到这儿才上锁：锁要建目录，没起来的不该在盘上留一个空的。
+    let lock = lock.or_else(|| record::lock(session.as_deref()?, &run_id));
     let _ = ack.send(WorkflowLaunchAck::Started {
         run_id: run_id.clone(),
         task_id: run_id.clone(),

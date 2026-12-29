@@ -144,6 +144,30 @@ fn agent_returns_text_and_the_script_returns_the_result() {
     assert_eq!(seen.asked, ["一"]);
 }
 
+/// 回归：改写 `export` / `meta` 时找的是全文第一处，开头的注释里提到它们就改错了地方。
+#[test]
+fn comments_above_meta_may_mention_export_and_meta() {
+    let head = "// export report：workflow metadata\n/* 导出 export、meta 说明 */\n";
+    let script = format!("{head}{HEAD}return meta.name");
+    assert_eq!(extract_meta(&script).unwrap().name, "demo");
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let run = |script: &str| {
+        run_workflow(WorkflowRunParams {
+            script: script.into(),
+            args: json!({}),
+            saved: SavedCalls::new(None),
+            host_tx: tx.clone(),
+            cancel: CancellationToken::new(),
+            max_ops: WorkflowRunParams::DEFAULT_MAX_OPS,
+        })
+    };
+    assert_eq!(result(run(&script)), json!("demo"));
+    // 没有 `export` 的原样跑，不能照着固定长度切：太短、切在汉字中间都会崩。
+    assert_eq!(result(run("")), Json::Null);
+    assert_eq!(result(run("/*中文*/")), Json::Null);
+    assert_eq!(result(run("return 1")), json!(1));
+}
+
 #[test]
 fn a_script_that_returns_nothing_completes_with_null() {
     assert_eq!(result(run("log('hi')").0), Json::Null);

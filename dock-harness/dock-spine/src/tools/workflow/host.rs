@@ -159,12 +159,17 @@ struct Tokens {
     replayed: u64,
 }
 
-/// 这次失败是不是上游限流；是的话该歇多久。`None` = 不是限流，或者要等得太久。
-fn throttle_wait(error: Option<&str>, waited: u32) -> Option<std::time::Duration> {
+/// 这次失败是不是上游限流；里面是上游说的多久之后再来（没说就是 `None`）。
+fn throttled_for(error: Option<&str>) -> Option<Option<u64>> {
     use dock_base::llm_error::{classify_error_text, LlmFailureKind};
-    let LlmFailureKind::RateLimit { retry_after_ms } = classify_error_text(error?) else {
-        return None;
-    };
+    match classify_error_text(error?) {
+        LlmFailureKind::RateLimit { retry_after_ms } => Some(retry_after_ms),
+        _ => None,
+    }
+}
+
+/// 被限流了、又没有别的模型可换，该歇多久。`None` = 歇过太多次，或者要等得太久。
+fn throttle_wait(retry_after_ms: Option<u64>, waited: u32) -> Option<std::time::Duration> {
     let wait = retry_after_ms
         .map(std::time::Duration::from_millis)
         .unwrap_or(WORKFLOW_THROTTLE_STEP * (waited + 1));
@@ -552,7 +557,11 @@ impl WorkflowHost {
                         subagent_type,
                         capability_mode,
                         llm,
-                        fallback_models: opts.fallback_models.clone(),
+                        fallback_models: opts
+                            .fallback_models
+                            .iter()
+                            .map(|m| m.trim().to_string())
+                            .collect(),
                     },
                     validator.as_ref(),
                 );
@@ -893,21 +902,24 @@ impl WorkflowHost {
             if result.cancelled && self.params.cancel.is_cancelled() {
                 return Err(HostError::Cancelled);
             }
-            if let Some(wait) = (!result.success && !result.cancelled)
-                .then(|| throttle_wait(result.error.as_deref(), throttled))
-                .flatten()
-            {
+            // 被限流：有备用的就换，不管上游要等多久；没有才看等不等得起。
+            let limited = (!result.success && !result.cancelled)
+                .then(|| throttled_for(result.error.as_deref()))
+                .flatten();
+            let spare = limited.and_then(|_| spare_models.next());
+            let wait = limited.and_then(|after| throttle_wait(after, throttled));
+            if spare.is_some() || wait.is_some() {
                 // 不算契约重试，也不占真实调用的上限：它没做错什么，只是没排上。
                 attempts -= 1;
                 self.unbump_agent_runs();
-                if let Some(next) = spare_models.next() {
-                    // 有备用的就不等了。强度是给原来那个模型的，不带过去。
+                if let Some(next) = spare {
+                    // 强度是给原来那个模型的，不带过去。
                     let from = llm.model.as_deref().unwrap_or("会话的模型");
                     let message = format!("{from} 被限流，{description} 换 {next} 接着做");
                     self.patch(|snap| push_log(snap, message));
                     llm.model = Some(next);
                     llm.effort = None;
-                } else {
+                } else if let Some(wait) = wait {
                     throttled += 1;
                     self.calm_down(&llm.model, wait);
                 }
@@ -1161,13 +1173,14 @@ mod tests {
     /// 网关报出来的原话（换了编号）。没说等多久就按 20、40、60 秒等，跨得过「每分钟」的窗口。
     #[test]
     fn a_rate_limit_is_waited_out_but_not_forever() {
+        let wait = |error, waited| throttled_for(error).and_then(|ms| throttle_wait(ms, waited));
         let real = "LLM HTTP 429 Too Many Requests，request-id: req_1\n{\"type\":\"error\",\"error\":\
                     {\"type\":\"rate_limit_error\",\"message\":\"User rate limit reached on requests per min for model\"}}";
         let waits: Vec<_> = (0..4)
-            .map(|n| throttle_wait(Some(real), n).map(|d| d.as_secs()))
+            .map(|n| wait(Some(real), n).map(|d| d.as_secs()))
             .collect();
         assert_eq!(waits, [Some(20), Some(40), Some(60), None]);
-        let told = throttle_wait(Some("rate_limit_exceeded: Please try again in 4s."), 0);
+        let told = wait(Some("rate_limit_exceeded: Please try again in 4s."), 0);
         assert_eq!(told.map(|d| d.as_secs()), Some(4));
         for other in [
             None,
@@ -1175,7 +1188,7 @@ mod tests {
             Some("rate_limit_exceeded: try again in 20 minutes"),
             Some("insufficient_quota: You exceeded your current quota"),
         ] {
-            assert_eq!(throttle_wait(other, 0), None, "{other:?}");
+            assert_eq!(wait(other, 0), None, "{other:?}");
         }
     }
 

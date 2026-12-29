@@ -46,15 +46,23 @@ pub fn starts_with_meta(script: &str) -> bool {
     })
 }
 
+/// 把脚本从打头的 `export` 那儿分成两半（`export` 本身去掉）。只认第一条语句的那个：开头的
+/// 注释里也可能提到它。不是以它打头的整份算后一半。
+fn split_export(script: &str) -> (&str, &str) {
+    crate::meta::skip_comments(script)
+        .and_then(|rest| rest.strip_prefix("export"))
+        .map_or(("", script), |after| {
+            let at = script.len() - after.len() - "export".len();
+            (&script[..at], after)
+        })
+}
+
 /// `export` 只在模块里合法，而脚本要能用顶层 `return`：包进一个 async 函数里跑，把
 /// `export` 换成等长的空格，行号列号都不变。
-fn wrap(script: &str, head: &str) -> String {
-    let at = script.find("export").unwrap_or(0);
-    format!(
-        "(async()=>{{{}{head}{}\n}})()",
-        &script[..at],
-        &script[at + "export".len()..]
-    )
+fn wrap(script: &str) -> String {
+    let (before, after) = split_export(script);
+    let gap = " ".repeat(script.len() - before.len() - after.len());
+    format!("(async()=>{{{before}{gap}{after}\n}})()")
 }
 
 struct Run {
@@ -290,7 +298,7 @@ async fn drive(params: WorkflowRunParams) -> WorkflowOutcome {
         end: RefCell::new(None),
         ended: Notify::new(),
     });
-    let source = wrap(&params.script, "      ");
+    let source = wrap(&params.script);
     let args = params.args.to_string();
     let result = engine
         .context
@@ -492,7 +500,9 @@ fn script_line(stack: &str) -> Option<u32> {
 /// 运行时。
 pub(crate) fn extract_meta(script: &str) -> Result<WorkflowMeta, MetaError> {
     // `const meta=globalThis.__meta = {…}`：赋值触发 setter，记下就抛，后面的不执行。
-    let source = wrap(script, "").replacen("meta", "meta=globalThis.__meta", 1);
+    let (before, after) = split_export(script);
+    let after = after.replacen("meta", "meta=globalThis.__meta", 1);
+    let source = format!("(async()=>{{{before}{after}\n}})()");
     let json = std::thread::scope(|scope| {
         scope
             .spawn(|| {

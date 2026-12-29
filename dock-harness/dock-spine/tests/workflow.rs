@@ -972,6 +972,8 @@ async fn validate_only_uses_the_requested_agent_budget() {
 async fn a_page_runs_at_most_four_workflows_at_once() {
     let (sampler, _peak, gate) = counting(true);
     let h = boot(sampler, TaskConfig::default()).await;
+    let sessions = h.root.require::<Sessions>(SESSIONS).unwrap();
+    sessions.attach_disk();
     let mut runs = Vec::new();
     for _ in 0..4 {
         runs.push(launch(&h, TWO_AGENTS, 4).await);
@@ -992,6 +994,8 @@ async fn a_page_runs_at_most_four_workflows_at_once() {
         "{}",
         fifth.content
     );
+    let kept = std::fs::read_dir(sessions.disk_session_dir().unwrap().join("workflows"));
+    assert_eq!(kept.unwrap().count(), 4, "没起来的那条不在盘上留空目录");
     // 停掉一条就又能起了。
     let wf = h.root.require::<Workflows>(WORKFLOWS).unwrap();
     assert!(wf.stop(&runs[0]).is_some());
@@ -2030,9 +2034,12 @@ async fn a_role_can_name_its_own_model() {
     assert_ne!(used[2].0.as_deref(), Some("chaep"));
 }
 
-/// 每个任务第一次问都回限流，第二次才回答。
+/// 每个任务第一次问都回限流（说 `retry_in` 之后再来，默认一秒），第二次才回答。
 #[derive(Clone, Default)]
-struct Throttled(Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>>);
+struct Throttled {
+    seen: Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>>,
+    retry_in: Option<&'static str>,
+}
 
 impl Sampler for Throttled {
     fn sample<'a>(
@@ -2051,12 +2058,13 @@ impl Sampler for Throttled {
                 })
                 .collect();
             let task = asked[0].lines().nth(2).unwrap_or_default().to_string();
-            let mut seen = self.0.lock().unwrap();
+            let mut seen = self.seen.lock().unwrap();
             let turns = seen.entry(task.clone()).or_default();
             turns.push(asked.last().cloned().unwrap_or_default());
             if turns.len() == 1 {
+                let after = self.retry_in.unwrap_or("1s");
                 return LlmOutput {
-                    error: Some("rate_limit_exceeded: Please try again in 1s.".into()),
+                    error: Some(format!("rate_limit_exceeded: Please try again in {after}.")),
                     ..LlmOutput::default()
                 };
             }
@@ -2091,7 +2099,7 @@ async fn a_rate_limited_agent_waits_and_picks_up_where_it_stopped() {
     assert_eq!(run.agents_used, 3, "等一等不多扣额度");
     let waits = run.logs.iter().filter(|l| l.contains("被限流，歇")).count();
     assert_eq!(waits, 1, "一起撞上只说一次：{:?}", run.logs);
-    let seen = sampler.0.lock().unwrap();
+    let seen = sampler.seen.lock().unwrap();
     assert_eq!(seen.len(), 3);
     assert!(
         seen.values()
@@ -2149,6 +2157,28 @@ async fn a_rate_limited_agent_moves_on_to_its_next_model() {
         "有备用的不用等满限流要求的一秒：{}",
         run.elapsed_ms
     );
+}
+
+/// 回归：上游要等很久（超过自己愿意等的）时直接算失败，备用模型一次都没用上。
+/// 模型名两头带空格的也照样认得。
+#[tokio::test]
+async fn a_long_rate_limit_still_moves_on_to_the_next_model() {
+    let sampler = Throttled {
+        retry_in: Some("20 minutes"),
+        ..Throttled::default()
+    };
+    let h = boot(Arc::new(sampler), TaskConfig::default()).await;
+    write_models(&h);
+    let run_id = launch(
+        &h,
+        "export const meta = { name: 'swap', description: 'd' }\n\
+         return await agent('查 a', { title: '查 a', model: ['cheap', ' strong '] })",
+        2,
+    )
+    .await;
+    let run = wait_terminal(&h, &run_id).await;
+    assert_eq!(run.result_summary.as_deref(), Some("做完 查 a"), "{run:?}");
+    assert_eq!(models_used(&h, &run), [Some("strong".into())]);
 }
 
 /// 起 run 时给的模型是没点名的那些的默认；接着跑时能换，只影响还没做的。
