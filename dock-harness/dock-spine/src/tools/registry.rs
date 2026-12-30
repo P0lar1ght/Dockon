@@ -581,34 +581,10 @@ impl Tools {
         let dispatch = self.dispatch_on_sampler(exec);
         // 藏着的（MCP、动态包、按需名单里的）不进表，预设的 `resident_tools` 拉回来。
         let hidden = |name: &str| self.hidden_with(exec, presets.as_deref(), Some(dispatch), name);
-        let all = self.specs();
-        // 模型只需要知道按需工具的名字：列在 `search_tool` 描述末尾，按这一页实际
-        // 藏起来、又叫得动的本地工具生成（MCP / 动态包靠搜，不列）。
-        let on_demand: Vec<String> = {
-            let mut names: Vec<String> = all
-                .iter()
-                .map(|s| s.name.clone())
-                .filter(|n| {
-                    !self.is_mcp(n)
-                        && !self.is_dynamic(n)
-                        && hidden(n)
-                        && !capability_denies(exec, n)
-                        && presets.as_ref().is_none_or(|p| p.offers(n))
-                })
-                .collect();
-            names.sort();
-            names
-        };
-        let specs: Vec<ToolSpec> = all
+        let specs: Vec<ToolSpec> = self
+            .specs()
             .into_iter()
             .filter(|s| !hidden(&s.name) && !capability_denies(exec, &s.name))
-            .map(|mut s| {
-                if s.name == crate::tools::mcp::SEARCH_TOOL_NAME {
-                    s.description
-                        .push_str(&crate::tools::mcp::on_demand_line(&on_demand));
-                }
-                s
-            })
             .collect();
         match presets {
             Some(presets) => {
@@ -627,17 +603,41 @@ impl Tools {
                         spec
                     })
                     .collect();
-                // 到处都允许的排前面，会被某个角色过滤掉的排后面。排序键只看整份
-                // 名册、与当前预设无关，所以**子代理那张表是主会话那张表的真前缀**：
-                // 工具表排在整份 prompt 的最前面，以前从第一个被过滤掉的工具起就
-                // 分叉，子代理每次冷启动都要把公共头重付一遍。稳定排序，组内顺序
-                // 不变（内置工具仍在最前，其余仍按名字）。
-                let universal = presets.universal_tools();
-                out.sort_by_key(|s| !universal.allows_everywhere(&s.name));
+                // 越多 agent 的表上有的越靠前，所以子代理和主会话都有的那些排在两张表的
+                // 开头、逐字节相同：工具表是整份请求的开头，从哪颗分叉，后面就从哪颗起重算。
+                // 排序键只看整份名册、与当前预设无关，父子两边才排得一样。稳定排序，同分的
+                // 顺序不变（内置工具仍在最前，其余仍按名字）。
+                let order = presets.universal_tools();
+                out.sort_by_cached_key(|s| order.missing_from(&s.name));
                 out
             }
             None => specs,
         }
+    }
+
+    /// 这一页按需的内置工具，按名字排：不在模型的工具表上、经 `search_tool` / `use_tool` 又叫
+    /// 得动的本地工具（MCP、动态包靠搜，不列）。没有派发口（`minimal`、只读档）就是空的。
+    ///
+    /// 和 [`Self::hidden_on`] 同一个判据：请求头冻结了的，以真发出去的那张工具表为准。
+    pub fn on_demand_on(&self, exec: &Context) -> Vec<String> {
+        if !self.dispatch_on_sampler(exec) {
+            return Vec::new();
+        }
+        let presets = exec.get::<AgentPresets>(AGENT_PRESETS);
+        let mut names: Vec<String> = self
+            .specs()
+            .into_iter()
+            .map(|s| s.name)
+            .filter(|n| {
+                !self.is_mcp(n)
+                    && !self.is_dynamic(n)
+                    && !capability_denies(exec, n)
+                    && presets.as_ref().is_none_or(|p| p.offers(n))
+                    && self.hidden_on(exec, n)
+            })
+            .collect();
+        names.sort();
+        names
     }
 
     /// 这一页的模型叫得到 `name` 吗：在它的工具表上，或者是藏起来的工具、允许
@@ -1855,7 +1855,7 @@ mod tests {
     }
 
     /// 常驻还是按需只看预设 YAML 的 `on_demand_tools`：普通登记的工具照名单藏，
-    /// `search_tool` 的描述末尾列出藏起来的名字，`resident_tools` 能拉回来。
+    /// `on_demand_on` 列出藏起来的名字，`resident_tools` 能拉回来。
     #[test]
     fn preset_on_demand_list_decides_what_the_sampler_sees() {
         let ctx = Context::new();
@@ -1880,21 +1880,32 @@ mod tests {
         assert!(tools.hidden_on(&ctx, "workflow"));
         assert!(!tools.hidden_on(&ctx, "canvas_read"));
 
-        let search = tools
-            .specs_for_model_on(&ctx)
-            .into_iter()
-            .find(|s| s.name == crate::tools::mcp::SEARCH_TOOL_NAME)
-            .unwrap();
-        assert!(
-            search
-                .description
-                .ends_with("Built-in on-demand tools: canvas_create, workflow."),
-            "{}",
-            search.description
-        );
+        assert_eq!(tools.on_demand_on(&ctx), ["canvas_create", "workflow"]);
     }
 
-    /// 预设不写 `on_demand_tools` 就什么都不藏，`search_tool` 也不挂空名单。
+    /// 工具表是整份请求的开头：`search_tool` 的描述不能跟着这一页的按需名单变。
+    #[test]
+    fn the_on_demand_list_never_touches_the_tool_table() {
+        let search_on = |on_demand: Option<&[&str]>| {
+            let ctx = Context::new();
+            let tools = on_demand_table(&ctx);
+            ctx.provide(
+                AGENT_PRESETS,
+                AgentPresets::overlay(preset_with(on_demand, &[])),
+            )
+            .unwrap();
+            tools
+                .specs_for_model_on(&ctx)
+                .into_iter()
+                .find(|s| s.name == crate::tools::mcp::SEARCH_TOOL_NAME)
+                .unwrap()
+        };
+        let none = search_on(None);
+        assert_eq!(search_on(Some(&["canvas_*", "workflow"])), none);
+        assert_eq!(search_on(Some(&["web_search"])), none);
+    }
+
+    /// 预设不写 `on_demand_tools` 就什么都不藏，按需名单是空的。
     #[test]
     fn no_on_demand_list_keeps_everything_resident() {
         let ctx = Context::new();
@@ -1905,16 +1916,7 @@ mod tests {
         for name in ["canvas_create", "canvas_read", "workflow"] {
             assert!(seen.contains(&name.to_string()), "{name}: {seen:?}");
         }
-        let search = tools
-            .specs_for_model_on(&ctx)
-            .into_iter()
-            .find(|s| s.name == crate::tools::mcp::SEARCH_TOOL_NAME)
-            .unwrap();
-        assert!(
-            !search.description.contains("on-demand tools:"),
-            "{}",
-            search.description
-        );
+        assert!(tools.on_demand_on(&ctx).is_empty());
     }
 
     /// 拿不到 `use_tool` 的会话（只读档）按需名单不生效：藏起来就等于拿走。
@@ -1936,6 +1938,7 @@ mod tests {
         let seen = sampler(&tools, &child);
         assert!(seen.contains(&"web_search".to_string()), "{seen:?}");
         assert!(!tools.hidden_on(&child, "web_search"));
+        assert!(tools.on_demand_on(&child).is_empty());
     }
 
     /// 请求头冻结之后（分出来的子代理、中途换预设），常驻不常驻看真发出去的那张工具表：现在的预设
@@ -1953,6 +1956,10 @@ mod tests {
         sessions.set_fixed_head(String::new(), vec![spec("workflow"), spec(relay)]);
         assert!(tools.hidden_on(&ctx, "web_search"));
         assert!(!tools.hidden_on(&ctx, "workflow"));
+        // 名单照冻结的那张表列，不照现在的预设：预设一颗都没藏，表里没有的照样要告诉模型。
+        let listed = tools.on_demand_on(&ctx);
+        assert!(listed.contains(&"web_search".to_string()), "{listed:?}");
+        assert!(!listed.contains(&"workflow".to_string()), "{listed:?}");
         // 表里没有派发口：说它藏着也没处可找。
         sessions.set_fixed_head(String::new(), vec![spec("workflow")]);
         assert!(!tools.hidden_on(&ctx, "web_search"));

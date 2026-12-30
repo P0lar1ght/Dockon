@@ -356,11 +356,11 @@ async fn cordis_inspect_services_covers_everything_install_app_mounts() {
     }
 }
 
-/// 按需工具只靠 `search_tool` 描述里的名字被模型知道。名单按这一页实际藏起来、
+/// 按需工具只靠对话开头那条「按需工具」提醒里的名字被模型知道。名单按这一页实际藏起来、
 /// 又叫得动的本地工具生成：漏一颗，模型不知道它存在；多列一颗常驻工具，模型会
 /// 绕一圈去搜一颗本来就在表上的工具。默认预设（`code`）的 `on_demand_tools` 决定。
 #[tokio::test]
-async fn search_tool_names_every_builtin_on_demand_tool() {
+async fn the_on_demand_reminder_names_every_builtin_on_demand_tool() {
     isolated_home();
     let root = Context::new();
     dock_spine::install_app(&root).await.unwrap();
@@ -370,22 +370,16 @@ async fn search_tool_names_every_builtin_on_demand_tool() {
         .unwrap();
     // 这套测试共用一个 DOCK_HOME：别的测试切过预设，当前预设未必是默认那个。
     presets.pin("code").unwrap();
-    let sampler = tools.specs_for_model();
-    let desc = &sampler
+    let reminders = dock_spine::step_start_reminders(&root, 0);
+    let told: Vec<&String> = reminders
         .iter()
-        .find(|s| s.name == "search_tool")
-        .expect("search_tool on the sampler")
-        .description;
-    let line = desc
-        .split_once("Built-in on-demand tools:")
-        .expect("search_tool lists the built-in on-demand tools")
-        .1;
-    let listed: std::collections::BTreeSet<&str> = line
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .filter(|w| !w.is_empty())
+        .filter(|r| r.starts_with("<system-reminder>\n# 按需工具\n"))
         .collect();
+    assert_eq!(told.len(), 1, "只发一条：{reminders:?}");
+    let names = told[0].lines().rev().nth(1).expect("名单在最后一行");
+    let listed: std::collections::BTreeSet<&str> = names.split(", ").collect();
     for name in ["workflow", "kill_task", "list_agents", "lsp"] {
-        assert!(listed.contains(name), "{name} missing: {line}");
+        assert!(listed.contains(name), "{name} missing: {}", told[0]);
     }
     for spec in tools.specs() {
         let expected = !tools.is_mcp(&spec.name)
@@ -395,8 +389,92 @@ async fn search_tool_names_every_builtin_on_demand_tool() {
         assert_eq!(
             listed.contains(spec.name.as_str()),
             expected,
-            "{}: listed vs on-demand disagree: {line}",
-            spec.name
+            "{}: listed vs on-demand disagree: {}",
+            spec.name,
+            told[0]
+        );
+    }
+}
+
+/// 中途换预设，请求头冻结着：名单照真发出去的那张工具表重列。`explore` 里网页工具是常驻的，
+/// 可冻结的那张是 `code` 的，上面没有——不列出来，模型就以为自己没有。
+#[tokio::test]
+async fn switching_presets_relists_what_the_frozen_table_lacks() {
+    isolated_home();
+    let root = Context::new();
+    dock_spine::install_app(&root).await.unwrap();
+    let presets = root
+        .require::<dock_spine::AgentPresets>(dock_spine::AGENT_PRESETS)
+        .unwrap();
+    let tools = root.require::<dock_spine::Tools>(TOOLS).unwrap();
+    let sessions = root.require::<Sessions>(SESSIONS).unwrap();
+    presets.pin("code").unwrap();
+    for r in dock_spine::step_start_reminders(&root, 0) {
+        sessions.append(dock_spine::LogEvent::SystemReminder(r));
+    }
+    sessions.set_fixed_head(String::new(), tools.specs_for_model_on(&root));
+    let relisted = || -> Vec<String> {
+        dock_spine::step_start_reminders(&root, 1)
+            .into_iter()
+            .filter(|r| r.starts_with("<system-reminder>\n# 按需工具\n"))
+            .collect()
+    };
+    assert!(relisted().is_empty(), "没换就不重发");
+
+    presets.pin("explore").unwrap();
+    let told = relisted();
+    assert_eq!(told.len(), 1, "{told:?}");
+    let names: Vec<&str> = told[0].lines().rev().nth(1).unwrap().split(", ").collect();
+    for name in ["web_fetch", "web_search", "lsp"] {
+        assert!(names.contains(&name), "{name}：{names:?}");
+    }
+    for name in ["workflow", "read_file"] {
+        assert!(!names.contains(&name), "{name}：{names:?}");
+    }
+
+    presets.pin("minimal").unwrap();
+    let told = relisted();
+    assert!(told[0].contains("现在没有按需工具了"), "{told:?}");
+}
+
+/// 派出去的 agent 和主会话都有的工具，在两边的工具表里排在最前、逐字节相同：工具表是整份
+/// 请求的开头，从哪颗分叉，后面就从哪颗起重算。用**内置的真名册**测——名册里有工具很少的
+/// 「极简」，按「到处都允许」分组时，公共部分只剩三颗。
+#[tokio::test]
+async fn shipped_agents_share_the_head_of_the_main_tool_table() {
+    isolated_home();
+    let root = Context::new();
+    dock_spine::install_app(&root).await.unwrap();
+    let tools = root.require::<dock_spine::Tools>(TOOLS).unwrap();
+    let presets = root
+        .require::<dock_spine::AgentPresets>(dock_spine::AGENT_PRESETS)
+        .unwrap();
+    presets.pin("code").unwrap();
+    let main = tools.specs_for_model_on(&root);
+    for role in ["code", "explore", "review"] {
+        let child = root.isolate(dock_spine::AGENT_PRESETS);
+        let seated = dock_spine::AgentPresets::overlay_with_order(
+            presets.current().agents[role].clone(),
+            presets.universal_tools(),
+        )
+        .at_depth(1);
+        let _held = child.provide(dock_spine::AGENT_PRESETS, seated).unwrap();
+        let sent = tools.specs_for_model_on(&child);
+        let names = |specs: &[dock_spine::ToolSpec]| -> Vec<String> {
+            specs.iter().map(|s| s.name.clone()).collect()
+        };
+        let both = sent
+            .iter()
+            .filter(|s| main.iter().any(|m| m.name == s.name))
+            .count();
+        let common = main.iter().zip(&sent).take_while(|(a, b)| a == b).count();
+        assert!(both >= 5, "{role}：{:?}", names(&sent));
+        assert_eq!(
+            common,
+            both,
+            "{role} 和主会话都有的 {both} 颗要全在公共开头里：main={:?} {role}={:?}",
+            names(&main),
+            names(&sent)
         );
     }
 }
@@ -608,8 +686,8 @@ async fn install_app_registers_capability_tools_and_mcp_fail_open() {
         "sampler must hide MCP extras: {model:?}"
     );
     // 常驻的是多数会话都用的，和藏起来模型就想不起来的（列计划、派活、问用户、技能）。别的只在
-    // `search_tool` 的描述里留名字，用时按精确名搜一次拿 schema
-    // （见 `search_tool_names_every_builtin_on_demand_tool`）。
+    // 「按需工具」提醒里留名字，用时按精确名搜一次拿 schema
+    // （见 `the_on_demand_reminder_names_every_builtin_on_demand_tool`）。
     // `memory_search` / `memory_get` are sampler-resident when memory is enabled
     // and absent from the table when disabled (default in this install test).
     for listed in ["skill", "task", "todo_write", "ask_user_question"] {

@@ -128,14 +128,17 @@ pub(crate) const BUILTIN_FILES: &[(&str, &str)] = &[
 /// Rust 只给机制和视图（`host.view`）。
 pub(crate) const HARNESS: &str = "harness";
 
-/// [`HARNESS`] 的各部分，也是它设置卡里开关的 key。0.4.0 里每一部分各是一颗自带插件，名字没变。
+/// [`HARNESS`] 的各部分，也是它设置卡里开关的 key。0.4.0 里各是一颗自带插件，名字没变
+/// （`environment`、`on-demand` 是后来加的，那时没有）。
 const HARNESS_PARTS: &[&str] = &[
     "system-prompt",
     "instructions",
     "memory",
+    "environment",
     "listings",
     "roster",
     "chat",
+    "on-demand",
     "mcp",
     "diagnostics",
     "loop-guard",

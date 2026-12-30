@@ -32,12 +32,13 @@ fn home_with_rules() -> &'static std::path::Path {
     })
 }
 
+/// 历史里的规约副本（别的提醒，比如环境信息，不算）。
 fn reminders(sessions: &Sessions) -> Vec<String> {
     sessions
         .events()
         .into_iter()
         .filter_map(|e| match e {
-            LogEvent::SystemReminder(text) => Some(text),
+            LogEvent::SystemReminder(text) if text.contains("<agents>") => Some(text),
             _ => None,
         })
         .collect()

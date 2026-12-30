@@ -122,6 +122,7 @@ Esc / Stop 在每个采样边界检查。
 | 槽位 | id | 来源 |
 | --- | --- | --- |
 | 5 | `instructions` | 工程规约（`AGENTS.md`、`USER.md`，`<agents>` 包裹）——自带，`instructions` 部分 |
+| 6 | `environment` / `environment.date` | 在哪个目录、是不是 git 仓库、什么系统、哪个 shell / 今天几号；排在用户的话**后面**，变了哪条补哪条——自带，`environment` 部分 |
 | 7 | `memory` | 长期记忆（各范围的 `MEMORY.md` 索引；记忆开着时）——自带，`memory` 部分：先发完整的一份，之后只发变了的条目 |
 | 8 | `user-edits` | 用户在 GUI 里改过的文件 |
 | 9 | `mcp-apps.*` | MCP App 界面交给模型的状态 |
@@ -129,6 +130,7 @@ Esc / Stop 在每个采样边界检查。
 | 11 / 12 | `skills.*` / `workflows.*` | 技能目录 / 工作流目录（`.listing`），目录之后才可用的另发增量（`.added`）——自带，`listings` 部分 |
 | 13 | `subagents.*` | 子代理名册（这一页叫得动 `task` 时）、同组组员名册——自带，`roster` 部分；到点汇报 |
 | 14 | `chat.projects` | 日常聊天页的背景——自带，`chat` 部分 |
+| 14 | `tools.on_demand` | 这一页按需的内置工具名——自带，`on-demand` 部分 |
 | 15 / 16 | `mcp.catalog` / `mcp.instructions` | 连着的 MCP 服务器和工具公名（主会话；先发完整的一份，之后只发增减）、`search_tool` 命中的服务器的 instructions 全文——自带，`mcp` 部分 |
 | 20 | `goal.checkin` | `/goal` 目标自查 |
 | 50 | `plugin:<id>` | 磁盘插件回字符串时 |
@@ -144,9 +146,9 @@ Esc / Stop 在每个采样边界检查。
 
 1. **能力档位**（`"capability"`，见第 4 节）挡掉档位外的。
 2. **预设的允许名单**（`tools`）挡掉名单外的；MCP 与动态包绕过名单，但受 `mcp_servers` / `plugins` 管。
-3. **按需**（`on_demand_tools`、MCP、动态包）不进表，只在 `search_tool` 的描述末尾列名字，
+3. **按需**（`on_demand_tools`、MCP、动态包）不进表，内置的在「按需工具」提醒里列名字，MCP 的在 MCP 清单里，
    用 `search_tool` 查到 schema 后经 `use_tool` 调；`resident_tools` 把它们拉回常驻。
-4. 排序：到处都允许的排前面，子代理那张表因此是主会话那张的真前缀（缓存友好）。
+4. 排序：越多 agent 的表上有的越靠前，子代理和主会话都有的因此都在两张表的开头（缓存友好）。
 
 ## 4. 工具、权限门、能力档位
 

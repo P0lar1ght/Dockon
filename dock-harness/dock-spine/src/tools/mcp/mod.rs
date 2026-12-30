@@ -131,7 +131,7 @@ pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
 }
 
 pub use apps::{read_record as read_app_record, McpAppTool, RECORD_DIR as APP_RECORD_DIR};
-pub(crate) use discover::on_demand_line;
+pub(crate) use discover::on_demand_view;
 pub use discover::{SEARCH_TOOL_NAME, USE_TOOL_NAME};
 pub use elicitation::{ElicitPrompt, Elicitation};
 

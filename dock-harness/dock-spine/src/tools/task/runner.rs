@@ -187,7 +187,8 @@ pub(super) fn role_ceiling(preset: &AgentPreset) -> CapabilityMode {
     }
 }
 
-/// 问策略、照决定隔离（或只追加提醒）。建不出工作树不拦着它起：留在共用工作区，提醒里说清楚。
+/// 问策略、照决定隔离，回要告诉它的话（没有是 `None`）。建不出工作树不拦着它起：留在共用工作区，
+/// 话里说清楚。
 #[allow(clippy::too_many_arguments)]
 fn isolate_child(
     parent: &Context,
@@ -198,7 +199,7 @@ fn isolate_child(
     self_identity: bool,
     fork: &Option<super::types::ForkSeed>,
     read_only: bool,
-) {
+) -> Option<String> {
     use crate::session::spawn_plan::{self, SpawnKind, SpawnPlan};
     let space = crate::session::cwd::session_space(parent);
     let cwd = crate::session::cwd::session_cwd(parent);
@@ -246,11 +247,7 @@ fn isolate_child(
         }
     }
     notes.extend(decided.reminder.filter(|r| !r.trim().is_empty()));
-    if !notes.is_empty() {
-        sessions.append(dock_base::types::LogEvent::SystemReminder(
-            notes.join("\n\n"),
-        ));
-    }
+    (!notes.is_empty()).then(|| notes.join("\n\n"))
 }
 
 /// 孩子在自己隔离的 ctx 上 provide 的那几份服务（会话、turn、预设、能力档位、模型覆写）。
@@ -570,8 +567,9 @@ async fn run_dock_child(
     }
     // 工作区（docs/SUBAGENT-FORK.md 7.4）：问 `session/spawn` 策略要不要隔离、给什么提醒。
     // 复活接着聊的沿用原来那棵（还在槽位上），不再新建。
+    let mut workspace_note = None;
     if !run.request.revive && run.request.resume_from.is_none() && store.isolated(&id).is_none() {
-        isolate_child(
+        workspace_note = isolate_child(
             &parent,
             &store,
             &id,
@@ -603,8 +601,8 @@ async fn run_dock_child(
         store.set_cap_base(&id, ceiling);
     }
     store.set_parent_page(&id, parent.clone());
-    // 工具表的排序依据从父会话继承：子代理那张表要和主会话那张共用同一个分组，
-    // 才会是它的真前缀，公共头（system + tools）才有得命中。
+    // 工具表的排序依据从父会话继承：两张表要排得一样，都有的那几颗才会在同一个开头里，
+    // 公共头才有得命中。
     let order = parent_presets
         .as_ref()
         .map(|p| p.universal_tools())
@@ -666,6 +664,7 @@ async fn run_dock_child(
             store_w,
             id_w,
             prompt,
+            workspace_note,
             cancelled,
             coord_cancel,
             surface_completion,
@@ -687,6 +686,8 @@ async fn drive_child(
     store: ChildStore,
     id: String,
     mut prompt: String,
+    // 在哪棵工作树里干活：第一轮跟在任务后面说一次。
+    mut workspace_note: Option<String>,
     cancelled: Arc<AtomicBool>,
     coord_cancel: CancellationToken,
     // `SubagentRequest::surface_completion`：false 时回合结束通知不入父信箱。
@@ -736,6 +737,15 @@ async fn drive_child(
         let clamp_failed = turn_capability(&store, &id, opener.as_deref())
             .and_then(|mode| child.set(CAPABILITY, mode).err())
             .map(|e| format!("这一轮的能力档位没设上：{e}"));
+
+        // 说明带着它自己的路径，排在任务**后面**：排在前面的话，同时派的几个从第一条消息起就
+        // 不一样，后面相同的规约、记忆、目录全都共用不了前缀缓存。按这一轮真正的开场白配对，
+        // 所以等组员的消息拼进来之后才挂。
+        if let (None, Some(s)) = (&clamp_failed, child.get::<Sessions>(SESSIONS)) {
+            if let Some(note) = workspace_note.take() {
+                s.arm_user_addon(prompt.clone(), note);
+            }
+        }
 
         let outcome = if let Some(e) = clamp_failed {
             Err(e)

@@ -204,13 +204,15 @@ async fn an_untrusted_project_plugin_with_the_same_id_keeps_the_bundled_one() {
 // —— 每一部分的开关 ———————————————————————————————————————————————————————
 
 /// `harness` 的每一部分，和只有它给得出来的那几样（[`everything_said`] 里的叫法）。
-const PARTS: [(&str, &[&str]); 10] = [
+const PARTS: [(&str, &[&str]); 12] = [
     ("system-prompt", &["基座"]),
     ("instructions", &["instructions"]),
     ("memory", &["memory"]),
+    ("environment", &["environment", "environment.date"]),
     ("listings", &["skills.listing", "workflows.listing"]),
     ("roster", &["subagents.roster", "subagents.team"]),
     ("chat", &["chat.projects"]),
+    ("on-demand", &["tools.on_demand"]),
     ("mcp", &["mcp.catalog", "mcp.instructions"]),
     ("diagnostics", &["diagnostics", "收尾拦一次"]),
     ("loop-guard", &["loop.empty"]),
@@ -272,6 +274,10 @@ async fn each_part_has_its_own_live_switch() {
             "memory",
             json!({ "enabled": true, "marker": "<system-reminder>\n# 长期记忆\n\n", "body": block("长期记忆") }),
         ),
+        (
+            "environment",
+            json!({ "cwd": "/p", "git": true, "os": "macOS", "shell": "bash", "date": "2026-12-30" }),
+        ),
         ("skills", listing("技能")),
         ("workflows", listing("工作流")),
         ("roster", one("名册")),
@@ -280,6 +286,7 @@ async fn each_part_has_its_own_live_switch() {
             json!({ "marker": "<system-reminder>\n# 同组", "body": block("同组"), "alone": false }),
         ),
         ("chat", one("日常聊天")),
+        ("on_demand", json!({ "names": ["workflow"] })),
         (
             "mcp",
             json!({
@@ -436,6 +443,105 @@ async fn loop_guard_handles_empty_samples() {
                 .to_string()
         ))
     );
+}
+
+// —— environment：在哪、什么系统、今天几号 ————————————————————————————————————————
+
+/// 开局两条都在用户的话后面；过了零点只补日期，换了目录只补环境。
+#[tokio::test]
+async fn environment_resends_only_what_changed() {
+    use std::sync::{Arc, Mutex};
+    let _env = dock_base::test_env::scoped().home();
+    let root = Context::new();
+    install_without_llm(&root).await.unwrap();
+    let facts = Arc::new(Mutex::new(
+        json!({ "cwd": "/p", "git": true, "os": "macOS 27.3（arm64）", "shell": "bash", "date": "2026-12-30" }),
+    ));
+    let views = Views::default();
+    let live = facts.clone();
+    let _ = views
+        .register("environment", move |_| Some(live.lock().unwrap().clone()))
+        .unwrap();
+    let page = root.isolate(VIEWS);
+    page.provide(VIEWS, views).unwrap();
+    install_policies(&page).await.unwrap();
+
+    let start = StepStart::new(0, "main");
+    let seed = start.clone();
+    let items = page.waterfall(STEP_START, start, move || seed).into_items();
+    for item in items.iter().filter(|i| i.id.starts_with("environment")) {
+        assert_eq!(
+            item.place,
+            dock_base::types::ContextPlace::Tail,
+            "{}",
+            item.id
+        );
+    }
+    assert_eq!(
+        step(&page, 0),
+        [
+            "<system-reminder>\n# 环境\n- 工作目录：/p（git 仓库）\n- 系统：macOS 27.3（arm64）\n- 命令行：bash\n</system-reminder>",
+            "<system-reminder>\n今天是 2026-12-30\n</system-reminder>",
+        ]
+    );
+    assert!(step(&page, 1).is_empty(), "没变不重发");
+    facts.lock().unwrap()["date"] = json!("2026-12-31");
+    assert_eq!(
+        step(&page, 2),
+        ["<system-reminder>\n今天是 2026-12-31\n</system-reminder>"]
+    );
+    facts.lock().unwrap()["cwd"] = json!("/tmp/x");
+    facts.lock().unwrap()["git"] = json!(false);
+    let moved = step(&page, 3);
+    assert_eq!(moved.len(), 1, "{moved:?}");
+    assert!(moved[0].contains("/tmp/x（不是 git 仓库）"), "{moved:?}");
+}
+
+// —— on-demand：按需工具的名字 ———————————————————————————————————————————————
+
+/// 名单变了才重发，压缩之后补，名单空了补一句撤回；从没发过就一个字都不提。
+#[tokio::test]
+async fn on_demand_names_follow_the_page() {
+    use std::sync::{Arc, Mutex};
+    let _env = dock_base::test_env::scoped().home();
+    let root = Context::new();
+    install_without_llm(&root).await.unwrap();
+    let names = Arc::new(Mutex::new(Vec::<&str>::new()));
+    let views = Views::default();
+    let live = names.clone();
+    let _ = views
+        .register("on_demand", move |_| {
+            Some(json!({ "names": *live.lock().unwrap() }))
+        })
+        .unwrap();
+    let page = root.isolate(VIEWS);
+    page.provide(VIEWS, views).unwrap();
+    install_policies(&page).await.unwrap();
+    let told = |n: usize| -> Vec<String> {
+        step(&page, n)
+            .into_iter()
+            .filter(|t| t.starts_with("<system-reminder>\n# 按需工具\n"))
+            .collect()
+    };
+
+    assert!(told(0).is_empty(), "没有按需工具就不提");
+    *names.lock().unwrap() = vec!["lsp", "workflow"];
+    let first = told(1);
+    assert_eq!(first.len(), 1);
+    assert!(
+        first[0].ends_with("\nlsp, workflow\n</system-reminder>"),
+        "{first:?}"
+    );
+    assert!(told(2).is_empty(), "没变不重发");
+
+    *names.lock().unwrap() = vec!["lsp"];
+    let changed = told(3);
+    assert!(changed[0].contains("\nlsp\n"), "{changed:?}");
+
+    names.lock().unwrap().clear();
+    let gone = told(4);
+    assert!(gone[0].contains("现在没有按需工具了"), "{gone:?}");
+    assert!(told(5).is_empty(), "撤回只说一次");
 }
 
 // —— memory：只发变了的条目 ——————————————————————————————————————————————————

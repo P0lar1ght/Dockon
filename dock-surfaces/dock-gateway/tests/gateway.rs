@@ -11759,12 +11759,19 @@ async fn preset_preview_builds_the_first_request_without_leaving_a_session() {
         "{main}"
     );
     let messages = r["messages"].as_array().unwrap();
-    let last = messages.last().unwrap();
-    assert_eq!(
-        (last["kind"].as_str(), last["text"].as_str()),
-        (Some("user"), Some("查一下登录")),
-        "{main}"
+    // 用户的话后面只跟着每个会话都不一样的那两条：在哪个目录、今天几号。
+    let asked = messages.iter().position(|m| m["kind"] == "user").unwrap();
+    assert_eq!(messages[asked]["text"], "查一下登录", "{main}");
+    let after: Vec<&str> = messages[asked + 1..]
+        .iter()
+        .map(|m| m["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(after.len(), 2, "{after:?}");
+    assert!(
+        after[0].contains("# 环境") && after[0].contains(&dir.display().to_string()),
+        "{after:?}"
     );
+    assert!(after[1].contains("今天是 "), "{after:?}");
     assert!(!r["tools"].as_array().unwrap().is_empty(), "{main}");
     assert!(r["totals"]["all"].as_u64().unwrap() > 0, "{main}");
 

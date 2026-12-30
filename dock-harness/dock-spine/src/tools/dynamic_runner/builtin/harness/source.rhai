@@ -7,9 +7,11 @@
 //   system-prompt  系统提示：基座 + 预设的人设和协作方式
 //   instructions   AGENTS.md / USER.md
 //   memory         长期记忆的索引，之后只发变了的条目
+//   environment    在哪个目录、什么系统、今天几号
 //   listings       技能目录、工作流目录
 //   roster         能派的子代理、同组成员
 //   chat           日常聊天页的背景
+//   on-demand      按需工具的名字
 //   mcp            MCP 工具清单，之后只发增减
 //   diagnostics    改完代码多出来的错误
 //   loop-guard     空采样、原地打转：先提醒，再停下
@@ -29,9 +31,11 @@ fn settings_card() {
         ["system-prompt", "系统提示", "基座，加上当前预设的人设和协作方式"],
         ["instructions", "规约", "~/.dock/AGENTS.md、~/.dock/USER.md 和项目的 AGENTS.md"],
         ["memory", "长期记忆", "记忆开着时，把 MEMORY.md 的索引放进对话"],
+        ["environment", "环境信息", "告诉模型在哪个目录干活、什么系统、今天几号"],
         ["listings", "技能和工作流目录", "告诉模型有哪些技能和工作流可用"],
         ["roster", "子代理名册", "告诉模型能派哪些子代理；同组的子代理互相知道"],
         ["chat", "日常聊天背景", "没绑定项目的聊天页：列出认识的项目，要动手就派过去"],
+        ["on-demand", "按需工具名单", "告诉模型有哪些内置工具没放进工具表、要用时去搜。关掉它就不知道有这些工具"],
         ["mcp", "MCP 工具清单", "告诉模型连着哪些 MCP 服务器、各有什么工具"],
         ["diagnostics", "代码检查", "改完代码把新报的错误告诉模型。关掉就不启动语言服务器"],
         ["loop-guard", "循环守卫", "连着空转或重复同一步时先提醒，还不改就停下这一轮"],
@@ -244,6 +248,41 @@ fn memory_delta_lines(before, now) {
     out
 }
 
+// —— environment —————————————————————————————————————————————————————
+// 在哪个目录、是不是 git 仓库、什么系统、命令用哪个 shell，另一条是今天几号。不说的话模型只能先
+// 跑 pwd、uname，搜资料时照训练时的印象写年份。git 分支和改动不写：随时在变，要用时自己查。
+//   放在用户的话后面（tail）：目录每个会话、每棵工作树都不一样，日期每天不一样，排在前面会让
+//   后面相同的规约、记忆、目录都共用不了前缀缓存
+//   changed：换了目录、过了零点才补发，各发各的；压缩吃掉副本会补
+fn environment(host) {
+    host.on("agent/step-start", |s| {
+        if !enabled(host, "environment") { return (); }
+        let v = host.view("environment");
+        if v == () { return (); }
+        let git = if v.git { "git 仓库" } else { "不是 git 仓库" };
+        let place = "<system-reminder>\n# 环境\n";
+        let today = "<system-reminder>\n今天是 ";
+        #{ context: [
+            #{
+                id: "environment",
+                place: "tail",
+                order: 6,
+                refresh: "changed",
+                marker: place,
+                body: place + "- 工作目录：" + v.cwd + "（" + git + "）\n- 系统：" + v.os + "\n- 命令行：" + v.shell + "\n</system-reminder>",
+            },
+            #{
+                id: "environment.date",
+                place: "tail",
+                order: 6,
+                refresh: "changed",
+                marker: today,
+                body: today + v.date + "\n</system-reminder>",
+            },
+        ] }
+    });
+}
+
 // —— listings ————————————————————————————————————————————————————————
 // 主会话（以及 listings: true 的子代理）在对话开头拿到一份「有哪些技能 / 工作流」的目录，用
 // /name 或 skill / workflow 工具加载全文。按预设过滤、按窗口算预算、首帧冻结都在视图里做好了。
@@ -364,6 +403,34 @@ fn chat(host) {
             marker: v.marker,
             body: v.body,
         }] }
+    });
+}
+
+// —— on-demand ———————————————————————————————————————————————————————
+// 预设设成按需的内置工具不在模型的工具表里，这里告诉它名字。每个会话、每个子代理各有各的名单，
+// 所以放在对话里，不写进 search_tool 的描述：工具表是整份请求的开头，那里差一个字，后面全都
+// 命不中前缀缓存。
+//   changed：换了预设、名单变了才重发；压缩吃掉副本会补
+//   名单空了（换到没有按需工具的预设）：发过才补一句撤回（replace），没发过就不提
+fn on_demand(host) {
+    let head = "<system-reminder>\n# 按需工具\n";
+    host.on("agent/step-start", |s| {
+        if !enabled(host, "on-demand") { return (); }
+        let v = host.view("on_demand");
+        if v == () { return (); }
+        let item = #{ id: "tools.on_demand", place: "preamble", order: 14, marker: head };
+        if v.names.is_empty() {
+            item.refresh = "replace";
+            item.body = head + "现在没有按需工具了，之前列的别再用。\n</system-reminder>";
+        } else {
+            let names = "";
+            for name in v.names {
+                names += if names == "" { name } else { ", " + name };
+            }
+            item.refresh = "changed";
+            item.body = head + "这些内置工具不在你的工具表里。要用哪颗，先用 search_tool 按名字搜出参数，再用 use_tool 调：\n" + names + "\n</system-reminder>";
+        }
+        #{ context: [item] }
     });
 }
 
@@ -774,9 +841,11 @@ fn workspace(host) {
         system_prompt(host);
         instructions(host);
         memory(host);
+        environment(host);
         listings(host);
         roster(host);
         chat(host);
+        on_demand(host);
         mcp(host);
         diagnostics(host);
         loop_guard(host);

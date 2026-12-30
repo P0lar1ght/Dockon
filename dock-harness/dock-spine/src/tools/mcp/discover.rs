@@ -3,7 +3,8 @@
 //! Hidden extras (MCP + infrequent local tools) stay registered for dispatch
 //! but are omitted from the sampler tools array (`Tools::specs_for_model`).
 //! MCP tool names ride a `<system-reminder>` in the history — names only, no
-//! descriptions — because `search_tool`'s on-demand line never lists them.
+//! descriptions; built-in on-demand tools ride another ([`on_demand_view`]). Neither
+//! goes into `search_tool`'s description, which is the same bytes on every page.
 //! When the set changes the next sample gets a delta (added / removed names).
 
 use std::collections::HashSet;
@@ -23,7 +24,7 @@ pub const USE_TOOL_NAME: &str = "use_tool";
 
 const SEARCH_TOOL_DESC: &str = "Search on-demand tools by keyword and retrieve their input schemas. \
 Matches MCP integrations (the built-in browser is the MCP server `browser`, tools mcp_browser__browser_*), \
-dynamic packages, and the built-in on-demand tools listed below. \
+dynamic packages, and the built-in on-demand tools named in the 按需工具 reminder. \
 Tools already in your tool list (bash, read_file, …) are not in this catalog: call them directly. \
 Returns only hits, each with a full input_schema, capped by limit (default 5, max 255). \
 Unmatched tools stay hidden; total_hidden_tools is the catalog size. \
@@ -31,16 +32,16 @@ A hit whose schema is already earlier in this conversation comes back as just it
 schema_in_context — call it with use_tool as-is. \
 Searching an exact tool name always returns that tool's full schema. \
 If status is \"partial\", some MCP servers may still be connecting. \
-Call matched tools with use_tool. Do not guess parameter names.\n";
+Call matched tools with use_tool. Do not guess parameter names.";
 
-/// `search_tool` 描述末尾的按需工具名单。名字来自这一页的实际按需集合（预设的
-/// `on_demand_tools`），由 `Tools::specs_for_model_on`
-/// 拼上；模型只需要知道名字，用时按精确名搜一次拿 schema。
-pub(crate) fn on_demand_line(names: &[String]) -> String {
-    if names.is_empty() {
-        return String::new();
-    }
-    format!("Built-in on-demand tools: {}.", names.join(", "))
+/// `host.view("on_demand")`：`names` = 这一页按需的内置工具（[`Tools::on_demand_on`]）。
+///
+/// 每页不一样，所以不写进 `search_tool` 的描述：工具表是整份请求的开头，那里差一个字，后面的
+/// 工具、系统提示和对话全都命不中前缀缓存。怎么告诉模型是 `harness` 插件的 `on-demand` 部分的
+/// 策略（前导 14、`changed`）；模型只需要知道名字，用时按精确名搜一次拿 schema。
+pub(crate) fn on_demand_view(exec: &cordis::Context) -> Option<Value> {
+    let tools = exec.get::<Tools>(crate::names::TOOLS)?;
+    Some(json!({ "names": tools.on_demand_on(exec) }))
 }
 
 const SEARCH_TOOL_PARAMS: &str = r#"{"type":"object","properties":{"query":{"type":"string","description":"Keywords to match against tool names, server/group names, and descriptions (e.g. \"linear create issue\", \"canvas\", \"browser\")."},"limit":{"type":"integer","minimum":1,"maximum":255,"description":"Maximum number of results (default 5, max 255)."}},"required":["query"]}"#;

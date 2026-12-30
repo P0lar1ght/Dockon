@@ -109,17 +109,17 @@ host.on("agent/step-start", |s| {
 `preamble` 条目在会话还没向模型发过请求时排在第一条用户消息**之前**（新会话请求头
 逐字节相同，跨会话命中前缀缓存），之后和 `tail` 一样追加在尾部。
 
-内置条目的 id：`instructions`、`memory`、`user-edits`、`mcp-apps.context`、
+内置条目的 id：`instructions`、`memory`、`environment`、`environment.date`、`user-edits`、`mcp-apps.context`、
 `mcp-apps.views`、`todo.carried`、`todo.watch`、`skills.listing`、`skills.added`、
 `workflows.listing`、`workflows.added`、`subagents.roster`、`subagents.team`、`subagents.checkin`、
-`chat.projects`、`mcp.catalog`、`mcp.instructions`、`goal.checkin`、`hooks.context`、`diagnostics`；脚本回字符串时是 `plugin:<插件id>`。
+`chat.projects`、`tools.on_demand`、`mcp.catalog`、`mcp.instructions`、`goal.checkin`、`hooks.context`、`diagnostics`；脚本回字符串时是 `plugin:<插件id>`。
 
-其中规约、记忆、两份目录、名册、日常聊天背景、MCP 工具清单、代码检查都是 **Dock 自带的 `harness` 插件**排的
+其中规约、记忆、环境信息、两份目录、名册、日常聊天背景、按需工具名单、MCP 工具清单、代码检查都是 **Dock 自带的 `harness` 插件**排的
 （源码在 `$DOCK_HOME/bundled/plugins/harness/source.rhai`），和你写的插件用的是同一套 API。想改其中一样：
 
 - 只换一条：自己的插件 `suppress` 掉那个 id，再给自己的一条（换个 id，不然一起被压）；
 - 整个部分不要：关掉它的开关——GUI 侧栏「插件」→ harness →「配置」，或 `/cordis set harness <部分> false`。
-  部分有 `system-prompt`、`instructions`、`memory`、`listings`、`roster`、`chat`、`mcp`、`diagnostics`、`loop-guard`、`workspace`；
+  部分有 `system-prompt`、`instructions`、`memory`、`environment`、`listings`、`roster`、`chat`、`on-demand`、`mcp`、`diagnostics`、`loop-guard`、`workspace`；
 - 别为了改一处就把整份复制到 `~/.dock/plugins/harness/`：那份盖住自带的之后，不再跟着 Dock 更新。
 
 预设的 `plugins` 名单管不住 `harness`。停用整颗，系统提示、规约、记忆这些就都没有了。改仓库里的自带源码、不想重编时，设
@@ -198,10 +198,12 @@ host.on("system-prompt/assemble", |p| {
 | `preset` | `id`、`name`、`replace_prompt`、`persona`（要放进系统提示的那份：`<persona>…</persona>` 段，或 `replace_prompt` 时的整份正文；没有是 `()`）、`collab`（协作方式段或 `()`） |
 | `instructions` | `body`（拼好的规约块，`()` = 没有可读的 AGENTS.md）、`marker`、`layers`（`[#{ label, path, text }]`，各层原文）、`budget_chars` |
 | `memory` | `enabled`、`body`（没开是 `()`）、`marker`（认完整一份的开头）。模型看得到的记忆提醒不在这份视图里：自带的 `harness` 用 `host.history(#{ kind: "reminder", prefix: "<system-reminder>\n# 长期记忆" })` 还原索引，只发变了的条目 |
+| `environment` | `cwd`、`git`（在不在 git 仓库里）、`os`、`shell`、`date`（本机时区的今天，`2026-12-30`） |
 | `chat` | `chat`（是不是日常聊天页）、`home`、`body`（不适用是 `()`）、`marker`、`projects` |
 | `skills` / `workflows` | `allowed`（这一页叫得动加载工具）、`body`（目录或 `()`）、`retract`（撤回那句）、`markers`；目录冻结之后才可用的：`added`（`[#{ name, row, brief }]`，`row` 同目录写法、`brief` 只剩名字）、`added_head`（增量开头）、`added_marker`、`budget`（一条增量能占的字数） |
 | `roster` | `body`（子代理名册或 `()`）、`marker` |
 | `team` | `body`（同组成员或 `()`，不在组里是 `()`）、`alone`（组里只剩自己）、`marker` |
+| `on_demand` | `names`（这一页按需的内置工具名，排好序；没有就是空数组） |
 | `mcp` | `servers`（`[#{ name, tools }]`：已启用、已连上、这一页的预设准用的服务器，按配置先后；`tools` 是启用的工具公名，排好序）。没挂 MCP 客户端是 `()`。`instructions`（`[#{ server, body, searched }]`：这一页的预设准用、给了 instructions 的服务器，`body` 里伪造框架的标签已转义，`searched` = 这一页模型看得到的 `search_tool` 结果命中过它）。自带的 `harness` 用 `host.history(#{ kind: "reminder", prefix: "<system-reminder>\n<mcp_servers" })` 还原模型眼里的清单，只发增减 |
 | `diagnostics` | `total`、`files`（`[#{ path, problems: [#{ line, column, message, source }] }]`）：语言服务器这一次多报的错误，在 `agent/step-start` / `agent/turn-end` 里读。`harness` 的「代码检查」开着就收集；想自己来说，关掉它，再在插件里 `host.provide("lspDiagnostics", #{ wait_ms: 1500 })` |
 

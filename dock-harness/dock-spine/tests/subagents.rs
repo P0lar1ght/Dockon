@@ -2810,6 +2810,17 @@ async fn a_writing_fork_works_in_its_own_worktree() {
         ),
         "告诉了它在工作树里"
     );
+    // 说明带着它自己的路径，只能排在任务后面：排在前面的话，同时派的几个从第一条消息起就
+    // 不一样，后面相同的规约、记忆、目录全都共用不了前缀缓存。
+    let at = |found: &dyn Fn(&LogEvent) -> bool| child.history.iter().position(found).unwrap();
+    let task = at(&|e| matches!(e, LogEvent::User(m) if m.text.contains("[")));
+    let note =
+        at(&|e| matches!(e, LogEvent::SystemReminder(t) if t.contains("isolated git worktree")));
+    assert!(
+        note > task,
+        "说明在 {note}，任务在 {task}：{:?}",
+        child.history
+    );
 
     // 收掉：改动还没合回去，留着。
     let sub = h.root.require::<Subagents>(SUBAGENTS).unwrap();
