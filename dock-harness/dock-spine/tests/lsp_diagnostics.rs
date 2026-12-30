@@ -263,14 +263,38 @@ async fn switching_it_off_turns_everything_off() {
     assert_eq!(p.fake.writes.load(Ordering::Relaxed), 0);
 }
 
-/// 关掉 `harness` 的「代码检查」，换自己的插件来说：它声明要，就照样收集，只听得到它的说法。
+/// `harness` 的「代码检查」从头关着，换自己的插件来说：它声明要，就照样起服务器、照样收集，
+/// 只听得到它的说法。
 #[tokio::test(flavor = "multi_thread")]
 async fn another_plugin_can_take_over_the_wording() {
     let home = home();
     let _env = env!(home);
     let p = Project::boot(home.path()).await;
-    // 服务器起来之前谁来问都是空的：先用自带的说法等到它报得出错。
-    p.warm().await;
+    let off = json!({ "diagnostics": false });
+    p.root
+        .require::<PluginSettings>(PLUGIN_SETTINGS)
+        .unwrap()
+        .set("harness", off.as_object().unwrap())
+        .unwrap();
+    let plugins = home.path().join("mine");
+    std::fs::create_dir_all(plugins.join("my-checks")).unwrap();
+    std::fs::write(
+        plugins.join("my-checks/source.rhai"),
+        r#"fn say(v) {
+            if v == () || v.total == 0 { () } else { "<system-reminder>我来说：" + v.total + " 个</system-reminder>" }
+        }
+        #{ inject: [], apply: |host| {
+            host.provide("lspDiagnostics", #{ wait_ms: 1500 });
+            host.on("agent/step-start", |s| say(host.view("diagnostics")));
+            host.on("agent/turn-end", |e| say(host.view("diagnostics")));
+        } }"#,
+    )
+    .unwrap();
+    p.root
+        .require::<DynamicRunner>(DYNAMIC_CORDIS_RUNNER)
+        .unwrap()
+        .boot_disk_from(&[(PersistScope::User, plugins)])
+        .await;
     let said = || -> Vec<String> {
         let sessions = p.root.require::<Sessions>(SESSIONS).unwrap();
         sessions
@@ -284,40 +308,18 @@ async fn another_plugin_can_take_over_the_wording() {
             })
             .collect()
     };
-    let before = said().len();
-    let off = json!({ "diagnostics": false });
-    p.root
-        .require::<PluginSettings>(PLUGIN_SETTINGS)
-        .unwrap()
-        .set("harness", off.as_object().unwrap())
-        .unwrap();
-    let plugins = home.path().join("mine");
-    std::fs::create_dir_all(plugins.join("my-checks")).unwrap();
-    std::fs::write(
-        plugins.join("my-checks/source.rhai"),
-        r#"#{ inject: [], apply: |host| {
-            host.provide("lspDiagnostics", #{ wait_ms: 1500 });
-            host.on("agent/step-start", |s| {
-                let v = host.view("diagnostics");
-                if v == () || v.total == 0 { () } else { "<system-reminder>我来说：" + v.total + " 个</system-reminder>" }
-            });
-        } }"#,
-    )
-    .unwrap();
-    p.root
-        .require::<DynamicRunner>(DYNAMIC_CORDIS_RUNNER)
-        .unwrap()
-        .boot_disk_from(&[(PersistScope::User, plugins)])
-        .await;
     p.call(
         "write_file",
-        json!({ "target_file": "lib.x", "contents": "DEF add\nDEF sub\nBAD mine\n" }),
+        json!({ "target_file": "lib.x", "contents": "BAD\n" }),
     );
-    p.turn().await;
-    assert_eq!(
-        said().split_off(before),
-        ["<system-reminder>我来说：1 个</system-reminder>"]
-    );
+    // 服务器还在起的时候问不出来，留到下一次：一直问到它报出来。
+    let from = Instant::now();
+    while said().is_empty() {
+        assert!(from.elapsed() < Duration::from_secs(20), "服务器没起来");
+        p.turn().await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(said(), ["<system-reminder>我来说：1 个</system-reminder>"]);
 }
 
 /// 项目自带的 lsp.json 没点头之前一台都不起，自动批准也不算；这一轮不等答复。点头之后就用上。

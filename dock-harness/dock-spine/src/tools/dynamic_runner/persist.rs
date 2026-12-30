@@ -141,20 +141,24 @@ const HARNESS_PARTS: &[&str] = &[
 ];
 
 /// 从 0.4.0 升上来：旧的自带插件里停用过的、用户级有同名插件盖着的，把 [`HARNESS`] 里那一部分
-/// 关掉——不然停用的又冒出来，盖住的变成两份同时在跑。旧目录随后就删，所以只搬一次。
-fn carry_over(id: &str, old: &Path) {
+/// 关掉——不然停用的又冒出来，盖住的变成两份同时在跑。回旧目录能不能删了：删了就不再搬，所以
+/// 设置没写成时留着，下次再搬（它不在自带清单里，留着也不会被装上）。
+fn carry_over(id: &str, old: &Path) -> bool {
     if !HARNESS_PARTS.contains(&id) {
-        return;
+        return true;
     }
     let disabled = load_dir(old, id, PersistScope::User).is_ok_and(|spec| !spec.enabled);
+    // 读得起来的才算盖住，0.4.0 也是这么挑的：只剩一个 plugin.toml 的目录盖不住自带的。
     let mine = persist_root(PersistScope::User).join(id);
-    let replaced = mine.join("source.rhai").is_file() || mine.join("plugin.toml").is_file();
+    let replaced = load_dir(&mine, id, PersistScope::User).is_ok();
     if !disabled && !replaced {
-        return;
+        return true;
     }
-    if let Err(e) = crate::host::plugin_settings::turn_off(HARNESS, id) {
+    let saved = crate::host::plugin_settings::turn_off(HARNESS, id);
+    if let Err(e) = &saved {
         eprintln!("[cordis] 没能关掉 {HARNESS} 的 {id}：{e}");
     }
+    saved.is_ok()
 }
 
 /// `dir` 是不是自带插件根（`$DOCK_HOME/bundled/plugins/`）下的一个插件目录。
@@ -416,8 +420,7 @@ pub fn bundled_root() -> PathBuf {
                 let known = files
                     .iter()
                     .any(|(rel, _)| rel.split('/').next() == Some(name.as_str()));
-                if !known && entry.path().is_dir() {
-                    carry_over(&name, &entry.path());
+                if !known && entry.path().is_dir() && carry_over(&name, &entry.path()) {
                     let _ = std::fs::remove_dir_all(entry.path());
                 }
             }
@@ -1965,12 +1968,19 @@ mod tests {
             ("memory", "name = \"长期记忆\"\nenabled = false\n"),
             ("roster", "name = \"子代理名册\"\n"),
             ("chat", "name = \"日常聊天背景\"\n"),
+            ("listings", "name = \"目录\"\n"),
             ("retired", "enabled = false\n"),
         ] {
             write(&old, &format!("{id}/plugin.toml"), manifest);
             write(&old, &format!("{id}/source.rhai"), source);
         }
         write(home.path(), "plugins/roster/source.rhai", source);
+        // 没有源码的空壳：0.4.0 里盖不住自带的，自带的一直在跑，所以不关。
+        write(
+            home.path(),
+            "plugins/listings/plugin.toml",
+            "enabled = true\n",
+        );
         let file = home.path().join("plugin-settings.json");
         write(
             home.path(),
@@ -2000,6 +2010,38 @@ mod tests {
         assert_eq!(
             saved(),
             serde_json::json!({ "harness": { "memory": true } })
+        );
+    }
+
+    /// 设置写不进去：旧目录留着（不会被装上），能写了再搬，停用过的不会就这么丢了。
+    #[test]
+    fn an_old_switch_waits_until_the_settings_can_be_written() {
+        let home = tempfile::tempdir().unwrap();
+        let _env = dock_base::test_env::scoped()
+            .set("DOCK_HOME", home.path())
+            .remove("DOCK_BUNDLED_DIR");
+        let old = home.path().join("bundled/plugins/memory");
+        write(&old, "plugin.toml", "enabled = false\n");
+        write(&old, "source.rhai", "#{ inject: [], apply: |host| {} }");
+        let file = home.path().join("plugin-settings.json");
+        std::fs::create_dir(&file).unwrap();
+
+        let root = bundled_root();
+        assert!(old.is_dir());
+        let ids: Vec<String> = scan(&[(PersistScope::User, root)])
+            .into_iter()
+            .map(|spec| spec.id)
+            .collect();
+        assert_eq!(ids, ["harness"]);
+
+        std::fs::remove_dir(&file).unwrap();
+        bundled_root();
+        assert!(!old.exists());
+        assert_eq!(
+            std::fs::read_to_string(&file)
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()),
+            Some(serde_json::json!({ "harness": { "memory": false } }))
         );
     }
 

@@ -5,11 +5,12 @@
 //! 单独一个测试二进制：每个用例都要一份隔离的 `DOCK_HOME`（自带插件物化在那里）。
 
 use cordis::Context;
-use dock_base::types::{RepeatClass, StepEnd, StepKind};
+use dock_base::types::{RepeatClass, StepEnd, StepKind, StepStart, TurnEnd};
 use dock_spine::{
-    install_policies, install_without_llm, AgentPreset, AgentPresets, SystemPrompt, AGENT_PRESETS,
-    STEP_END, SYSTEM_PROMPT,
+    install_policies, install_without_llm, AgentPreset, AgentPresets, PluginSettings, SystemPrompt,
+    Views, AGENT_PRESETS, PLUGIN_SETTINGS, STEP_END, STEP_START, SYSTEM_PROMPT, TURN_END, VIEWS,
 };
+use serde_json::{json, Value};
 
 /// 核心件 + 自带策略，当前预设是 `preset`（不给就没有预设服务）。
 async fn tree(preset: Option<AgentPreset>) -> Context {
@@ -202,70 +203,136 @@ async fn an_untrusted_project_plugin_with_the_same_id_keeps_the_bundled_one() {
 
 // —— 每一部分的开关 ———————————————————————————————————————————————————————
 
-/// 关掉一部分只少那一部分，别的照常；改了立刻生效，不用重新加载，再打开又回来。
+/// `harness` 的每一部分，和只有它给得出来的那几样（[`everything_said`] 里的叫法）。
+const PARTS: [(&str, &[&str]); 10] = [
+    ("system-prompt", &["基座"]),
+    ("instructions", &["instructions"]),
+    ("memory", &["memory"]),
+    ("listings", &["skills.listing", "workflows.listing"]),
+    ("roster", &["subagents.roster", "subagents.team"]),
+    ("chat", &["chat.projects"]),
+    ("mcp", &["mcp.catalog", "mcp.instructions"]),
+    ("diagnostics", &["diagnostics", "收尾拦一次"]),
+    ("loop-guard", &["loop.empty"]),
+    ("workspace", &["隔离工作树"]),
+];
+
+/// 每个钩子各跑一次，`harness` 一共给了哪几样，排好序。
+fn everything_said(root: &Context) -> Vec<String> {
+    use dock_spine::spawn_plan::{plan, SpawnPlan};
+    let start = StepStart::new(0, "main");
+    let seed = start.clone();
+    let items = root.waterfall(STEP_START, start, move || seed).into_items();
+    let mut said: Vec<String> = items.into_iter().map(|item| item.id).collect();
+    if assembled(root).1.starts_with("思考过程使用中文") {
+        said.push("基座".into());
+    }
+    let empty = StepEnd::new(
+        0,
+        "main",
+        StepKind::Empty,
+        vec![],
+        3,
+        0,
+        "",
+        RepeatClass::Normal,
+    );
+    said.extend(step_end(root, empty).1.map(|(id, _)| id));
+    let end = root.waterfall(TURN_END, TurnEnd::default(), TurnEnd::default);
+    if end.decision().is_some() {
+        said.push("收尾拦一次".into());
+    }
+    let writer = SpawnPlan {
+        git: true,
+        ..SpawnPlan::default()
+    };
+    if plan(root, writer).isolate {
+        said.push("隔离工作树".into());
+    }
+    said.sort();
+    said
+}
+
+/// 关掉一部分只少它给的那几样，别的照常；改了立刻生效，不用重新加载，再打开又回来。
+/// 原料是假视图给的，每一部分都有话说；脚本、开关、钩子都是真的。
 #[tokio::test]
 async fn each_part_has_its_own_live_switch() {
-    use dock_spine::spawn_plan::{plan, SpawnPlan};
-    let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
-    std::fs::write(
-        dock_base::config::dock_home().join("AGENTS.md"),
-        "先跑测试。\n",
-    )
-    .unwrap();
-    let root = tree(None).await;
-    root.plugin(dock_spine::tool_memory(), ())
-        .unwrap()
-        .wait()
-        .await
-        .unwrap();
-    // 每一部分各看一样只有它给得出来的东西。
-    let working = || -> Vec<&str> {
-        let told = dock_spine::step_start_reminders(&root, 0).join("\n");
-        let empty = StepEnd::new(
-            0,
-            "main",
-            StepKind::Empty,
-            vec![],
-            3,
-            0,
-            "",
-            RepeatClass::Normal,
-        );
-        let writer = SpawnPlan {
-            git: true,
-            ..SpawnPlan::default()
-        };
-        [
-            (
-                "system-prompt",
-                assembled(&root).1.starts_with("思考过程使用中文"),
-            ),
-            ("instructions", told.contains("先跑测试。")),
-            ("memory", told.contains("# 长期记忆")),
-            ("loop-guard", step_end(&root, empty).1.is_some()),
-            ("workspace", plan(&root, writer).isolate),
-        ]
-        .into_iter()
-        .filter_map(|(part, works)| works.then_some(part))
-        .collect()
-    };
-    let all = working();
-    assert_eq!(all.len(), 5, "{all:?}");
-    let settings = root
-        .require::<dock_spine::PluginSettings>(dock_spine::PLUGIN_SETTINGS)
-        .unwrap();
-    let switch = |part: &str, on: bool| {
-        let values = serde_json::json!({ part: on });
-        settings
-            .set("harness", values.as_object().unwrap())
+    let _env = dock_base::test_env::scoped().home();
+    let root = Context::new();
+    install_without_llm(&root).await.unwrap();
+    let block = |title: &str| format!("<system-reminder>\n# {title}\n正文\n</system-reminder>");
+    let one = |title: &str| json!({ "marker": format!("<system-reminder>\n# {title}"), "body": block(title) });
+    let listing = |title: &str| json!({ "allowed": true, "body": block(title), "retract": "", "markers": [], "added": [] });
+    let views = Views::default();
+    for (name, value) in [
+        ("session", json!({ "main": true })),
+        ("preset", Value::Null),
+        ("instructions", one("规约")),
+        (
+            "memory",
+            json!({ "enabled": true, "marker": "<system-reminder>\n# 长期记忆\n\n", "body": block("长期记忆") }),
+        ),
+        ("skills", listing("技能")),
+        ("workflows", listing("工作流")),
+        ("roster", one("名册")),
+        (
+            "team",
+            json!({ "marker": "<system-reminder>\n# 同组", "body": block("同组"), "alone": false }),
+        ),
+        ("chat", one("日常聊天")),
+        (
+            "mcp",
+            json!({
+                "servers": [{ "name": "fs", "tools": ["mcp_fs__read"] }],
+                "instructions": [{ "server": "fs", "body": "用法", "searched": true }],
+            }),
+        ),
+        (
+            "diagnostics",
+            json!({ "total": 1, "files": [{ "path": "a.rs", "problems": [{ "line": 1, "message": "错" }] }] }),
+        ),
+    ] {
+        // 登记到测试结束：回的句柄丢掉不等于撤掉。
+        let _ = views
+            .register(name, move |_| Some(value.clone()).filter(|v| !v.is_null()))
             .unwrap();
+    }
+    // 只有自带插件那一支看得到假视图。
+    let page = root.isolate(VIEWS);
+    page.provide(VIEWS, views).unwrap();
+    install_policies(&page).await.unwrap();
+
+    let expected = |off: &str| -> Vec<String> {
+        let mut rest: Vec<String> = PARTS
+            .iter()
+            .filter(|(part, _)| *part != off)
+            .flat_map(|(_, said)| said.iter().map(|s| s.to_string()))
+            .collect();
+        rest.sort();
+        rest
     };
-    for part in &all {
-        switch(part, false);
-        let rest: Vec<&str> = all.iter().copied().filter(|p| p != part).collect();
-        assert_eq!(working(), rest, "关掉 {part}");
-        switch(part, true);
-        assert_eq!(working(), all, "再打开 {part}");
+    assert_eq!(everything_said(&page), expected("一样都没关"));
+    let settings = page.require::<PluginSettings>(PLUGIN_SETTINGS).unwrap();
+    let keys: Vec<String> = settings
+        .schema("harness")
+        .unwrap()
+        .fields
+        .into_iter()
+        .map(|f| f.key)
+        .collect();
+    assert_eq!(
+        keys,
+        PARTS.map(|(part, _)| part),
+        "新加的部分也要在这里测到"
+    );
+    for (part, _) in PARTS {
+        for (on, off) in [(false, part), (true, "一样都没关")] {
+            let values = json!({ part: on });
+            settings
+                .set("harness", values.as_object().unwrap())
+                .unwrap();
+            assert_eq!(everything_said(&page), expected(off), "{part} = {on}");
+        }
     }
 }
 
