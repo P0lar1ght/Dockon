@@ -27,16 +27,18 @@ pub(crate) fn run(args: &str) -> String {
     let Some(file_path) = str_field(&v, PATH_KEYS) else {
         return "Error: file_path is required".into();
     };
-    let Some(old) = str_field(&v, &["old_string"]) else {
+    // 空串是有意思的：`old_string` 空 = 新建文件，`new_string` 空 = 删掉这一段。只有没给才算缺。
+    let text_arg = |key: &str| v.get(key).and_then(|x| x.as_str());
+    let Some(old) = text_arg("old_string") else {
         return "Error: old_string is required".into();
     };
-    let Some(new) = str_field(&v, &["new_string"]) else {
+    let Some(new) = text_arg("new_string") else {
         return "Error: new_string is required".into();
     };
     let replace_all = bool_field(&v, "replace_all");
     let path = resolve(&file_path);
     if old.is_empty() {
-        if path.exists() {
+        if std::fs::metadata(&path).is_ok_and(|m| m.is_dir() || m.len() > 0) {
             return format!(
                 "Error: {} already exists; empty old_string cannot overwrite",
                 path.display()
@@ -45,7 +47,7 @@ pub(crate) fn run(args: &str) -> String {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        return match std::fs::write(&path, &new) {
+        return match std::fs::write(&path, new) {
             Ok(()) => format!("created {}", path.display()),
             Err(e) => format!("Error writing {}: {e}", path.display()),
         };
@@ -58,7 +60,7 @@ pub(crate) fn run(args: &str) -> String {
     // 第一处——模型以为改的是自己瞄准的那处，实际可能是文件里另一处同名代码。
     // 这是数据损坏级的坑，而且模型被烧一次就再也不信这颗工具、整场会话改用
     // `sed` / `python -c`。Grok 与 DSH 在这里都是**报错**。
-    let hits = text.matches(&old).count();
+    let hits = text.matches(old).count();
     if hits == 0 {
         return format!("Error: old_string 未在 {} 中找到", path.display());
     }
@@ -70,9 +72,9 @@ pub(crate) fn run(args: &str) -> String {
         );
     }
     let next = if replace_all {
-        text.replace(&old, &new)
+        text.replace(old, new)
     } else {
-        text.replacen(&old, &new, 1)
+        text.replacen(old, new, 1)
     };
     match std::fs::write(&path, next) {
         Ok(()) => {
