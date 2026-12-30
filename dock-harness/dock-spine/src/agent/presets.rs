@@ -1230,22 +1230,32 @@ impl AgentPresets {
         self.current().role_label(type_id)
     }
 
-    /// 名册 reminder 里那一段：能派谁、新的写在哪儿。
+    /// 名册 reminder 里那一段：能派谁。随名册变；怎么新建、怎么改是固定的，见
+    /// [`Self::agent_file_rules`]。
     pub fn subagent_role_hint(&self) -> String {
         let roster = self.current_roster();
-        let who = if roster.is_empty() {
-            "This agent dispatches no other agents (its `agents` list is empty); subagent_type self still works.".to_string()
-        } else {
-            let list: Vec<String> = roster.iter().map(|(id, def)| listed(id, def)).collect();
-            format!("subagent_type is an agent id: {}.", list.join("; "))
-        };
+        if roster.is_empty() {
+            return "这个 agent 不派别的 agent（它的 `agents` 名单是空的）；subagent_type 填 self 照样能用。"
+                .to_string();
+        }
+        let mut lines = vec!["subagent_type 能填：".to_string()];
+        lines.extend(
+            roster
+                .iter()
+                .map(|(id, def)| format!("- {}", listed(id, def))),
+        );
+        lines.join("\n")
+    }
+
+    /// 系统提示里那一段：agent 的文件在哪、怎么新建和修改。只由当前预设决定。
+    pub fn agent_file_rules(&self) -> String {
         let narrowed = if self.current().delegates.is_some() {
-            " This agent only dispatches the ids in its own `agents` list: add a new id there too."
+            "这个 agent 只派自己 `agents` 名单里的：新加的 id 也要写进那份名单。"
         } else {
             ""
         };
         format!(
-            " {who} Every agent is one file, {WORKSPACE_DIR}/<id>.yml (id [a-z0-9][a-z0-9-]* or 1-16 Han characters); the user can also pick it with /preset and talk to it directly. To add or change one for the user, follow references/presets.md of the dock-harness skill: ask, show the full draft, write the file only after they confirm, then call task with reload_roster true (no spawn) to refresh the enum.{narrowed} Only write ~/.dock/presets/ if the user asks to save globally."
+            "每个 agent 是一个文件 `{WORKSPACE_DIR}/<id>.yml`（id 是 `[a-z0-9][a-z0-9-]*`，或 1–16 个汉字），用户也能用 /preset 选它直接对话。用户要新建或改 agent 时，照 dock-harness 技能的 references/presets.md 做：先问清楚，贴出完整草稿，用户确认了才写文件，再用 `task` 的 reload_roster: true 刷新名单（这一次不派活）。{narrowed}用户没说要全局的，就不写 `~/.dock/presets/`。"
         )
     }
 
@@ -3575,21 +3585,23 @@ mod tests {
         assert!(presets.allows("cordis_plugin"));
     }
 
+    /// 「极简」整份覆盖默认的系统提示，默认那份（和里面的规矩）一个字都不留。
     #[test]
-    fn minimal_appends_persona_inside_agent_preset() {
+    fn minimal_replaces_the_whole_prompt() {
         let dir = tempfile::tempdir().unwrap();
         let presets = AgentPresets::load(dir.path().to_path_buf());
         presets.apply(MINIMAL_PRESET_ID).unwrap();
-        assert!(!presets.replaces_prompt());
+        assert!(presets.replaces_prompt());
         let mut assembled = "You are a test agent.".into();
         presets.merge_persona(&mut assembled);
-        assert!(assembled.contains("test agent"), "{assembled}");
-        assert!(assembled.contains("<agent-preset>"));
-        assert!(assembled.contains("极少的工具"), "{assembled}");
-        assert!(
-            !assembled.contains("同一次回复一起发"),
-            "并行调用只写在基座，人设不再重复: {assembled}"
-        );
+        assert!(!assembled.contains("test agent"), "{assembled}");
+        assert!(!assembled.contains("<agent-preset>"), "{assembled}");
+        assert!(assembled.contains("用最少的请求和工具调用"), "{assembled}");
+        // 默认那份里的并行规矩没了，自己带着。
+        assert!(assembled.contains("同一次回复一起发"), "{assembled}");
+        for other in ["code", "explore", "review", "master"] {
+            assert!(!presets.get(other).unwrap().replace_prompt, "{other}");
+        }
     }
 
     #[test]
@@ -3630,43 +3642,44 @@ mod tests {
         assert_eq!(assembled.matches(PERSONA_OPEN).count(), 1);
         assert!(assembled.contains("</agent-preset>"));
         assert!(assembled.contains("做完再停"));
-        // 名册与写路径归 `task` 的 reminder，不再在系统提示里重写一遍。
+        // 能派谁、文件写在哪都不归人设：前者在名册提醒里，后者是系统提示的另一段。
         assert!(!assembled.contains("send_message"), "{assembled}");
         assert!(!assembled.contains("reload_roster"), "{assembled}");
         assert_eq!(presets.role_label("explore").as_deref(), Some("调查"));
         let hint = presets.subagent_role_hint();
         assert!(hint.contains("explore"), "{hint}");
         assert!(hint.contains("code (编码)"), "{hint}");
-        assert!(hint.contains("reload_roster"), "{hint}");
-        assert!(hint.contains(" .dock/presets/<id>.yml"), "{hint}");
-        assert!(hint.contains("~/.dock/presets"), "{hint}");
-        assert!(hint.contains("globally"), "{hint}");
-        assert!(
-            !hint.contains(&std::env::current_dir().unwrap().display().to_string()),
-            "role hint must not embed an absolute cwd: {hint}"
-        );
         // 角色说明现在也进 hint（原先只有 roster 段有）。
         assert!(hint.contains("要读很多、只要结论的派它"), "{hint}");
+        // 固定的说明不在名册里：名册变一次就重发一次。
+        assert!(!hint.contains("reload_roster"), "{hint}");
+        assert!(!hint.contains(".dock/presets"), "{hint}");
     }
 
-    /// 写在哪儿的说明不带绝对路径、也不随当前是哪个 agent 变：变了，历史里那份就要重发。
+    /// 写在哪儿的说明在系统提示里：不带绝对路径，也不随当前是哪个 agent、名册里有谁变。
     #[test]
     fn where_to_write_does_not_move_with_the_mode() {
         let dir = tempfile::tempdir().unwrap();
         let presets = AgentPresets::load(dir.path().to_path_buf());
-        let hint = presets.subagent_role_hint();
+        let rules = presets.agent_file_rules();
         for said in [
-            " .dock/presets/<id>.yml",
+            "`.dock/presets/<id>.yml`",
             "dock-harness",
-            "globally",
+            "reload_roster",
+            "用户确认了才写文件",
+            "没说要全局的，就不写 `~/.dock/presets/`",
             "[a-z0-9]",
         ] {
-            assert!(hint.contains(said), "{said}: {hint}");
+            assert!(rules.contains(said), "{said}: {rules}");
         }
         let cwd = std::env::current_dir().unwrap().display().to_string();
-        assert!(!hint.contains(&cwd), "{hint}");
+        assert!(!rules.contains(&cwd), "{rules}");
         presets.apply(MINIMAL_PRESET_ID).unwrap();
-        assert_eq!(presets.subagent_role_hint(), hint);
+        assert_eq!(presets.agent_file_rules(), rules);
+        std::fs::write(dir.path().join("extra.yml"), "name: 新来的\n").unwrap();
+        presets.resync();
+        assert!(presets.subagent_role_hint().contains("新来的"));
+        assert_eq!(presets.agent_file_rules(), rules, "名册变了说明不变");
     }
 
     /// 不派别人的 agent 也说清楚：新的写在哪儿、怎么让它派得动。
@@ -3677,14 +3690,15 @@ mod tests {
         let presets = AgentPresets::load(dir.path().to_path_buf());
         presets.apply("solo").unwrap();
         let hint = presets.subagent_role_hint();
-        for said in [
-            "dispatches no other",
-            " .dock/presets/<id>.yml",
-            "own `agents` list",
-        ] {
-            assert!(hint.contains(said), "{said}: {hint}");
-        }
+        assert!(
+            hint.contains("不派别的 agent") && hint.contains("self"),
+            "{hint}"
+        );
         assert!(!hint.contains("explore"), "{hint}");
+        let rules = presets.agent_file_rules();
+        for said in ["`.dock/presets/<id>.yml`", "也要写进那份名单"] {
+            assert!(rules.contains(said), "{said}: {rules}");
+        }
         let report = presets.reload_roster_report();
         assert!(report.contains("only self") && report.contains(".dock/presets"));
         assert!(report.contains("list of solo"), "{report}");

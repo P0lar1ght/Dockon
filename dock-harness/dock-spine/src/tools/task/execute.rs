@@ -25,17 +25,21 @@ use super::types::{
 use super::{depth_of, Subagents, MAX_SUBAGENT_DEPTH};
 use crate::session::lineage::Seed;
 
-const TASK_PARAMS: &str = r#"{"type":"object","properties":{"prompt":{"type":"string","description":"Complete standalone task. With context empty the child does not see this conversation."},"description":{"type":"string","description":"3-5 word label."},"subagent_type":{"type":"string","description":"Agent id, or self to branch yourself (same prompt, tools and model); the enum is the callable set."},"context":{"type":"string","enum":["fork","empty"],"description":"fork = the child starts with this whole conversation so far (cheap: it shares your prompt cache); empty = it starts blank with only the prompt. Default: fork for self, empty for a role. A role with fork keeps your prompt and tools and works under that role on top."},"promote":{"type":"string","description":"An idle or finished agent_id you spawned: turn it into an independent session on its own page instead (asks the user first). prompt and description may be empty strings; other fields are ignored."},"detach":{"type":"boolean","description":"self only: split off an independent session on its own page instead of a subagent. It does not report back; the user takes it over. Asks the user first."},"run_in_background":{"type":"boolean","description":"Default true: returns an agent_id now and notifies you when the turn ends. false only when the next action needs the result."},"model":{"type":"string","description":"Model id from the 可选模型 list for this child only. Omit to use the role file or this session. Works with resume_from (e.g. continue a rate-limited child on another model); not with context fork."},"effort":{"type":"string","description":"Reasoning effort for that model, if it has levels."},"resume_from":{"type":"string","description":"A disposed agent_id: continue its transcript with this prompt."},"reload_roster":{"type":"boolean","description":"Re-read .dock/presets/*.yml and return the agent ids you can dispatch, without spawning (omit the spawn fields). Use after writing a new one."},"team":{"type":"string","description":"Optional team name. Children you spawn into the same team can send_message each other directly (and see each other in list_agents); without it they only talk to you."}},"required":["prompt","description"]}"#;
+const TASK_PARAMS: &str = r#"{"type":"object","properties":{"prompt":{"type":"string","description":"Complete standalone task. With context empty the child does not see this conversation."},"description":{"type":"string","description":"3-5 word label."},"subagent_type":{"type":"string","description":"Agent id, or self to branch yourself (same prompt, tools and model)."},"context":{"type":"string","enum":["fork","empty"],"description":"fork = the child starts with this whole conversation so far (cheap: it shares your prompt cache); empty = it starts blank with only the prompt. Default: fork for self, empty for any other agent. Another agent with fork keeps your prompt and tools and works under its own role on top."},"promote":{"type":"string","description":"Turn an idle or finished agent_id of yours into an independent session on its own page (asks the user first). prompt and description may be empty; other fields are ignored."},"detach":{"type":"boolean","description":"self only: split off an independent session on its own page instead of a subagent. It does not report back; the user takes it over. Asks the user first."},"run_in_background":{"type":"boolean","description":"Default true: returns an agent_id now and notifies you when the turn ends. false only when the next action needs the result."},"model":{"type":"string","description":"Model id from the 可选模型 list in the 子代理名册 reminder, for this child only. Omit to use the one in the agent's file, else this session's. Works with resume_from (e.g. continue a rate-limited child on another model); not with context fork."},"effort":{"type":"string","description":"Reasoning effort for that model, if it has levels."},"resume_from":{"type":"string","description":"A disposed agent_id: continue its transcript with this prompt."},"reload_roster":{"type":"boolean","description":"Re-read .dock/presets/*.yml and return the agent ids you can dispatch, without spawning (omit the spawn fields). Use after writing a new one."},"team":{"type":"string","description":"Optional team name. Your children in the same team can send_message each other and see each other in list_agents; without it they only talk to you."}},"required":["prompt","description"]}"#;
 
-const TASK_DESC: &str = "Delegate work to a role from this mode's agents/ roster. \
-The child has its own context and a durable agent_id and stays idle between turns, so a \
-delegation is a conversation, not a one-shot handoff. Subagents are not jobs: kill_task \
-does not see them. A background child's turn end reaches you as a notification; never poll.\n\
-Talk to a child with send_message (a running child reads it next step; an idle one starts a \
-turn), list_agents for state, interrupt_agent to stop its turn. The child replies with \
-send_message, or its final text is forwarded. Children spawned with the same team can message \
-each other directly; you still get each one's turn-end notice. After writing a new Agent mode directory, apply \
-it with /preset before spawning its roles; reload_roster does not switch modes. Nesting depth is capped by the mode (subagents.max_depth, default 1).";
+const TASK_DESC: &str = "Hand a piece of work to another agent. The ids you can use, and what each is for, are in the \
+子代理名册 reminder.\n\
+- Worth it: independent pieces that can run at the same time; reading a lot when you only need the conclusion; a check by \
+someone who did not do the work (give it the change, not your verdict).\n\
+- Not worth it: a handful of calls would settle it, or you already know where to look. The child knows only what you write \
+and you see only what it sends back, so every handoff loses detail and costs tokens. When unsure, do it yourself.\n\
+- Write a prompt that stands alone: the goal, what is already decided or ruled out, which files matter, what to report back.\n\
+- A child keeps its context and its agent_id after it finishes: follow up with send_message (running: read at its next step; \
+idle: starts a turn). list_agents shows state, interrupt_agent stops a turn; kill_task does not see children.\n\
+- You are notified when a background child finishes. Until then do not poll, do not guess its result, and do not do the \
+same work yourself.\n\
+- A result that ends with a [worktree] section left its changes on that branch, not in your files: merge them with the \
+command it gives.";
 
 pub(super) fn spec() -> dock_base::types::ToolSpec {
     dock_base::types::ToolSpec {
@@ -580,6 +584,19 @@ mod tests {
     use crate::tools::registry::{ToolBody, Tools};
     use dock_base::types::ToolSpec;
     use std::sync::{Arc, Mutex};
+
+    /// 说明里指过去的那条提醒真的叫这个名字；预设改成一个文件一个 agent 之前的说法不许留着。
+    #[test]
+    fn the_description_points_at_the_roster_that_exists() {
+        let (_, title) = super::super::ROSTER_MARKER.split_once("# ").unwrap();
+        for text in [TASK_DESC, TASK_PARAMS] {
+            assert!(text.contains(&format!("{title} reminder")), "{text}");
+            for gone in ["agents/ roster", "mode directory", "this mode", "role file"] {
+                assert!(!text.contains(gone), "{gone}：{text}");
+            }
+        }
+        serde_json::from_str::<serde_json::Value>(TASK_PARAMS).unwrap();
+    }
 
     fn spec() -> ToolSpec {
         ToolSpec {

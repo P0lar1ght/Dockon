@@ -29,15 +29,22 @@ $DOCK_HOME/memory/
 
 旧版扁平 `~/.dock/memory` / `.dock/memory` **只读兼容**，不再双写。
 
-## 注入：消息流里的 reminder，不进系统提示
+## 注入：说明进系统提示，索引进对话
 
-记忆开启时，自带插件 `harness`（`dynamic_runner/builtin/harness/source.rhai`）的 `memory` 部分读视图 `host.view("memory")`，在 `agent/step-start` 排一条前导条目（order 7，排在工程规约之后、待办之前，`refresh: changed`）；正文由 `tool-memory` 渲染：路径说明 + 各 scope 的 `MEMORY.md` 正文（超长截断；缺失则仅路径提示）包进 `<system-reminder>`，开头固定是 `<system-reminder>\n# 长期记忆`。关闭时不注入。放置与 `AGENTS.md` 相同（`preamble` 条目）：会话还没向模型发过请求时排在第一条用户消息**之前**，新会话的请求头逐字节相同、跨会话命中前缀缓存；之后的注入追加在尾部。
+分成两份：
+
+- **固定的说明**（`tools/memory/prompt.rs` 的 `MEMORY_RULES`）：怎么找、怎么写、frontmatter 约定。不带路径，哪个项目都一字不差，由 `harness` 的 `memory` 部分放进系统提示（段 `memory`，视图的 `rules`）。压缩不掉，不用重发。
+- **会变的索引**：每个范围的目录和 `MEMORY.md` 正文，放对话里，下面说的都是它。
+
+一颗记忆工具都叫不动的页（「极简」、名单里没有 `memory_*` 的预设）两份都不发（`usable_on`）。
+
+记忆开启时，自带插件 `harness`（`dynamic_runner/builtin/harness/source.rhai`）的 `memory` 部分读视图 `host.view("memory")`，在 `agent/step-start` 排一条前导条目（order 7，排在工程规约之后、待办之前，`refresh: changed`）；正文由 `tool-memory` 渲染：各 scope 的目录 + `MEMORY.md` 正文（去掉文件头那几行，超长截断；缺失则仅路径提示）包进 `<system-reminder>`，开头固定是 `<system-reminder>\n# 长期记忆`。关闭时不注入。放置与 `AGENTS.md` 相同（`preamble` 条目）：会话还没向模型发过请求时排在第一条用户消息**之前**，新会话的请求头逐字节相同、跨会话命中前缀缓存；之后的注入追加在尾部。
 
 **只追加、不原地改写，而且只发变了的部分**（`harness` 插件的 `memory` 部分的策略）：
 
 - 历史里还没有完整的一份（新会话、压缩吃掉了）：发完整的一份。
 - 有了：拿模型看得到的历史里「最近一份完整的 + 之后的增量」还原出模型眼里的索引，和现在的比，只发**新增 / 删掉的条目**（`# 长期记忆 · 索引更新`，按范围列「删掉：」「新增：」；改过的条目算先删后加，顺序变了不算）。没变就不发。
-- 说明、路径这些外框变了（换了工作区、某个范围第一次有了笔记或观察）：再发完整的一份。
+- 路径这些外框变了（换了工作区、某个范围第一次有了笔记或观察）：再发完整的一份。
 
 还原只看模型看得到的历史（`host.history`，`kind: "reminder"`、前缀 `<system-reminder>\n# 长期记忆`），压缩、`/resume`、撤回之后跟着变，插件自己不记状态。`/context` 的「记忆」一行算的是最近那份完整的；之后的增量算在消息里。它原来是系统提示里唯一随工作区（workspace scope）和每次 `MEMORY.md` 重新生成而变的一段，搬走后系统提示前缀不再因此作废。`MEMORY.md` 由会话内容沉淀而来，注入前与 `AGENTS.md` 走同一套中和：内容里的 `<system-reminder>` 变体会被转义，不能提前闭合或伪造提醒框架。
 

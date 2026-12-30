@@ -7,7 +7,7 @@
 - **ctx**：`"agentPresets"`
 - **模型工具**：—
 
-人设追加进系统提示时包在 `<agent-preset>` 里，不再写 `# Agent 预设：名字`。`minimal` 的 `replace_prompt` 关闭，base 仍在。
+人设追加进系统提示时包在 `<agent-preset>` 里，不再写 `# Agent 预设：名字`。`minimal` 开着 `replace_prompt`：它自己那几句就是整份系统提示，默认的一段都不带。
 
 一个 `.yml` 文件就是一个 agent：文件名是 id，里面写人设、工具名单、能派谁。选来直接对话的是它，被别的 agent 派出去的也是它。
 

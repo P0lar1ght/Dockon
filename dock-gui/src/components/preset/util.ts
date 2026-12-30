@@ -164,6 +164,10 @@ export function promptPartLabel(id: string): string {
   switch (id) {
     case "base":
       return "Dock 基础提示";
+    case "memory":
+      return "记忆怎么用";
+    case "agents":
+      return "子代理怎么管";
     case "persona":
       return "角色提示词";
     case "persona-replace":

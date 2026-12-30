@@ -107,6 +107,8 @@ Esc / Stop 在每个采样边界检查。
 | 段（id / 槽位） | 内容 |
 | --- | --- |
 | `base` | Dock 的基座：身份与不随预设变的工作底线，不点名工具 |
+| `memory` 10 | 记忆怎么读、怎么写（记忆开着、又叫得动记忆工具时；`replace_prompt` 的预设也带）。有哪些笔记在对话里 |
+| `agents` 12 | agent 的文件在哪、怎么新建、怎么挑模型（这一页叫得动 `task` 时）。能派谁在对话里 |
 | `persona` 20 | 当前预设的 `persona`（`replace_prompt: true` 时整份替换，段名 `persona-replace`） |
 | `collab` 22 | 预设声明的分组与共享状态（`<collaboration>` 段，见 `presets.md`） |
 | `hook:<id>` 45 | 磁盘插件 `host.on("system-prompt/assemble")` 回字符串加的段 |

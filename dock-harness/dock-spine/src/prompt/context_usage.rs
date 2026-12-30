@@ -482,6 +482,8 @@ fn system_detail(assembly: &PromptAssembly, snap: &ContextSnapshot) -> Occupancy
 fn section_label(id: &str) -> String {
     match id {
         "base" => "基座".into(),
+        "memory" => "记忆怎么用".into(),
+        "agents" => "子代理怎么管".into(),
         "persona" | "persona-replace" => "人设".into(),
         "plan" => "计划".into(),
         "goal" => "目标".into(),
@@ -1162,7 +1164,7 @@ fn extra_categories(ctx: &Context, _assembly: &PromptAssembly) -> Vec<ContextCat
     // 开着但本会话还没注入时，按下一步将要注入的那份估。
     if let Some(mem) = ctx.get::<crate::tools::memory::Memory>(MEMORY) {
         let injected = crate::tools::memory::injected_copy(ctx);
-        if mem.enabled() || injected.is_some() {
+        if crate::tools::memory::usable_on(ctx, &mem) || injected.is_some() {
             let (tokens, note) = if let Some(copy) = injected {
                 (estimate_text_tokens(&copy), "MEMORY.md · 已计入消息")
             } else {

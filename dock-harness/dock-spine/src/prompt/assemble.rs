@@ -3,7 +3,7 @@ use cordis::{plugin, Context, Inject, Plugin};
 use crate::names::{CONTEXT, PROMPT_ASSEMBLE, SYSTEM_PROMPT};
 use crate::prompt::context_book::ContextBook;
 
-/// 系统提示的段落槽位。产品里的段都是 `harness` 插件的 `system-prompt` 部分给的（基座、人设 20、
+/// 系统提示的段落槽位。产品里的段都是 `harness` 插件的 `system-prompt` 部分给的（基座、记忆怎么用 10、子代理怎么管 12、人设 20、
 /// 协作方式 22，见 `dynamic_runner/builtin/harness/source.rhai`）；同 order 按 id
 /// 排，提示词字节稳定，与插件挂载先后无关。
 ///

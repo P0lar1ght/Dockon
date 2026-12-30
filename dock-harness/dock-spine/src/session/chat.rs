@@ -1,7 +1,7 @@
 //! 日常聊天页（不绑项目的会话）的背景：`host.view("chat")`。
 //!
-//! 告诉模型这里没有项目、要在某个项目里动手就用 `project_task`，并列出认识的项目——
-//! 不说的话模型不知道有这颗按需工具，会拿 bash 直接跨目录去改别的项目（实测）。
+//! 告诉模型这里没有项目，并列出 `project_task` 能派到的项目。怎么派、别跨目录去改，这些不变的
+//! 在 `master` 预设的人设里（不说的话它会拿 bash 直接跨目录去改别的项目，实测）。
 //! 怎么进对话是 `harness` 插件的 `chat` 部分的策略（前导 14、`once`：这段会话里发过就不再发）。
 //! `project_task` 本身在 `dock-orchestrator`（跨会话的能力归 Orchestration），这里只认名字。
 
@@ -59,7 +59,7 @@ fn chat_body(exec: &Context) -> Option<String> {
     {
         return None;
     }
-    Some(render_chat_reminder(&home, &known_projects(exec)))
+    Some(render_chat_reminder(&known_projects(exec)))
 }
 
 /// `host.view("chat")`：`chat` = 这一页是不是日常聊天；`body` = 背景提醒（`null` =
@@ -86,10 +86,11 @@ pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
     }))
 }
 
-fn render_chat_reminder(home: &Path, known: &[PathBuf]) -> String {
+/// 只放会变的：认识哪些项目。要动手就派过去、别跨目录改，这些不变的在 `master` 预设的人设里
+/// （这种页只用 Master，见 [`bound_preset`]）；目录在环境信息里。
+fn render_chat_reminder(known: &[PathBuf]) -> String {
     format!(
-        "{CHAT_MARKER}：没有绑定项目，工作目录 {} 只是这段聊天自己的空目录。用户要在某个项目里真的动手（改代码、跑命令、查仓库）时，用 project_task 派到那个项目的会话里去做（先 list 看看各项目在干嘛，有合适的会话就接着说），结果会自动送回这里；不要在这里用 bash 或文件工具跨目录直接去动别的项目。\n{}\n</system-reminder>",
-        home.display(),
+        "{CHAT_MARKER}：没有绑定项目，要动手用 project_task 派过去。\n{}\n</system-reminder>",
         list_projects(known)
     )
 }
@@ -129,15 +130,31 @@ mod tests {
     /// 日常聊天的提醒点名 project_task、列出认识的项目；以标记开头，发过一次就认得出来。
     #[test]
     fn the_chat_reminder_names_the_tool_and_the_projects() {
-        let text = render_chat_reminder(
-            Path::new("/home/me/.dock/chats/x"),
-            &[PathBuf::from("/work/dock")],
-        );
+        let text = render_chat_reminder(&[PathBuf::from("/work/dock")]);
         assert!(text.starts_with(CHAT_MARKER), "{text}");
         assert!(text.contains("project_task"), "{text}");
         assert!(text.contains("dock（/work/dock）"), "{text}");
         assert!(text.ends_with("</system-reminder>"), "{text}");
-        let none = render_chat_reminder(Path::new("/c"), &[]);
+        let none = render_chat_reminder(&[]);
         assert!(none.contains("还没有用 Dock 打开过任何项目"), "{none}");
+    }
+
+    /// 提醒里不再重复的那几条规矩，`master` 的人设真的都有。
+    #[test]
+    fn the_master_persona_carries_the_rules_the_reminder_leaves_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let persona = crate::agent::presets::AgentPresets::load(dir.path().to_path_buf())
+            .get(MASTER_PRESET_ID)
+            .unwrap()
+            .persona;
+        for rule in [
+            "这段会话自己的空目录",
+            "不要跨目录直接去改别的项目",
+            "用 project_task 派到那个项目的会话里做",
+            "先 project_task list 看看",
+            "结果会自动送回这里",
+        ] {
+            assert!(persona.contains(rule), "{rule}：{persona}");
+        }
     }
 }
