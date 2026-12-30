@@ -59,8 +59,8 @@
 #                      本地算出来的金额永远标「约 …（按 config 单价估算）」，不是
 #                      账单：不含分时折扣（如 DeepSeek off-peak 半价）。上游若在
 #                      响应里带了费用（目前只有 xAI），以上游为准且不加「约」。
-#   prompt_cache       仅 messages 后端：true（默认）往 system / 对话尾部打
-#                      cache_control 断点，长会话每轮省掉重复前缀的计费。自建
+#   prompt_cache       仅 messages 后端：true（默认）往 system / 开头背景 / 对话尾部
+#                      打 cache_control 断点，省掉重复前缀的计费。自建
 #                      /v1/messages 代理不认这个字段时置 false。另两条 wire 的
 #                      前缀缓存由上游自动做，这个键对它们无效。
 #   auth               走**订阅通道**：值是鉴权 provider id（"chatgpt" 或 "grok"）。

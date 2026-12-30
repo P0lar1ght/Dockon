@@ -17,6 +17,7 @@ mod responses;
 mod retry;
 pub mod systemone;
 mod tool_images;
+mod user_runs;
 mod ws;
 
 use std::time::{Duration, Instant};
@@ -1789,7 +1790,7 @@ fn messages(request: &PromptRequest, user_images: &[Vec<UserImage>], vision: boo
     }
     flush_unmatched_tools(&mut out, &mut pending);
     flush_pending_tool_images(&mut out, &mut pending_images, vision);
-    out
+    user_runs::merge(out, user_runs::Join::Text("text"))
 }
 
 fn flush_unmatched_tools(out: &mut Vec<Value>, pending: &mut Vec<String>) {

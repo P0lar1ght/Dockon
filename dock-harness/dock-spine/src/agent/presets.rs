@@ -156,7 +156,7 @@ pub struct AgentPreset {
     /// `tools` 允许名单里才算数。见 [`resident_matches`]。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resident_tools: Vec<String>,
-    /// 按需工具：本地工具也不进模型工具表，模型只在 `search_tool` 的描述里看到名字，
+    /// 按需工具：本地工具也不进模型工具表，模型只在「按需工具」提醒里看到名字，
     /// 用时经 `search_tool` / `use_tool` 调。`None` / `[]` = 全部常驻（MCP 与动态包
     /// 照旧藏着）。写法同 [`Self::resident_tools`]，常驻优先。用户 / 项目层覆盖内置
     /// 预设而没写这一项时沿用内置的名单。
@@ -364,8 +364,8 @@ struct Inner {
 pub struct AgentPresets {
     inner: Arc<Mutex<Inner>>,
     /// 从父会话继承下来的工具排序依据。子代理 overlay 只带**一个**角色预设，
-    /// 自己算出来的「到处都允许」会变成「这个角色允许的全部」——和父会话的分组
-    /// 不同，工具表就对不齐，前缀白排。见 [`Self::universal_tools`]。
+    /// 自己算出来的先后只看得见这一个角色——和父会话排得不一样，工具表就对不齐，
+    /// 公共的开头白排。见 [`Self::universal_tools`]。
     order: Option<Arc<UniversalTools>>,
     /// 见 [`Self::depth`]。
     depth: u32,
@@ -392,8 +392,8 @@ impl AgentPresets {
 
     /// 同 [`Self::overlay`]，另外继承父会话的工具排序依据。
     ///
-    /// 真正 spawn 子代理走这条：不继承的话，父子两边的工具表分组不同，子代理那张
-    /// 表就不再是主会话那张的真前缀，公共头每次冷启动都要重付。预览类的调用
+    /// 真正 spawn 子代理走这条：不继承的话，父子两边的工具表排得不一样，都有的那几颗
+    /// 就不在同一个开头里，公共头每次冷启动都要重付。预览类的调用
     /// （`/context` 占用估算）用 [`Self::overlay`] 就行，它们不发请求。
     pub fn overlay_with_order(preset: AgentPreset, order: Arc<UniversalTools>) -> Self {
         Self::overlay_inner(preset, Some(order))
@@ -432,12 +432,6 @@ impl AgentPresets {
     /// 对着用户那一头的事：直接问用户、管这场对话的目标、请用户接手，还有装停插件（它管住的是
     /// 之后每一次调用，不该由派出去的来定）。被派出去的做不了，名单里写了也一样，有话跟派它的说。摆不出来，搜不到，硬调也拒（`Tools::outside_allowlist`）。
     pub fn is_for_main_only(&self, name: &str) -> bool {
-        const MAIN_ONLY: [&str; 4] = [
-            "ask_user_question",
-            "update_goal",
-            "handoff_to_user",
-            crate::tools::tool_cordis::PLUGIN,
-        ];
         self.depth > 0 && MAIN_ONLY.contains(&name)
     }
 
@@ -979,34 +973,32 @@ impl AgentPresets {
         })
     }
 
-    /// 名册里所有白名单的快照，用来判断一个工具是不是**到处都允许**。
+    /// 工具表的排序依据：名册里每一份定义把哪些工具摆在表上。
     ///
     /// 取的是**整份名册**（每个预设 + 它旗下每个角色），不是「当前预设」：子代理
     /// 的 `"agentPresets"` 是隔离的，它的 current 是角色而不是模式，按 current 算
     /// 出来的顺序父子两边对不上，那就白排了。整份名册是从同一批文件读出来的，父子
     /// 算出来一模一样。
     ///
-    /// 坏掉的预设放行一切（见 [`Self::allows`]），不构成约束。
+    /// 坏掉的预设不算数。
     pub fn universal_tools(&self) -> Arc<UniversalTools> {
         if let Some(order) = &self.order {
             return order.clone();
         }
         let inner = self.inner.lock().unwrap();
-        let mut lists = Vec::new();
-        for preset in inner.presets.values() {
-            if preset.broken.is_some() {
-                continue;
-            }
-            if let Some(allow) = &preset.tools {
-                lists.push(allow.clone());
-            }
-            for def in preset.agents.values().filter(|d| d.broken.is_none()) {
-                if let Some(allow) = &def.tools {
-                    lists.push(allow.clone());
-                }
-            }
-        }
-        Arc::new(UniversalTools { lists })
+        let tables = inner
+            .presets
+            .values()
+            .filter(|p| p.broken.is_none())
+            .flat_map(|p| std::iter::once(p).chain(p.agents.values()))
+            .filter(|def| def.broken.is_none())
+            .map(|def| TableRule {
+                tools: def.tools.clone(),
+                on_demand: def.on_demand_tools.clone().unwrap_or_default(),
+                resident: def.resident_tools.clone(),
+            })
+            .collect();
+        Arc::new(UniversalTools { tables })
     }
 
     pub fn allows(&self, name: &str) -> bool {
@@ -1238,22 +1230,32 @@ impl AgentPresets {
         self.current().role_label(type_id)
     }
 
-    /// 名册 reminder 里那一段：能派谁、新的写在哪儿。
+    /// 名册 reminder 里那一段：能派谁。随名册变；怎么新建、怎么改是固定的，见
+    /// [`Self::agent_file_rules`]。
     pub fn subagent_role_hint(&self) -> String {
         let roster = self.current_roster();
-        let who = if roster.is_empty() {
-            "This agent dispatches no other agents (its `agents` list is empty); subagent_type self still works.".to_string()
-        } else {
-            let list: Vec<String> = roster.iter().map(|(id, def)| listed(id, def)).collect();
-            format!("subagent_type is an agent id: {}.", list.join("; "))
-        };
+        if roster.is_empty() {
+            return "这个 agent 不派别的 agent（它的 `agents` 名单是空的）；subagent_type 填 self 照样能用。"
+                .to_string();
+        }
+        let mut lines = vec!["subagent_type 能填：".to_string()];
+        lines.extend(
+            roster
+                .iter()
+                .map(|(id, def)| format!("- {}", listed(id, def))),
+        );
+        lines.join("\n")
+    }
+
+    /// 系统提示里那一段：agent 的文件在哪、怎么新建和修改。只由当前预设决定。
+    pub fn agent_file_rules(&self) -> String {
         let narrowed = if self.current().delegates.is_some() {
-            " This agent only dispatches the ids in its own `agents` list: add a new id there too."
+            "这个 agent 只派自己 `agents` 名单里的：新加的 id 也要写进那份名单。"
         } else {
             ""
         };
         format!(
-            " {who} Every agent is one file, {WORKSPACE_DIR}/<id>.yml (id [a-z0-9][a-z0-9-]* or 1-16 Han characters); the user can also pick it with /preset and talk to it directly. To add or change one for the user, follow references/presets.md of the dock-harness skill: ask, show the full draft, write the file only after they confirm, then call task with reload_roster true (no spawn) to refresh the enum.{narrowed} Only write ~/.dock/presets/ if the user asks to save globally."
+            "每个 agent 是一个文件 `{WORKSPACE_DIR}/<id>.yml`（id 是 `[a-z0-9][a-z0-9-]*`，或 1–16 个汉字），用户也能用 /preset 选它直接对话。用户要新建或改 agent 时，照 dock-harness 技能的 references/presets.md 做：先问清楚，贴出完整草稿，用户确认了才写文件，再用 `task` 的 reload_roster: true 刷新名单（这一次不派活）。{narrowed}用户没说要全局的，就不写 `~/.dock/presets/`。"
         )
     }
 
@@ -2746,28 +2748,55 @@ fn shipped_index(id: &str) -> Option<usize> {
     SHIPPED.iter().position(|(shipped, _)| *shipped == id)
 }
 
-/// 名册里所有工具白名单的快照。见 [`AgentPresets::universal_tools`]。
+/// 只归对着用户那一头的工具，见 [`AgentPresets::is_for_main_only`]。
+const MAIN_ONLY: [&str; 4] = [
+    "ask_user_question",
+    "update_goal",
+    "handoff_to_user",
+    crate::tools::tool_cordis::PLUGIN,
+];
+
+/// 名册里每一份定义的工具表怎么来的。见 [`AgentPresets::universal_tools`]。
 ///
-/// 存在的理由是前缀缓存：子代理那张工具表是主会话那张按角色白名单过滤出来的，
-/// 被过滤掉的项若散落在数组中间，序列化出来的 `tools` 就会从第一个缺口处和主会话
-/// 分叉。而 tools 排在整份 prompt 的最前面，一分叉，后面**整段**都得重算——这正是
-/// 每个子代理第一次调用要整份满价的原因。把「到处都允许」的排前面，子代理的数组
-/// 就成了主会话数组的真前缀，公共头能整段命中。
+/// 存在的理由是前缀缓存：子代理那张工具表和主会话那张只有一部分相同，相同的若散落在
+/// 数组中间，序列化出来的 `tools` 就从第一处不同开始分叉。而 tools 排在整份 prompt 的
+/// 最前面，一分叉，后面**整段**都得重算。越多定义的表上有的排得越前，两边都有的就都在
+/// 开头。只分「到处都有 / 不是到处都有」两档不够：名册里有一个工具很少的（`minimal`），
+/// 「到处都有」就只剩两三颗。
 #[derive(Clone, Default)]
 pub struct UniversalTools {
-    lists: Vec<Vec<String>>,
+    tables: Vec<TableRule>,
+}
+
+#[derive(Clone)]
+struct TableRule {
+    /// 允许名单；`None` = 全部。
+    tools: Option<Vec<String>>,
+    on_demand: Vec<String>,
+    resident: Vec<String>,
 }
 
 impl UniversalTools {
-    /// 名册里每一份白名单都放行这个工具？没有任何白名单时全都算（那时本来就没人
-    /// 过滤，顺序维持原样）。
-    pub fn allows_everywhere(&self, name: &str) -> bool {
-        // `task` 例外：它的 schema 由 `bind_spawn_schema` 按当前名册改写，内容
-        // 本身就随预设变，排在前面反而把分叉点提前了。
+    /// 几份定义的工具表上**没有**这颗（名单外，或者按需）。越小排得越前。
+    pub fn missing_from(&self, name: &str) -> usize {
+        // `task` 的 schema 由 `bind_spawn_schema` 按当前名册改写，内容本身就随预设变；
+        // 只归主会话的那几颗，派出去的一律没有。排在前面反而把分叉点提前了。
         if name == SPAWN_TOOL_NAME {
-            return false;
+            return usize::MAX;
         }
-        self.lists.iter().all(|allow| tool_allowed(allow, name))
+        if MAIN_ONLY.contains(&name) {
+            return usize::MAX - 1;
+        }
+        self.tables
+            .iter()
+            .filter(|t| {
+                let allowed = t.tools.as_ref().is_none_or(|l| tool_allowed(l, name));
+                let on_demand = !is_discovery_tool(name)
+                    && resident_matches(&t.on_demand, name)
+                    && !resident_matches(&t.resident, name);
+                !allowed || on_demand
+            })
+            .count()
     }
 }
 
@@ -3556,21 +3585,23 @@ mod tests {
         assert!(presets.allows("cordis_plugin"));
     }
 
+    /// 「极简」整份覆盖默认的系统提示，默认那份（和里面的规矩）一个字都不留。
     #[test]
-    fn minimal_appends_persona_inside_agent_preset() {
+    fn minimal_replaces_the_whole_prompt() {
         let dir = tempfile::tempdir().unwrap();
         let presets = AgentPresets::load(dir.path().to_path_buf());
         presets.apply(MINIMAL_PRESET_ID).unwrap();
-        assert!(!presets.replaces_prompt());
+        assert!(presets.replaces_prompt());
         let mut assembled = "You are a test agent.".into();
         presets.merge_persona(&mut assembled);
-        assert!(assembled.contains("test agent"), "{assembled}");
-        assert!(assembled.contains("<agent-preset>"));
-        assert!(assembled.contains("极少的工具"), "{assembled}");
-        assert!(
-            !assembled.contains("同一次回复一起发"),
-            "并行调用只写在基座，人设不再重复: {assembled}"
-        );
+        assert!(!assembled.contains("test agent"), "{assembled}");
+        assert!(!assembled.contains("<agent-preset>"), "{assembled}");
+        assert!(assembled.contains("用最少的请求和工具调用"), "{assembled}");
+        // 默认那份里的并行规矩没了，自己带着。
+        assert!(assembled.contains("同一次回复一起发"), "{assembled}");
+        for other in ["code", "explore", "review", "master"] {
+            assert!(!presets.get(other).unwrap().replace_prompt, "{other}");
+        }
     }
 
     #[test]
@@ -3611,43 +3642,44 @@ mod tests {
         assert_eq!(assembled.matches(PERSONA_OPEN).count(), 1);
         assert!(assembled.contains("</agent-preset>"));
         assert!(assembled.contains("做完再停"));
-        // 名册与写路径归 `task` 的 reminder，不再在系统提示里重写一遍。
+        // 能派谁、文件写在哪都不归人设：前者在名册提醒里，后者是系统提示的另一段。
         assert!(!assembled.contains("send_message"), "{assembled}");
         assert!(!assembled.contains("reload_roster"), "{assembled}");
         assert_eq!(presets.role_label("explore").as_deref(), Some("调查"));
         let hint = presets.subagent_role_hint();
         assert!(hint.contains("explore"), "{hint}");
         assert!(hint.contains("code (编码)"), "{hint}");
-        assert!(hint.contains("reload_roster"), "{hint}");
-        assert!(hint.contains(" .dock/presets/<id>.yml"), "{hint}");
-        assert!(hint.contains("~/.dock/presets"), "{hint}");
-        assert!(hint.contains("globally"), "{hint}");
-        assert!(
-            !hint.contains(&std::env::current_dir().unwrap().display().to_string()),
-            "role hint must not embed an absolute cwd: {hint}"
-        );
         // 角色说明现在也进 hint（原先只有 roster 段有）。
         assert!(hint.contains("要读很多、只要结论的派它"), "{hint}");
+        // 固定的说明不在名册里：名册变一次就重发一次。
+        assert!(!hint.contains("reload_roster"), "{hint}");
+        assert!(!hint.contains(".dock/presets"), "{hint}");
     }
 
-    /// 写在哪儿的说明不带绝对路径、也不随当前是哪个 agent 变：变了，历史里那份就要重发。
+    /// 写在哪儿的说明在系统提示里：不带绝对路径，也不随当前是哪个 agent、名册里有谁变。
     #[test]
     fn where_to_write_does_not_move_with_the_mode() {
         let dir = tempfile::tempdir().unwrap();
         let presets = AgentPresets::load(dir.path().to_path_buf());
-        let hint = presets.subagent_role_hint();
+        let rules = presets.agent_file_rules();
         for said in [
-            " .dock/presets/<id>.yml",
+            "`.dock/presets/<id>.yml`",
             "dock-harness",
-            "globally",
+            "reload_roster",
+            "用户确认了才写文件",
+            "没说要全局的，就不写 `~/.dock/presets/`",
             "[a-z0-9]",
         ] {
-            assert!(hint.contains(said), "{said}: {hint}");
+            assert!(rules.contains(said), "{said}: {rules}");
         }
         let cwd = std::env::current_dir().unwrap().display().to_string();
-        assert!(!hint.contains(&cwd), "{hint}");
+        assert!(!rules.contains(&cwd), "{rules}");
         presets.apply(MINIMAL_PRESET_ID).unwrap();
-        assert_eq!(presets.subagent_role_hint(), hint);
+        assert_eq!(presets.agent_file_rules(), rules);
+        std::fs::write(dir.path().join("extra.yml"), "name: 新来的\n").unwrap();
+        presets.resync();
+        assert!(presets.subagent_role_hint().contains("新来的"));
+        assert_eq!(presets.agent_file_rules(), rules, "名册变了说明不变");
     }
 
     /// 不派别人的 agent 也说清楚：新的写在哪儿、怎么让它派得动。
@@ -3658,14 +3690,15 @@ mod tests {
         let presets = AgentPresets::load(dir.path().to_path_buf());
         presets.apply("solo").unwrap();
         let hint = presets.subagent_role_hint();
-        for said in [
-            "dispatches no other",
-            " .dock/presets/<id>.yml",
-            "own `agents` list",
-        ] {
-            assert!(hint.contains(said), "{said}: {hint}");
-        }
+        assert!(
+            hint.contains("不派别的 agent") && hint.contains("self"),
+            "{hint}"
+        );
         assert!(!hint.contains("explore"), "{hint}");
+        let rules = presets.agent_file_rules();
+        for said in ["`.dock/presets/<id>.yml`", "也要写进那份名单"] {
+            assert!(rules.contains(said), "{said}: {rules}");
+        }
         let report = presets.reload_roster_report();
         assert!(report.contains("only self") && report.contains(".dock/presets"));
         assert!(report.contains("list of solo"), "{report}");

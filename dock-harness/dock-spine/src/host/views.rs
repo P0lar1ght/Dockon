@@ -6,8 +6,8 @@
 //! 脚本里拿到 `()`。只读：要改状态走工具，照样过权限门。
 //!
 //! 内置的几份在这里登记：`session`、`todos`、`goal`，以及自带插件 `harness` 拼上下文要的原料——
-//! `preset`（人设、协作方式）、`instructions`、`memory`、`chat`、`skills`、`workflows`、
-//! `roster`、`team`、`mcp`（docs/HARNESS-POLICY.md）；spine 之外的 crate 拿
+//! `preset`（人设、协作方式）、`instructions`、`memory`、`environment`、`chat`、`skills`、`workflows`、
+//! `roster`、`team`、`mcp`、`on_demand`（docs/HARNESS-POLICY.md）；spine 之外的 crate 拿
 //! `ctx.get::<Views>(VIEWS)` 再 [`Views::register`] 加自己的。
 
 use std::sync::{Arc, Mutex};
@@ -151,12 +151,14 @@ pub fn views() -> Plugin {
             })?,
             views.register("instructions", crate::prompt::project_instructions::view)?,
             views.register("memory", crate::tools::memory::view)?,
+            views.register("environment", crate::prompt::environment::view)?,
             views.register("chat", crate::session::chat::view)?,
             views.register("skills", crate::tools::skills::view)?,
             views.register("workflows", crate::tools::workflow::view)?,
             views.register("roster", crate::tools::task::roster_view)?,
             views.register("team", crate::tools::task::team_view)?,
             views.register("mcp", crate::tools::mcp::view)?,
+            views.register("on_demand", crate::tools::mcp::on_demand_view)?,
         ];
         let provided = ctx.provide(VIEWS, views)?;
         crate::prompt::context_book::own_sections(ctx, owned)?;

@@ -27,8 +27,10 @@ def text_of(message):
     content = message.get("content")
     if isinstance(content, list):
         content = "\n".join(p.get("text", "") for p in content if isinstance(p, dict))
-    # Dock 会以 user 身份塞提醒，不算用户说的话。
-    return re.sub(r"<system-reminder>.*?</system-reminder>", "", content or "", flags=re.S)
+    # Dock 把连着的提醒和用户的话合成一条 user。提醒不算用户说的话；上一轮没回话就断了的，
+    # 那句也在里面，只认最后一句。
+    said = re.split(r"<system-reminder>.*?</system-reminder>", content or "", flags=re.S)
+    return next((s.strip() for s in reversed(said) if s.strip()), "")
 
 
 def script_of(text):
@@ -44,6 +46,9 @@ def plan(messages):
     for i, m in enumerate(messages):
         if m.get("role") == "user" and text_of(m).strip():
             found = LINE.findall(script_of(text_of(m)))
+            # ERROR 后面还有：那一轮断在这儿，后面是接着发的下一句（和它合在同一条里）。
+            broke = [n for n, (kind, _) in enumerate(found[:-1]) if kind == "ERROR"]
+            found = found[broke[-1] + 1:] if broke else found
             # 紧跟在工具结果后面、又没有剧本的，是 Dock 在步骤之间插的提醒：不能顶掉正在走的那一条。
             if found or before != "tool":
                 at, lines = i, found

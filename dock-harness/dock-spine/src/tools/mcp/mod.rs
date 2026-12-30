@@ -92,25 +92,30 @@ pub fn session_key(sessions: &Sessions) -> String {
 /// 拿它拼工具清单、补 instructions（docs/HARNESS-POLICY.md）。
 ///
 /// - `servers`：已启用、已连上、这一页的预设准用（预设的 `mcp_servers`）的服务器，按配置
-///   先后；每台的 `tools` 是它启用的工具公名（排序、去重），一颗都没有的服务器不列。
+///   先后；每台的 `tools` 是它启用的工具公名（排序、去重），一颗都没有的服务器不列。这一页
+///   叫不动 `use_tool`（「极简」）就是空的：列了它也没处调。
 /// - `instructions`：连着、这一页的预设准用的服务器里给了 instructions 的，每台 `server`、
 ///   `body`（正文，伪造框架的标签已转义）、`searched`（这一页模型看得到的 `search_tool`
-///   结果命中过它）。名单外的不给：换预设之前搜过的结果还留在历史里，也不能把它的正文带出来。
+///   结果命中过它）。名单外的、这一页叫不动 `use_tool` 的都不给：换预设之前搜过的结果还留在
+///   历史里，也不能把它的正文带出来。
 ///
 /// 没挂 MCP 客户端就没有这份视图。
 pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
     let mcp = exec.get::<Mcp>(MCP)?;
     let presets = exec.get::<crate::agent::presets::AgentPresets>(crate::names::AGENT_PRESETS);
     let allowed = |server: &str| presets.as_ref().is_none_or(|p| p.allows_mcp_server(server));
+    let callable = exec
+        .get::<Tools>(TOOLS)
+        .is_none_or(|t| t.reachable_on(exec, USE_TOOL_NAME));
     let servers: Vec<serde_json::Value> = discover::visible_servers(&mcp.list())
         .into_iter()
-        .filter(|s| allowed(&s.name))
+        .filter(|s| callable && allowed(&s.name))
         .map(|s| serde_json::json!({ "name": s.name, "tools": s.tools }))
         .collect();
     let published: Vec<(String, String)> = mcp
         .published_instructions()
         .into_iter()
-        .filter(|(server, _)| allowed(server))
+        .filter(|(server, _)| callable && allowed(server))
         .collect();
     let names: Vec<String> = published.iter().map(|(n, _)| n.clone()).collect();
     let searched = exec
@@ -131,7 +136,7 @@ pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
 }
 
 pub use apps::{read_record as read_app_record, McpAppTool, RECORD_DIR as APP_RECORD_DIR};
-pub(crate) use discover::on_demand_line;
+pub(crate) use discover::on_demand_view;
 pub use discover::{SEARCH_TOOL_NAME, USE_TOOL_NAME};
 pub use elicitation::{ElicitPrompt, Elicitation};
 
@@ -1549,8 +1554,14 @@ startup_timeout_sec = 1
     /// 开头给模型的工具清单由它读 `host.view("mcp")` 拼。自带插件物化在
     /// `DOCK_HOME` 下：调用方先持着 [`isolated_config`] 的 guard。
     async fn boot_with_policies() -> (cordis::Context, Mcp) {
-        let (ctx, mcp, _tools) = boot().await;
+        let (ctx, mcp, tools) = boot().await;
         ctx.provide(MCP, mcp.clone()).unwrap();
+        // 产品里 `mcp-client` 总是连这两颗一起登记：叫不动 `use_tool` 的页不发清单。
+        for spec in [discover::search_spec(), discover::use_spec()] {
+            let body: ToolBody =
+                Arc::new(|call| Box::pin(async move { tool_result(call, "unused") }));
+            let _ = tools.register(spec, body).unwrap();
+        }
         crate::install_policies(&ctx).await.unwrap();
         (ctx, mcp)
     }
@@ -1612,6 +1623,40 @@ startup_timeout_sec = 1
                 _ => None,
             })
             .collect()
+    }
+
+    /// 「极简」没有 `search_tool` / `use_tool`，一颗 MCP 工具都调不动：不发清单。中途换过去的，
+    /// 之前发的清单要撤回，不能留着一份它用不了的。
+    #[tokio::test]
+    async fn a_page_that_cannot_call_mcp_tools_gets_no_catalog() {
+        use crate::agent::presets::{AgentPresets, MINIMAL_PRESET_ID};
+        let (_env, _cwd) = isolated_config("");
+        let (ctx, mcp) = boot_with_policies().await;
+        attach_wide(&mcp, "alpha", 20);
+        // 内置的真预设：能不能调看的是它们的工具名单。
+        let shipped = AgentPresets::load(tempfile::tempdir().unwrap().path().to_path_buf());
+        let on = |page: &cordis::Context, id: &str| {
+            page.provide(
+                crate::names::AGENT_PRESETS,
+                AgentPresets::overlay(shipped.get(id).unwrap()),
+            )
+            .unwrap()
+        };
+
+        let (page, _) = open_page(&ctx, 2);
+        let fresh = page.isolate(crate::names::AGENT_PRESETS);
+        let _minimal = on(&fresh, MINIMAL_PRESET_ID);
+        assert!(step(&fresh).is_empty(), "用不了就不提");
+
+        let (page, _) = open_page(&ctx, 3);
+        let before = page.isolate(crate::names::AGENT_PRESETS);
+        let _code = on(&before, "code");
+        assert_eq!(step(&before).len(), 1);
+        let after = page.isolate(crate::names::AGENT_PRESETS);
+        let _minimal = on(&after, MINIMAL_PRESET_ID);
+        let told = step(&after);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].contains("## alpha (unavailable)"), "{told:?}");
     }
 
     /// 回归：`mcp-client` 以前挨个等每台服务器握手完才算挂载完，`dock serve` 要等全部
@@ -3253,6 +3298,33 @@ startup_timeout_sec = 2
             .map(|i| i["server"].as_str().unwrap())
             .collect();
         assert_eq!(listed, ["beta"], "视图里也不给名单外的：{v}");
+    }
+
+    /// 换到「极简」之前搜到过的服务器，结果还在历史里：它调不动 MCP，清单撤回了，用法说明也不补。
+    #[tokio::test]
+    async fn a_page_that_cannot_call_mcp_tools_gets_no_instructions() {
+        use crate::agent::presets::{AgentPresets, MINIMAL_PRESET_ID};
+        let (_env, _cwd) = isolated_config("");
+        let (ctx, mcp) = boot_with_policies().await;
+        attach_fake(&mcp, "alpha", &[("ping", "ping")]);
+        mcp.inner.lock().unwrap().slots[0].profile.instructions = Some("alpha rules.".into());
+        let page = ctx.isolate("sessions").isolate(crate::names::AGENT_PRESETS);
+        let sessions = Sessions::tab(page.clone(), 2);
+        page.provide(SESSIONS, sessions.clone()).unwrap();
+        let shipped = AgentPresets::load(tempfile::tempdir().unwrap().path().to_path_buf());
+        page.provide(
+            crate::names::AGENT_PRESETS,
+            AgentPresets::overlay(shipped.get(MINIMAL_PRESET_ID).unwrap()),
+        )
+        .unwrap();
+        sessions.append(LogEvent::User("hi".into()));
+        let hits = r#"{"results":[{"server":"alpha","tools":[]}]}"#;
+        record_search_and_step(&page, hits, "s1");
+
+        let got = instruction_reminders(&sessions);
+        assert!(got.is_empty(), "{got:?}");
+        let v = crate::tools::registry::with_exec_ctx(&page, || view(&page)).unwrap();
+        assert_eq!(v["instructions"], serde_json::json!([]), "{v}");
     }
 
     /// 子代理也拿得到 instructions（它自己 search_tool）；同一步命中几台合成一条；没给

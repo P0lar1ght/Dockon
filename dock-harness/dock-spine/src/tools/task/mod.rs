@@ -650,12 +650,28 @@ fn roster_body(exec: &Context) -> Option<String> {
     ))
 }
 
-/// `host.view("roster")`：`body`（名册，含角色说明与写路径；`null` = 不适用）、`marker`。
-/// 怎么进对话是 `harness` 插件的 `roster` 部分的策略（前导 13、`changed`）。
+/// 派活的固定说明：agent 的文件在哪、怎么新建，怎么挑模型（有得挑才说）。
+fn roster_rules(exec: &Context) -> Option<String> {
+    let mut rules = format!(
+        "# 子代理\n\n{}",
+        exec.get::<AgentPresets>(AGENT_PRESETS)?.agent_file_rules()
+    );
+    if models::roster_section().is_some() {
+        rules.push_str("\n\n");
+        rules.push_str(models::MODEL_RULES);
+    }
+    Some(rules)
+}
+
+/// `host.view("roster")`：`body`（能派谁、能挑哪些模型，进对话；`null` = 不适用）、`rules`
+/// （固定说明 [`roster_rules`]，进系统提示；和 `body` 同时有、同时没有）、`marker`。
+/// 怎么放是 `harness` 插件的 `roster` 部分的策略（系统提示 12；前导 13、`changed`）。
 pub(crate) fn roster_view(exec: &Context) -> Option<serde_json::Value> {
+    let body = roster_body(exec);
     Some(serde_json::json!({
         "marker": ROSTER_MARKER,
-        "body": roster_body(exec),
+        "rules": body.as_ref().and_then(|_| roster_rules(exec)),
+        "body": body,
     }))
 }
 

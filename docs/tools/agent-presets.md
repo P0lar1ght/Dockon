@@ -7,7 +7,7 @@
 - **ctx**：`"agentPresets"`
 - **模型工具**：—
 
-人设追加进系统提示时包在 `<agent-preset>` 里，不再写 `# Agent 预设：名字`。`minimal` 的 `replace_prompt` 关闭，base 仍在。
+人设追加进系统提示时包在 `<agent-preset>` 里，不再写 `# Agent 预设：名字`。`minimal` 开着 `replace_prompt`：它自己那几句就是整份系统提示，默认的一段都不带。
 
 一个 `.yml` 文件就是一个 agent：文件名是 id，里面写人设、工具名单、能派谁。选来直接对话的是它，被别的 agent 派出去的也是它。
 
@@ -111,9 +111,11 @@
     - workflow                # 全名
   ```
 
-- 作用：列在这里的工具不进模型工具表，模型只在 `search_tool` 描述末尾的
-  「Built-in on-demand tools: …」里看到名字，用时按精确名搜一次拿 schema，再经 `use_tool` 调。
-  - 名单按**这一页**实际藏起来、又在允许名单里的本地工具生成（`Tools::specs_for_model_on`）。
+- 作用：列在这里的工具不进模型工具表，模型只在对话开头的「按需工具」提醒里看到名字，
+  用时按精确名搜一次拿 schema，再经 `use_tool` 调。
+  - 名单按**这一页**实际藏起来、又在允许名单里的本地工具生成（`Tools::on_demand_on`）。
+  - 提醒是 `harness` 插件的 `on-demand` 部分发的（条目 `tools.on_demand`）；名单变了才重发。
+  - 名单不写进 `search_tool` 的描述：工具表是整份请求的开头，那里每页不一样，后面就全都命不中前缀缓存。
 - 不写 / `[]` = 全部常驻（MCP 与动态包照旧藏着）。
 - 被派出去的没写就跟派它的走（`task` 开子代理时补上）。
 - 上层没写这一项就沿用下层的名单。要全部常驻写 `[]`。
@@ -135,7 +137,7 @@
 - `send_message` 看位置：主会话很少用，按需；被派出去的靠它汇报，总是常驻（`AgentPresets::is_on_demand`）。
 - 请求头冻结之后（分出来的子代理、中途换预设），常驻不常驻以真发出去的那张工具表为准（`Tools::hidden_on`）。
 - 能同时跑的，经 `use_tool` 调也能同时跑（`capability::parallel_safe` 看里面那颗）。
-- 核对：`cargo test -p dock-spine --test round -- search_tool_names_every_builtin_on_demand_tool`。
+- 核对：`cargo test -p dock-spine --test round -- the_on_demand_reminder_names_every_builtin_on_demand_tool`。
 
 ### 常驻工具（`resident_tools`）
 

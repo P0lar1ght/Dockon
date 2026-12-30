@@ -37,7 +37,8 @@ pub fn body(
         vec![json!({"type": "text", "text": system})]
     };
     if prompt_cache {
-        apply_cache_breakpoints(&mut system_blocks, &mut messages);
+        let preamble = preamble_len(&request.history);
+        apply_cache_breakpoints(&mut system_blocks, &mut messages, preamble);
     }
     let mut body = json!({
         "model": model,
@@ -121,6 +122,9 @@ fn mark_message_cache_breakpoint(msg: &mut Value) -> bool {
 /// 整段对话都不进缓存。第三个断点覆盖「一轮追加的块数超过 API 20 块回看」的
 /// 情况。第四个槽留空：网关自己开自动缓存时会占用它，五个会被直接拒。
 ///
+/// 新会话的第一个请求没有「上一轮」，这个槽标在开头那段背景（规约、记忆、目录……，前 `preamble`
+/// 块）的结尾：下一个会话、下一个同类子代理的背景一模一样，只标用户那句话就谁也读不回来。
+///
 /// **断点会移动，因而每次请求都会改写已发出前缀里的 37 个字节**
 /// （`,"cache_control":{"type":"ephemeral"}` 从上一次带标记的那条消息上消失）。
 /// 按 Anthropic 的语义这无害：`cache_control` 是元数据，前缀匹配只看内容，滚动
@@ -130,15 +134,14 @@ fn mark_message_cache_breakpoint(msg: &mut Value) -> bool {
 /// 缓存，正确做法是给它配 `[model.<id>].prompt_cache = false`：dock 一个标记都不
 /// 发，请求体变成纯追加，命中交给上游自己做。4 个断点的上限决定了「标记只增不减」
 /// 做不到，所以这里不为那类端点改布局——开关比猜上游可靠。
-fn apply_cache_breakpoints(system_blocks: &mut [Value], messages: &mut [Value]) {
+fn apply_cache_breakpoints(system_blocks: &mut [Value], messages: &mut [Value], preamble: usize) {
     if let Some(obj) = system_blocks.last_mut().and_then(Value::as_object_mut) {
         obj.insert("cache_control".into(), ephemeral());
     }
     let tip = (0..messages.len())
         .rev()
         .find(|&i| mark_message_cache_breakpoint(&mut messages[i]));
-    // 上一次请求收尾的位置。一轮可能连着追加好几条 user 消息，所以整段跳过尾
-    // 部的 user 串，而不是只退一格。
+    // 上一次请求收尾的位置：最后一次模型回复之前的那条 user。
     let Some(tip) = tip else { return };
     let prev = messages[..tip]
         .iter()
@@ -150,7 +153,35 @@ fn apply_cache_breakpoints(system_blocks: &mut [Value], messages: &mut [Value]) 
         });
     if let Some(prev) = prev {
         mark_message_cache_breakpoint(&mut messages[prev]);
+        return;
     }
+    // 第一条 `user` 的头 `preamble` 块就是那段背景。
+    let end = preamble.checked_sub(1);
+    if let Some(block) = end.and_then(|i| messages[0]["content"].get_mut(i)) {
+        if let Some(block) = block.as_object_mut() {
+            block.insert("cache_control".into(), ephemeral());
+        }
+    }
+}
+
+/// 开头那段背景有几块：第一条用户消息之前的提醒，一条提醒就是一块。模型已经回过话、
+/// 或者没有用户消息（压缩之后从摘要接着来）就不算。
+fn preamble_len(history: &[LogEvent]) -> usize {
+    let mut reminders = 0;
+    for event in history {
+        match event {
+            // 空白的不成块，见 `user_runs`。
+            LogEvent::SystemReminder(t) if t.trim().is_empty() => {}
+            LogEvent::SystemReminder(_) => reminders += 1,
+            LogEvent::User(_) => return reminders,
+            LogEvent::LlmStream(_) | LogEvent::ToolExecute { .. } => return 0,
+            LogEvent::PreStep
+            | LogEvent::Prompt(_)
+            | LogEvent::Notice { .. }
+            | LogEvent::TurnEnd(_) => {}
+        }
+    }
+    0
 }
 
 pub fn transcript(
@@ -232,6 +263,7 @@ pub fn transcript(
     }
     flush_unmatched(&mut pending_results, &mut pending);
     flush_tool_results(&mut messages, &mut pending_results);
+    let messages = super::user_runs::merge(messages, super::user_runs::Join::Blocks);
     (request.system.clone(), messages)
 }
 
@@ -822,7 +854,9 @@ mod tests {
         assert_eq!(results[0]["tool_use_id"], "call_1");
         assert_eq!(results[1]["tool_use_id"], "c2");
         assert_eq!(results[1]["content"], INTERRUPTED_TOOL_RESULT);
-        assert_eq!(msgs[3]["content"], "follow-up");
+        // 接着说的话在同一条里，排在工具结果后面（API 要求工具结果在最前）。
+        assert_eq!(results[2], json!({ "type": "text", "text": "follow-up" }));
+        assert_eq!((msgs.len(), results.len()), (3, 3));
     }
 
     #[test]
@@ -1013,6 +1047,78 @@ mod tests {
         assert_eq!(msgs[0]["content"], "first", "更早的轮次不打断点");
         assert!(msgs[1]["content"][0].get("cache_control").is_none());
         assert_eq!(count_markers(&body), 3, "第四个槽留给网关：{body:#}");
+    }
+
+    /// 新会话的第一个请求：提醒、用户的话、环境信息合成一条 `user`，开头那段背景（规约、记忆、
+    /// 目录……）的最后一块也打一个断点。用户的话每个会话都不一样，只标末尾的话，下一个会话、
+    /// 下一个同类子代理的背景一模一样也读不回来。有了模型回复之后这个槽让给「上一轮收尾处」，
+    /// 总数始终不超过三个。
+    #[test]
+    fn the_first_request_marks_the_end_of_the_shared_preamble() {
+        let first = |ask: &str| {
+            vec![
+                LogEvent::SystemReminder("rules".into()),
+                LogEvent::SystemReminder("memory".into()),
+                LogEvent::User(ask.into()),
+                LogEvent::SystemReminder("env".into()),
+            ]
+        };
+        let send = |history: Vec<LogEvent>| {
+            let request = PromptRequest {
+                system: "s".into(),
+                history,
+                tools: vec![],
+            };
+            body("claude", &request, &[], &params_on("high"), true)
+        };
+        // 每条消息里带断点的块。
+        let marked = |body: &Value| -> Vec<Vec<usize>> {
+            let msgs = body["messages"].as_array().unwrap();
+            msgs.iter()
+                .map(|m| {
+                    let blocks = m["content"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+                    (0..blocks.len())
+                        .filter(|&i| blocks[i].get("cache_control").is_some())
+                        .collect()
+                })
+                .collect()
+        };
+        let (a, b) = (send(first("one")), send(first("two")));
+        let texts: Vec<&str> = a["messages"][0]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(texts, ["rules", "memory", "one", "env"], "一条 user：{a:#}");
+        assert_eq!(marked(&a), [vec![1, 3]], "背景结尾 + 末尾：{a:#}");
+        assert_eq!(count_markers(&a), 3);
+        for i in 0..2 {
+            assert_eq!(
+                a["messages"][0]["content"][i], b["messages"][0]["content"][i],
+                "断点之前逐字节相同"
+            );
+        }
+
+        let mut next = first("one");
+        next.push(LogEvent::LlmStream(LlmOutput {
+            text: "answer".into(),
+            ..LlmOutput::default()
+        }));
+        next.push(LogEvent::User("more".into()));
+        let next = send(next);
+        // 上一次请求末尾那块接着带断点，缓存从那里接上。
+        assert_eq!(marked(&next), [vec![3], vec![], vec![0]], "{next:#}");
+        assert_eq!(count_markers(&next), 3);
+
+        // 空白的提醒不成块（合并时跳过），也不能算进去：多数一块，断点就打到用户的话上了。
+        let mut blank = first("one");
+        blank.insert(1, LogEvent::SystemReminder(" \n".into()));
+        assert_eq!(send(blank)["messages"], a["messages"]);
+
+        // 没有背景：和以前一样，只有 system 和末尾。
+        let bare = send(vec![LogEvent::User("hi".into())]);
+        assert_eq!(marked(&bare), [vec![0]]);
     }
 
     /// 纯字符串 content 挂不住断点，要先升成块数组（Grok 同款）。

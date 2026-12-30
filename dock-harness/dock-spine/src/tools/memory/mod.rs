@@ -65,17 +65,31 @@ pub(crate) fn memory_body(mem: &Memory) -> Option<String> {
     Some(render_reminder_body(&root))
 }
 
-/// `host.view("memory")`：`enabled`、`body`（[`memory_body`]，没开是 `null`）、`marker`
-/// （认完整一份的开头，[`MEMORY_COPY_MARKER`]）。
+/// 这一页用不用得上记忆：开着，而且至少叫得动一颗记忆工具。叫不动的（「极简」）不提记忆的事——
+/// 说明里要它用的工具它没有。没有工具表（单测）算叫得动。
+pub(crate) fn usable_on(exec: &Context, mem: &Memory) -> bool {
+    mem.enabled()
+        && exec.get::<Tools>(TOOLS).is_none_or(|t| {
+            ["memory_search", "memory_get"]
+                .iter()
+                .any(|name| t.reachable_on(exec, name))
+        })
+}
+
+/// `host.view("memory")`：`enabled`、`rules`（固定说明 [`prompt::MEMORY_RULES`]，进系统提示）、
+/// `body`（目录和索引，[`memory_body`]，进对话）、`marker`（认完整一份的开头，
+/// [`MEMORY_COPY_MARKER`]）。这一页用不上（[`usable_on`]）时 `rules` 和 `body` 都是 `null`。
 ///
 /// `harness` 插件的 `memory` 部分再用通用的 `host.history` 读历史里的记忆提醒，还原「模型眼里现在的
 /// 索引」，只发变了的条目——那是脚本里的策略，这里只给渲染好的内容。
 pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
     let mem = exec.get::<Memory>(MEMORY)?;
+    let usable = usable_on(exec, &mem);
     Some(serde_json::json!({
         "marker": MEMORY_COPY_MARKER,
         "enabled": mem.enabled(),
-        "body": memory_body(&mem),
+        "rules": usable.then_some(prompt::MEMORY_RULES),
+        "body": usable.then(|| memory_body(&mem)).flatten(),
     }))
 }
 
@@ -374,7 +388,7 @@ impl Memory {
         match tools.register(
             ToolSpec {
                 name: "memory_search".into(),
-                description: "Search cross-session local memory for relevant knowledge chunks. Returns ranked results from $DOCK_HOME/memory (topics/observations) and legacy ~/.dock/memory when present.\n\nUse this proactively when a question references prior work, decisions, or conventions you do not have in the current transcript.\n\nMemory is historical context, not automatically the current plan. Verify recalled facts against live sources before relying on them.".into(),
+                description: "Search cross-session local memory for relevant knowledge chunks. Returns ranked results from $DOCK_HOME/memory (topics/observations) and legacy ~/.dock/memory when present.\n\nUse this proactively when a question references prior work, decisions, or conventions you do not have in the current transcript.".into(),
                 parameters_json: SEARCH_PARAMS.into(),
             },
             search,

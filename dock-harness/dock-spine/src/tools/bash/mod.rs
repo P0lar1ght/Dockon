@@ -16,6 +16,7 @@ const BASH_DESC: &str = "Run a bash command in the workspace and return its outp
 - Read-only commands (`ls`, `rg --files`, `git ls-files`, `find`, `git status`/`log`/`diff`, no redirection) run without a permission prompt. Use them to list and find files; `rg --files -g '*.rs'` respects .gitignore, while `find` also walks build output like `target/`.\n\
 - For file contents use the dedicated tools: `cat`/`head`/`sed -n` → read_file, `grep`/`rg` content search → grep (skips build output like `target/`), `sed -i` → search_replace. Piping command output into `grep` is fine.\n\
 - Each call is a fresh shell: cwd and variables do not persist. Pass workdir instead of `cd`.\n\
+- Uncommitted changes may be the user's. Unless the user asked, do not discard or hide them (`git checkout -- <path>`, `git restore`, `git reset --hard`, `git clean -f`, `git stash`) and do not force-push. To undo your own edit, edit it back.\n\
 - A command that outlives timeout_ms is not killed: it moves to the background and returns a job id plus output so far. Never re-run it. Background jobs notify you when they exit with the exit status and the end of the output; their full output is in a file read_file can read, even while they run. For a notification per matching output line, use monitor. Stop one with kill_task.\n\
 - Output over 20KB is saved to a file and only the first 2KB is shown, so the end (exit status, errors) is not. The notice gives the path and the read_file offsets for the rest and for the last lines.";
 

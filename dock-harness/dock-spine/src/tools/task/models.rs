@@ -16,6 +16,9 @@ fn usable() -> Vec<ModelChoice> {
         .collect()
 }
 
+/// 怎么挑模型：固定的，进系统提示（[`super::roster_view`] 的 `rules`）。有哪些可挑在名册里。
+pub(super) const MODEL_RULES: &str = "给子代理（`task` 的 `model`）和工作流（`agent()` 的 `model`）挑模型：跑腿、量大的用便宜的，要紧的判断用强的；被限流（429）时换一个接着做。用户说了用哪个就听用户的。";
+
 /// 名册里「可选模型」那一段。只有一个可用就没得选，不写。
 pub(super) fn roster_section() -> Option<String> {
     section_of(&usable())
@@ -26,12 +29,7 @@ fn section_of(models: &[ModelChoice]) -> Option<String> {
         return None;
     }
     let rows: Vec<String> = models.iter().map(row).collect();
-    Some(format!(
-        "\n# 可选模型\n派子代理（`task` 的 `model`）和工作流（`agent()` 的 `model`）可以点名用哪个，填下面的 id。\
-         不填就用角色文件里写的，再没有就跟这个会话一样。跑腿、量大的用便宜的，要紧的判断用强的；\
-         被限流（429）时换一个接着做。用户说了用哪个就听用户的。\n{}",
-        rows.join("\n")
-    ))
+    Some(format!("\n# 可选模型\n{}", rows.join("\n")))
 }
 
 fn row(model: &ModelChoice) -> String {
