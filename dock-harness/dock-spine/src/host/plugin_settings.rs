@@ -31,6 +31,10 @@ pub struct PluginSettings {
     path: PathBuf,
     /// 写文件互斥：两页同时保存不能互相盖掉。
     write: Arc<Mutex<()>>,
+    /// 只在这个进程里盖住存着的值（[`Self::pretend`]）。
+    pretended: Arc<Mutex<Map<String, Value>>>,
+    /// 同上，密钥字段的：`host.secret` 先看这里，不问用户（值就是跑检查的人给的）。
+    pretended_secrets: Arc<Mutex<Map<String, Value>>>,
     ctx: Option<Context>,
 }
 
@@ -40,8 +44,36 @@ impl PluginSettings {
             schemas: Default::default(),
             path,
             write: Default::default(),
+            pretended: Default::default(),
+            pretended_secrets: Default::default(),
             ctx: None,
         }
+    }
+
+    /// 当用户把 `key` 填成了 `raw` 来跑，不落盘：离线检查（`dock check plugin --set`）试设置用。
+    /// 一个进程里只装着一颗插件，所以只按 key 记。
+    pub fn pretend(&self, plugin_id: &str, key: &str, raw: &str) -> Result<(), String> {
+        let schema = self.schema(plugin_id).ok_or("插件没有登记设置卡")?;
+        let field = schema
+            .field(key)
+            .ok_or_else(|| format!("设置卡里没有字段 {key}"))?;
+        if field.kind == FieldKind::Secret {
+            let mut secrets = self.pretended_secrets.lock().unwrap();
+            secrets.insert(key.into(), json!(raw));
+            return Ok(());
+        }
+        let typed = serde_json::from_str::<Value>(raw).ok();
+        let value = typed
+            .filter(|v| field.check(v).is_ok())
+            .unwrap_or_else(|| json!(raw));
+        field.check(&value)?;
+        self.pretended.lock().unwrap().insert(key.into(), value);
+        Ok(())
+    }
+
+    pub(crate) fn pretended_secret(&self, key: &str) -> Option<String> {
+        let secrets = self.pretended_secrets.lock().unwrap();
+        secrets.get(key)?.as_str().map(str::to_string)
     }
 
     fn changed(&self, plugin_id: &str) {
@@ -117,6 +149,9 @@ impl PluginSettings {
         let field = schema.field(key)?;
         if field.kind == FieldKind::Secret {
             return None;
+        }
+        if let Some(value) = self.pretended.lock().unwrap().get(key) {
+            return Some(value.clone());
         }
         self.stored(plugin_id)
             .get(key)

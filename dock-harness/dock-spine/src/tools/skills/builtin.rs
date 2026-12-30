@@ -20,6 +20,22 @@ pub static BUILTIN_FILES: &[(&str, &str)] = &[
         include_str!("builtin/dock-harness/examples/plugins/api-tool.rhai"),
     ),
     (
+        "dock-harness/examples/plugins/app/index.html",
+        include_str!("builtin/dock-harness/examples/plugins/app/index.html"),
+    ),
+    (
+        "dock-harness/examples/plugins/app/main.js",
+        include_str!("builtin/dock-harness/examples/plugins/app/main.js"),
+    ),
+    (
+        "dock-harness/examples/plugins/app/source.rhai",
+        include_str!("builtin/dock-harness/examples/plugins/app/source.rhai"),
+    ),
+    (
+        "dock-harness/examples/plugins/app/style.css",
+        include_str!("builtin/dock-harness/examples/plugins/app/style.css"),
+    ),
+    (
         "dock-harness/examples/plugins/done-check.rhai",
         include_str!("builtin/dock-harness/examples/plugins/done-check.rhai"),
     ),
@@ -54,6 +70,14 @@ pub static BUILTIN_FILES: &[(&str, &str)] = &[
     (
         "dock-harness/references/plugins.md",
         include_str!("builtin/dock-harness/references/plugins.md"),
+    ),
+    (
+        "dock-harness/references/plugins/app.md",
+        include_str!("builtin/dock-harness/references/plugins/app.md"),
+    ),
+    (
+        "dock-harness/references/plugins/agents.md",
+        include_str!("builtin/dock-harness/references/plugins/agents.md"),
     ),
     (
         "dock-harness/references/plugins/hooks.md",

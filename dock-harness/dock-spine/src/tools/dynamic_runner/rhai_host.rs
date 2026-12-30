@@ -18,8 +18,8 @@ use crate::host::tool_views::{ToolViewFn, ToolViewInput, ToolViews};
 use crate::host::tui_slots::{SlotAction, SlotHandler, SlotKeyResult, TuiSlots};
 use crate::names::{
     LLM_STREAM, PLUGIN_SETTINGS, PRE_STEP, PROMPT_ASSEMBLE, RHAI_BAGS, SESSION_EVENT,
-    SESSION_SPAWN, SLASH, STATUS_ITEMS, STEP_END, STEP_START, TOOLS, TOOLS_EXECUTE,
-    TOOLS_PRE_EXECUTE, TOOL_VIEWS, TUI_SLOTS, TURN_END,
+    SESSION_PAGE_EVENT, SESSION_SPAWN, SLASH, STATUS_ITEMS, STEP_END, STEP_START, TOOLS,
+    TOOLS_EXECUTE, TOOLS_PRE_EXECUTE, TOOL_VIEWS, TUI_SLOTS, TURN_END,
 };
 use crate::prompt::assemble::{PromptAssembly, ORDER_HOOKS};
 use crate::tools::registry::{own_registered, tool_result, ToolBody, Tools};
@@ -31,7 +31,10 @@ use dock_base::types::{
 };
 use dock_base::view::ViewNode;
 
+use super::persist::same_dir;
 use super::{is_bundled_id, wait};
+
+mod app;
 
 /// 结构化的会话事件（Rhai 专用的钩子名，不是 ctx 事件）。
 const SESSION_ENTRY: &str = "session/entry";
@@ -56,7 +59,7 @@ const PARAMETERS_MUST_BE_MAP: &str = "host.register_tool parameters must be a ma
 
 const READ_BYTES_BUILTIN: (&str, &str, &[&str]) = (
     "host.read_bytes",
-    "Read a file into a Rhai Blob for http_request body/multipart. Path only (like read_file): relative to cwd, absolute, or `~/…`. One file per call — no directory walks, globs or writes. First use gates `read_bytes {path}` (per path; the prompt shows the path, never the bytes). Empty files OK; over 16MiB throws. Bytes read here are the **only** way to send a request body over 1MiB — script-built payloads stay capped at 1MiB. Runtime Host only — not available at define-time preflight. Prefer this over embedding file content in tool args.",
+    "Read a file into a Rhai Blob for http_request body/multipart. Path only (like read_file): relative to the session's cwd, absolute, or `~/…`. One file per call — no directory walks, globs or writes. First use gates `read_bytes {path}` (per path; the prompt shows the path, never the bytes). Empty files OK; over 16MiB throws. Bytes read here are the **only** way to send a request body over 1MiB — script-built payloads stay capped at 1MiB. Runtime Host only — not available at define-time preflight. Prefer this over embedding file content in tool args.",
     &[
         "host.read_bytes(\"data.csv\") -> Blob",
         "http_request(#{ method: \"POST\", url, multipart: [#{ name: \"file\", blob: host.read_bytes(args.path), filename: \"data.csv\" }] })",
@@ -102,6 +105,21 @@ pub const HOST_BUILTINS: &[(&str, &str, &[&str])] = &[
         &["host.open_slot(id: String)"],
     ),
     (
+        "host.register_app",
+        "Give this plugin its own web page (Dock App; disk plugins only, one per plugin): a folder inside the plugin directory with index.html plus any js/css/images, shown in the desktop app's side panel, sandboxed and offline. api: functions the page calls with `await dock.app.call(name, args)`; each takes one map and returns any JSON value, and `throw \"reason\"` reaches the page as the error message. They run for the conversation the page is open in, so host.call_tool still asks for permission. Share the same script functions with host.register_tool so the model and the page see one state. text: what the terminal shows instead. inject [\"tui.slots\"].",
+        &["host.register_app(#{ title, page?: \"app/index.html\", text?: String | || String, api?: #{ name: |args| ... } })"],
+    ),
+    (
+        "host.app_emit",
+        "Push a small update (max 64 KB) to this plugin's open pages; the page receives it with dock.app.on(name, fn). Dropped when no page is open: the page fetches its state with dock.app.call when it connects.",
+        &["host.app_emit(name: String, data)", "host.app_emit(name: String)"],
+    ),
+    (
+        "host.open_app",
+        "Open this plugin's page in the desktop app, in the window that is showing this conversation. Does nothing in the terminal.",
+        &["host.open_app()"],
+    ),
+    (
         "host.register_tool_view",
         "Draw a tool's card as a dock.view.1 tree (docs/PLUGIN-VIEWS.md) in the terminal and the GUI instead of raw output. view(tc) gets #{ name, arguments, output, failed } (`call` is a reserved word in Rhai) and returns a view map, or () for the plain card. Also accepted as `view` on host.register_tool. UI only — never reaches the model.",
         &["host.register_tool_view(name: String, |tc| #{ type: \"kv\", items: [...] })"],
@@ -128,7 +146,7 @@ pub const HOST_BUILTINS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "host.view",
-        "Read-only view of the harness state on the page that triggered this script, as a map; () when that page has none. Views: session (#{ identity, main, session, cwd, root, home, preset: #{ id, name }, model, window, turns }), todos (#{ items: [#{ id, content, status, priority }], total, open, settled, revision }), goal (#{ active, paused, present, completed, objective, status, requests, elapsed_ms, owner }); and the material Dock's bundled `harness` plugin (source: $DOCK_HOME/bundled/plugins/harness/source.rhai) builds the context from — preset (#{ id, name, replace_prompt, persona, collab }), instructions (#{ marker, body, layers: [#{ label, path, text }], budget_chars }), memory (#{ marker, enabled, body }), chat (#{ marker, chat, home, body, projects }), skills / workflows (#{ allowed, body, retract, markers }), roster (#{ marker, body }), team (#{ marker, body, alone }); body is () when that item does not apply. An unknown name throws and lists the views. To change state, call a tool.",
+        "Read-only view of the harness state on the page that triggered this script (in a timer or panel callback: the last session of this project the plugin dealt with, starting with the one it was loaded from), as a map; () when that page has none. Views: session (#{ identity, main, session, cwd, root, home, preset: #{ id, name }, model, window, turns }), todos (#{ items: [#{ id, content, status, priority }], total, open, settled, revision }), goal (#{ active, paused, present, completed, objective, status, requests, elapsed_ms, owner }); and the material Dock's bundled `harness` plugin (source: $DOCK_HOME/bundled/plugins/harness/source.rhai) builds the context from — preset (#{ id, name, replace_prompt, persona, collab }), instructions (#{ marker, body, layers: [#{ label, path, text }], budget_chars }), memory (#{ marker, enabled, body }), chat (#{ marker, chat, home, body, projects }), skills / workflows (#{ allowed, body, retract, markers }), roster (#{ marker, body }), team (#{ marker, body, alone }); body is () when that item does not apply. An unknown name throws and lists the views. To change state, call a tool.",
         &["host.view(name: String) -> Map | ()"],
     ),
     (
@@ -141,7 +159,7 @@ pub const HOST_BUILTINS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "host.call_tool",
-        "Execute a live model tool (permissions still apply), on the page that triggered this script. Any tool in the table works, MCP ones included (mcp_<server>__<tool>) — reach for a tool before asking for a new host function. call_tool returns the text; call_tool_result also says whether it failed (is_error: refused, blocked, errored, non-zero exit) and parses the text when it is JSON (json, else ()). name is the tool that actually ran; images is how many images it returned.",
+        "Execute a live model tool (permissions still apply), on the page that triggered this script (in a timer or panel callback: the last session of this project the plugin dealt with — its cwd, its approval prompt). Any tool in the table works, MCP ones included (mcp_<server>__<tool>) — reach for a tool before asking for a new host function. call_tool returns the text; call_tool_result also says whether it failed (is_error: refused, blocked, errored, non-zero exit) and parses the text when it is JSON (json, else ()). name is the tool that actually ran; images is how many images it returned.",
         &[
             "host.call_tool(name: String, args: Map | String) -> String",
             "host.call_tool_result(name: String, args: Map | String) -> #{ name, text, json, is_error, images }",
@@ -149,7 +167,7 @@ pub const HOST_BUILTINS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "host.followup",
-        "Send the agent a message from this plugin. It goes into a page's mailbox: a running turn picks it up before its next sample; an idle main page is woken to start a turn (at most once per 5 seconds per page — extra messages wait for the next turn). Without identity: the page that triggered this script, else the last main page this plugin saw. Returns \"woke\" or \"queued\". Runtime only.",
+        "Send the agent a message from this plugin. It goes into a page's mailbox: a running turn picks it up before its next sample; an idle main page is woken to start a turn (at most once per 5 seconds per page — extra messages wait for the next turn). Without identity: the page that triggered this script, else the last session the plugin dealt with (the one it was loaded from counts). Returns \"woke\" or \"queued\". Runtime only.",
         &["host.followup(text: String) -> String", "host.followup(identity: String, text: String) -> String"],
     ),
     (
@@ -193,7 +211,7 @@ pub const HOST_BUILTINS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "host.log",
-        "Tagged host log, also used by print().",
+        "Tagged host log, also used by print(). The last 20 lines show up in cordis_inspect plugin \"<id>\".",
         &["host.log(message: String)"],
     ),
     super::rhai_http::HTTP_BUILTIN,
@@ -257,6 +275,25 @@ pub fn sandboxed_engine(max_ops: u64) -> Engine {
     engine.set_max_map_size(16_384);
     engine.set_module_resolver(rhai::module_resolvers::DummyModuleResolver::new());
     engine.disable_symbol("eval");
+    // Rhai 自带的 `to_json` 只认 map；数组、字符串也这么写才顺手（`rows.to_json()`）。
+    engine.register_fn(
+        "to_json",
+        |value: Dynamic| -> Result<String, Box<rhai::EvalAltResult>> {
+            Ok(dynamic_to_json(&value).map_err(eval_err)?.to_string())
+        },
+    );
+    // Rhai 自带的 `parse_json` 只收最外层是对象的（接口回列表就读不了），转义还按 Rhai 的规矩认
+    // （`\/`、成对的 `\ud83d\ude00` 都报语法错）。这里按 JSON 的规矩读。
+    engine.register_fn(
+        "parse_json",
+        |text: &str| -> Result<Dynamic, Box<rhai::EvalAltResult>> {
+            let value = serde_json::from_str::<Value>(text).map_err(|e| {
+                let head: String = text.trim_start().chars().take(60).collect();
+                eval_err(format!("parse_json: 不是 JSON（{e}），开头是 {head:?}"))
+            })?;
+            Ok(json_to_dynamic(&value))
+        },
+    );
     engine
 }
 
@@ -314,6 +351,34 @@ pub struct RunScope {
     pub surface: super::registry::SurfaceCell,
     /// 回调出的错记在这。
     pub fault: super::registry::FaultCell,
+    /// 替哪个会话装的（在里面 reload，或者打开了这个项目）：见 [`LastPage`]。
+    pub page: Option<Context>,
+    /// 试跑（`dock check plugin`）时才有。
+    pub trial: Option<Trial>,
+}
+
+/// 试跑（`dock check plugin`）：插件存的东西读得到，写只留在内存里；定时器不排时间，记在这里，
+/// 要试就各跑一次（`--tick`）。
+#[derive(Clone, Default)]
+pub struct Trial(Arc<Mutex<Vec<Tick>>>);
+
+type Tick = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+
+impl Trial {
+    /// 登记着的定时器各跑一次；跑的过程中新起的不算。回跑了几个，出错就停在那一个。
+    pub fn run_timers(&self) -> Result<usize, String> {
+        let due = std::mem::take(&mut *self.0.lock().unwrap());
+        for (i, tick) in due.iter().enumerate() {
+            tick().map_err(|e| format!("第 {} 个定时器：{e}", i + 1))?;
+        }
+        Ok(due.len())
+    }
+}
+
+impl std::fmt::Debug for Trial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Trial({} 个定时器)", self.0.lock().unwrap().len())
+    }
 }
 
 /// 回调出错时记一笔：日志一行、[`super::registry::Fault`]（`cordis_inspect`、插件页读它）、
@@ -434,10 +499,16 @@ fn apply_rhai(ctx: &Context, plugin_id: &str, source: &str, scope: RunScope) -> 
         title,
         surface,
         fault,
+        page,
+        trial,
     } = scope;
     let mut engine = sandboxed_engine(RUN_MAX_OPS);
     let tag = format!("[cordis:{plugin_id}]");
-    engine.on_print(move |s| eprintln!("{tag} {s}"));
+    let printed = surface.clone();
+    engine.on_print(move |s| {
+        eprintln!("{tag} {s}");
+        printed.lock().unwrap().logged(s);
+    });
     register_host(&mut engine);
     if let Some(ext) = ctx.get::<super::extend::RhaiExtensions>(crate::names::RHAI_EXTENSIONS) {
         ext.apply(&mut engine);
@@ -484,11 +555,14 @@ fn apply_rhai(ctx: &Context, plugin_id: &str, source: &str, scope: RunScope) -> 
             cell: fault,
             status: Arc::default(),
         },
-        last_page: Arc::default(),
+        last_page: LastPage::new(ctx, plugin_dir_for_state.as_deref(), page),
         cards_owned: std::sync::atomic::AtomicBool::new(false),
         last_wake: Mutex::new(HashMap::new()),
-        timers: std::sync::atomic::AtomicUsize::new(0),
+        timers: Arc::default(),
+        following: std::sync::atomic::AtomicBool::new(false),
+        started: std::sync::atomic::AtomicBool::new(false),
         store_path: state_path(plugin_id, plugin_dir_for_state.as_deref()),
+        trial,
         store: Mutex::new(None),
         engine: engine.clone(),
         ast: ast.clone(),
@@ -513,10 +587,17 @@ fn apply_rhai(ctx: &Context, plugin_id: &str, source: &str, scope: RunScope) -> 
     // live tools/slash/slots maps immediately; the Disposable only lives on the
     // fiber after `own` / `own_registered`. Skipping that on error left orphans
     // that stopping the plugin could not see (`run` was never set).
-    let apply_err = apply
-        .call::<Dynamic>(engine.as_ref(), &ast, (host,))
-        .err()
-        .map(|e| format!("rhai apply: {e}"));
+    let apply_err = {
+        // 启动时算在装上它的那个会话头上：在这里记下「我是哪个项目的」、先跑一条命令，都得对。
+        let _page = Within::enter(&IDLE_PAGE, inner.last_page.get());
+        apply
+            .call::<Dynamic>(engine.as_ref(), &ast, (host,))
+            .err()
+            .map(|e| format!("rhai apply: {e}"))
+    };
+    inner
+        .started
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     let leftover: Vec<_> = inner.disposers.lock().unwrap().drain(..).collect();
     if !leftover.is_empty() {
         own_registered(ctx, leftover).map_err(|e| e.to_string())?;
@@ -550,6 +631,10 @@ fn register_host(engine: &mut Engine) {
     engine.register_fn("register_slot", Host::register_slot);
     engine.register_fn("open_slot", Host::open_slot);
     engine.register_fn("slot_changed", Host::slot_changed);
+    engine.register_fn("register_app", Host::register_app);
+    engine.register_fn("app_emit", Host::app_emit);
+    engine.register_fn("app_emit", Host::app_signal);
+    engine.register_fn("open_app", Host::open_app);
     engine.register_fn("set_status", Host::set_status);
     engine.register_fn("register_settings", Host::register_settings);
     engine.register_fn("setting", Host::setting);
@@ -626,16 +711,20 @@ struct HostInner {
     /// 这次运行登记了什么（reload 回执、`cordis_inspect` 读它）。
     surface: super::registry::SurfaceCell,
     faults: Faults,
-    /// 最近和这颗插件打过交道的主会话页（钩子载荷、工具调用里认出来的）。定时器
-    /// 这类不在任何一轮里的回调 `host.followup` 时送到这里。
-    last_page: Arc<Mutex<Option<Context>>>,
+    last_page: LastPage,
     /// 这次运行发过卡片：停的时候要把它们的按钮摘掉（卡片本身留着）。
     cards_owned: std::sync::atomic::AtomicBool,
     /// 每一页上次被这颗插件叫醒的时刻：一页 5 秒内最多叫醒一次。
     last_wake: Mutex<HashMap<String, std::time::Instant>>,
-    timers: std::sync::atomic::AtomicUsize,
+    timers: Arc<std::sync::atomic::AtomicUsize>,
+    /// 已经跟着用户说话的那一页走了（见 [`Host::follow_the_user`]），再起定时器不用重挂。
+    following: std::sync::atomic::AtomicBool,
+    /// `apply` 跑完了：之后起的一次性定时器记得自己是哪个会话起的。
+    started: std::sync::atomic::AtomicBool,
     /// 持久存储的文件；`None` = 程序侧 define 的包，只在内存里。
     store_path: Option<PathBuf>,
+    /// 见 [`RunScope::trial`]。
+    trial: Option<Trial>,
     store: Mutex<Option<serde_json::Map<String, Value>>>,
     engine: Arc<Engine>,
     ast: AST,
@@ -711,7 +800,7 @@ impl Host {
                 // 进线程再挂上：脚本里的 `host.call_tool` / HTTP 确认才会落到发起
                 // 调用的那一页，而不是插件 fiber 所在的根（GUI 里那一页多半没人看）。
                 let page = crate::tools::registry::exec_ctx();
-                remember_page(&last_page);
+                last_page.remember();
                 let content = match tokio::task::spawn_blocking(move || {
                     let run =
                         || call_fnptr(&engine, &ast, &execute, json_str_to_dynamic(&arguments));
@@ -881,15 +970,9 @@ impl Host {
             .and_then(|c| c.get::<Sessions>(crate::names::SESSIONS))
         {
             Some(s) => s.identity().to_string(),
-            None => ENTRY_PAGE.with(|p| p.borrow().clone())?,
+            None => entry_identity()?,
         };
-        let subs = self
-            .inner
-            .ctx
-            .get::<crate::tools::task::Subagents>(crate::names::SUBAGENTS);
-        let root = session_root(&identity, |id| {
-            subs.as_ref()?.snapshot(id).map(|s| s.parent)
-        })?;
+        let root = main_identity(&self.inner.ctx, &identity)?;
         // 正在跑的就是主会话页：不用回头找。
         let page = running
             .filter(|_| root == identity)
@@ -918,6 +1001,7 @@ impl Host {
         let id = map_str(&spec, "id").ok_or_else(|| eval_err("set_status needs id".into()))?;
         let text =
             map_str(&spec, "text").ok_or_else(|| eval_err("set_status needs text".into()))?;
+        self.note(|s| super::registry::Surface::push(&mut s.statuses, &id));
         let item = StatusItem {
             tone: dock_base::view::Tone::from_name(&map_str(&spec, "tone").unwrap_or_default()),
             tooltip: map_str(&spec, "tooltip"),
@@ -997,6 +1081,7 @@ impl Host {
             web,
             engine: self.inner.engine.clone(),
             ast: self.inner.ast.clone(),
+            last_page: self.inner.last_page.clone(),
             render,
             on_key,
         });
@@ -1070,12 +1155,21 @@ impl Host {
                 views.names().join("、")
             ));
         }
-        // 同 `host.call_tool`：替哪一页跑就看哪一页；不在任何一轮里就是插件所在的那一页。
-        let page = crate::tools::registry::exec_ctx().unwrap_or_else(|| self.inner.ctx.clone());
-        Ok(views
-            .read(&name, &page)
+        Ok(self
+            .page_to_read()
+            .and_then(|page| views.read(&name, &page))
             .map(|v| json_to_dynamic(&v))
             .unwrap_or(Dynamic::UNIT))
+    }
+
+    /// `host.view` / `host.history` 读哪一页：发起调用的那一页；在处理 `session/entry` 就是
+    /// 那一条的页；定时器、面板按钮里是最近打过交道的那一页（[`LastPage`]）；都不是就是插件挂着的
+    /// 那一页。`None` = 那一条是子代理的，它没有自己的页。
+    fn page_to_read(&self) -> Option<Context> {
+        crate::tools::registry::exec_ctx().or_else(|| match entry_identity() {
+            Some(id) => find_page(&self.inner.ctx, &id),
+            None => Some(idle_page().unwrap_or_else(|| self.inner.ctx.clone())),
+        })
     }
 
     /// `host.history(filter)`：这一页**模型看得到的**历史（压缩、撤回之后就是新的那份），
@@ -1135,8 +1229,9 @@ impl Host {
                 Some(n)
             }
         };
-        let page = crate::tools::registry::exec_ctx().unwrap_or_else(|| self.inner.ctx.clone());
-        let Some(sessions) = page.get::<crate::session::log::Sessions>(crate::names::SESSIONS)
+        let Some(sessions) = self
+            .page_to_read()
+            .and_then(|page| page.get::<crate::session::log::Sessions>(crate::names::SESSIONS))
         else {
             return Ok(Array::new());
         };
@@ -1214,7 +1309,7 @@ impl Host {
             name: name.to_string(),
             arguments,
         };
-        block_on_tool(&self.inner.ctx, tools.as_ref(), call)
+        block_on_tool(&page_in_charge(&self.inner.ctx), tools.as_ref(), call)
     }
 
     fn followup(
@@ -1234,7 +1329,8 @@ impl Host {
 
     /// 送进那一页的信箱（和后台任务跑完通知同一个信箱）：那一页在跑就在下一步带上，
     /// 闲着的主会话页就叫醒它开一轮。一页 5 秒内最多叫醒一次，多出来的排着等下一轮——
-    /// 一颗写坏的插件不能把一个会话叫成连轴转。
+    /// 一颗写坏的插件不能把一个会话叫成连轴转。用户点的按钮不受这个限制（[`CLICKED`]）：
+    /// 人点了「让 AI 改」，不能因为插件刚说过话就没动静。
     fn deliver_followup(
         &self,
         identity: Option<String>,
@@ -1292,8 +1388,9 @@ impl Host {
         let wakes = dock_base::types::is_main_identity(&page) && {
             let mut last = self.inner.last_wake.lock().unwrap();
             let now = std::time::Instant::now();
+            let clicked = CLICKED.with(|c| c.borrow().is_some());
             match last.get(&page) {
-                Some(at) if now.duration_since(*at) < WAKE_GAP => false,
+                Some(at) if !clicked && now.duration_since(*at) < WAKE_GAP => false,
                 _ => {
                     last.insert(page.clone(), now);
                     true
@@ -1309,44 +1406,20 @@ impl Host {
         if let Some(ctx) = crate::tools::registry::exec_ctx() {
             return ctx;
         }
-        let tabs = self
-            .inner
-            .ctx
-            .get::<crate::host::tabs::Tabs>(crate::names::TABS);
-        if let (Some(id), Some(tabs)) = (ENTRY_PAGE.with(|p| p.borrow().clone()), tabs) {
-            if let Some(page) = tabs.contexts().into_iter().find(|c| {
-                c.get::<crate::session::log::Sessions>(crate::names::SESSIONS)
-                    .is_some_and(|s| s.identity() == id)
-            }) {
-                return page;
-            }
+        if let Some(page) = entry_identity().and_then(|id| find_page(&self.inner.ctx, &id)) {
+            return page;
         }
-        self.inner
-            .last_page
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap_or_else(|| self.inner.ctx.clone())
+        self.page_behind().unwrap_or_else(|| self.inner.ctx.clone())
     }
 
-    /// 会话 id 或页身份 → 那一页。
+    /// 不在任何会话里跑的代码（定时器、面板）算在哪一页头上：这次回调带着的那一页
+    /// （[`IDLE_PAGE`]），没带就是最近打过交道的。
+    pub(super) fn page_behind(&self) -> Option<Context> {
+        idle_page().or_else(|| self.inner.last_page.get())
+    }
+
     fn page_by(&self, target: &str) -> Option<Context> {
-        let tabs = self
-            .inner
-            .ctx
-            .get::<crate::host::tabs::Tabs>(crate::names::TABS);
-        match tabs {
-            Some(tabs) => tabs.contexts().into_iter().find(|c| {
-                c.get::<crate::session::log::Sessions>(crate::names::SESSIONS)
-                    .is_some_and(|s| s.identity() == target || s.live_session_id() == target)
-            }),
-            None => {
-                let root = &self.inner.ctx;
-                root.get::<crate::session::log::Sessions>(crate::names::SESSIONS)
-                    .filter(|s| s.identity() == target || s.live_session_id() == target)
-                    .map(|_| root.clone())
-            }
-        }
+        find_page(&self.inner.ctx, target)
     }
 
     fn goal_page(&self, target: Option<&str>) -> Result<Context, Box<rhai::EvalAltResult>> {
@@ -1408,14 +1481,10 @@ impl Host {
         if !id.is_empty() {
             return Some(id);
         }
-        if let Some(id) = ENTRY_PAGE.with(|p| p.borrow().clone()) {
+        if let Some(id) = entry_identity() {
             return Some(id);
         }
-        self.inner
-            .last_page
-            .lock()
-            .unwrap()
-            .as_ref()
+        self.page_behind()
             .and_then(|c| c.get::<crate::session::log::Sessions>(crate::names::SESSIONS))
             .map(|s| s.identity().to_string())
     }
@@ -1452,7 +1521,6 @@ impl Host {
         f: FnPtr,
         repeat: bool,
     ) -> Result<(), Box<rhai::EvalAltResult>> {
-        const MAX_TIMERS: usize = 16;
         let floor = if repeat { 5.0 } else { 1.0 };
         if !seconds.is_finite() || seconds < floor {
             return err(format!(
@@ -1474,25 +1542,54 @@ impl Host {
         if seconds > MAX_TIMER_SECONDS {
             return Err(invalid_period());
         }
-        if self
-            .inner
-            .timers
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            >= MAX_TIMERS
-        {
-            return err(format!("a plugin run can hold at most {MAX_TIMERS} timers"));
+        if let Some(Trial(ticks)) = &self.inner.trial {
+            let (engine, ast) = (self.inner.engine.clone(), self.inner.ast.clone());
+            let last_page = self.inner.last_page.clone();
+            ticks.lock().unwrap().push(Arc::new(move || {
+                let _page = Within::enter(&IDLE_PAGE, last_page.get());
+                call_fnptr_raw(&engine, &ast, &f, Dynamic::UNIT).map(|_| ())
+            }));
+            return Ok(());
         }
+        let slot = TimerSlot::take(&self.inner.timers).ok_or_else(|| {
+            eval_err(format!(
+                "a plugin run can hold at most {} timers",
+                TimerSlot::MAX
+            ))
+        })?;
         let handle = tokio::runtime::Handle::try_current().map_err(|e| eval_err(e.to_string()))?;
+        self.follow_the_user()?;
         let engine = self.inner.engine.clone();
         let ast = self.inner.ast.clone();
         let faults = self.inner.faults.clone();
+        let last_page = self.inner.last_page.clone();
+        // 在一个会话的工具、钩子、按钮里用 `after` 把慢活挪到后台：还是那个会话的事，用户这会儿去别处
+        // 说话也不换，结果要送回那里。它关了才算最近的。启动时起的、`every` 的一直跟着最近的走。
+        let origin = if repeat {
+            None
+        } else {
+            let running = self
+                .inner
+                .started
+                .load(std::sync::atomic::Ordering::Relaxed);
+            main_exec_page().or_else(|| idle_page().filter(|_| running))
+        };
         let task = handle.spawn(async move {
+            let _slot = slot;
             let mut next = tokio::time::Instant::now() + period;
             loop {
                 tokio::time::sleep_until(next).await;
                 let (engine, ast, f, faults) =
                     (engine.clone(), ast.clone(), f.clone(), faults.clone());
+                let page = origin
+                    .clone()
+                    .filter(|p| {
+                        p.get::<crate::session::log::Sessions>(crate::names::SESSIONS)
+                            .is_some()
+                    })
+                    .or_else(|| last_page.get());
                 let _ = tokio::task::spawn_blocking(move || {
+                    let _page = Within::enter(&IDLE_PAGE, page);
                     if let Err(e) = call_fnptr_raw(&engine, &ast, &f, Dynamic::UNIT) {
                         faults.record("定时器", &e);
                     }
@@ -1506,6 +1603,34 @@ impl Host {
         });
         let abort = task.abort_handle();
         self.own(cordis::Disposable::from_fn(move || abort.abort()))
+    }
+
+    /// 定时器不在任何会话里：用户在哪个会话里说了话，就算在哪个会话头上（没挂钩子的插件也认得到）。
+    fn follow_the_user(&self) -> Result<(), Box<rhai::EvalAltResult>> {
+        if self
+            .inner
+            .following
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            return Ok(());
+        }
+        let (root, last_page) = (self.inner.ctx.clone(), self.inner.last_page.clone());
+        let listener = self
+            .inner
+            .ctx
+            .on(
+                SESSION_PAGE_EVENT,
+                move |e: &crate::session::log::PageLogEvent| {
+                    let said = matches!(&*e.event, LogEvent::User(_));
+                    if said && dock_base::types::is_main_identity(&e.page) {
+                        if let Some(page) = find_page(&root, &e.page) {
+                            last_page.set(page);
+                        }
+                    }
+                },
+            )
+            .map_err(|e| eval_err(e.to_string()))?;
+        self.own(listener)
     }
 
     fn llm(
@@ -1545,7 +1670,7 @@ impl Host {
             .ctx
             .get::<crate::llm::sampler::Llm>(crate::names::LLM)
             .ok_or_else(|| eval_err("llm is not mounted".into()))?;
-        let page = crate::tools::registry::exec_ctx().unwrap_or_else(|| self.inner.ctx.clone());
+        let page = page_in_charge(&self.inner.ctx);
         let iso = page.isolate(crate::names::SESSIONS);
         let request = dock_base::types::PromptRequest {
             system: system.unwrap_or_else(|| "You are a precise assistant. Answer briefly.".into()),
@@ -1618,7 +1743,8 @@ impl Host {
             if text.len() > MAX_STATE {
                 return err("plugin state is over 1MiB; store less (or write a file)".to_string());
             }
-            if let Some(path) = self.inner.store_path.as_ref() {
+            let kept = self.inner.trial.is_none();
+            if let Some(path) = self.inner.store_path.as_ref().filter(|_| kept) {
                 write_atomic(path, &text).map_err(eval_err)?;
             }
             *map = next;
@@ -1638,7 +1764,7 @@ impl Host {
     fn card(&mut self, spec: Map) -> Result<ImmutableString, Box<rhai::EvalAltResult>> {
         let cards = self.turn_cards()?;
         let page = main_exec_page()
-            .or_else(|| self.inner.last_page.lock().unwrap().clone())
+            .or_else(|| self.page_behind())
             .ok_or_else(|| {
                 eval_err(
                     "host.card: no main page yet — call it from a tool or hook (or after one ran)"
@@ -1656,7 +1782,8 @@ impl Host {
                 let last_page = self.inner.last_page.clone();
                 let page = page.clone();
                 let h: crate::host::turn_cards::CardHandler = Arc::new(move |action: &str| {
-                    *last_page.lock().unwrap() = Some(page.clone());
+                    last_page.set(page.clone());
+                    let _clicked = Within::enter(&CLICKED, Some(()));
                     let v = crate::tools::registry::with_exec_ctx(&page, || {
                         call_fnptr_raw(&engine, &ast, &f, Dynamic::from(action.to_string()))
                     })?;
@@ -2269,7 +2396,7 @@ impl Host {
             if gated && !bound_on_exec_page(&plugin_id) {
                 return Ok(None);
             }
-            remember_page(&last_page);
+            last_page.remember();
             let clock = wait::HookClock::start(wait::hook_limit(hook));
             let out = call_fnptr_raw(&engine, &ast, &handler, Dynamic::from_map(payload));
             drop(clock);
@@ -2358,7 +2485,7 @@ impl Host {
             {
                 return;
             }
-            let _entry_page = EntryPage::enter(page);
+            let _entry_page = Within::enter(&ENTRY_PAGE, page);
             if let Err(e) = call_fnptr(&engine, &ast, &handler, json_to_dynamic(&entry)) {
                 faults.record("session/entry", &e);
             }
@@ -2414,15 +2541,19 @@ impl Host {
 
     fn log(&mut self, message: ImmutableString) {
         eprintln!("[cordis:{}] {message}", self.inner.plugin_id);
+        self.note(|s| s.logged(&message));
     }
 
     fn secret(
         &mut self,
         name: ImmutableString,
     ) -> Result<ImmutableString, Box<rhai::EvalAltResult>> {
-        let value =
-            super::rhai_secret::resolve(&self.inner.ctx, &self.inner.plugin_id, name.as_str())
-                .map_err(eval_err)?;
+        let value = super::rhai_secret::resolve(
+            &page_in_charge(&self.inner.ctx),
+            &self.inner.plugin_id,
+            &name,
+        )
+        .map_err(eval_err)?;
         Ok(value.into())
     }
 
@@ -2431,7 +2562,7 @@ impl Host {
         path: ImmutableString,
     ) -> Result<rhai::Blob, Box<rhai::EvalAltResult>> {
         let bytes = super::path_bytes::read_bytes_gated(
-            &self.inner.ctx,
+            &page_in_charge(&self.inner.ctx),
             &self.inner.plugin_id,
             path.as_str(),
         )
@@ -2459,6 +2590,27 @@ impl Host {
     }
 }
 
+/// 占着一个定时器名额。`after` 触发完、任务被取消就还回去：插件会在运行中不断 `after(1, …)`
+/// 把慢活挪到后台，只借不还的话第 17 次就再也起不了。
+struct TimerSlot(Arc<std::sync::atomic::AtomicUsize>);
+
+impl TimerSlot {
+    /// 同时最多占几个。
+    const MAX: usize = 16;
+
+    fn take(timers: &Arc<std::sync::atomic::AtomicUsize>) -> Option<Self> {
+        let before = timers.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let slot = Self(timers.clone());
+        (before < Self::MAX).then_some(slot)
+    }
+}
+
+impl Drop for TimerSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 struct RhaiSlot {
     title: String,
     hud: bool,
@@ -2469,8 +2621,17 @@ struct RhaiSlot {
     web: Option<PathBuf>,
     engine: Arc<Engine>,
     ast: AST,
+    last_page: LastPage,
     render: FnPtr,
     on_key: Option<FnPtr>,
+}
+
+impl RhaiSlot {
+    /// 面板不属于哪个会话：画它、点它时算在最近打过交道的那个头上。
+    fn call(&self, f: &FnPtr, arg: Dynamic) -> Result<Dynamic, String> {
+        let _page = Within::enter(&IDLE_PAGE, self.last_page.get());
+        call_fnptr_raw(&self.engine, &self.ast, f, arg)
+    }
 }
 
 /// web 面板 HTML 的上限。
@@ -2509,7 +2670,7 @@ impl SlotHandler for RhaiSlot {
     fn view(&self) -> Option<ViewNode> {
         let view = self.view.as_ref()?;
         let error = |e: String| Some(view_error(&e));
-        match call_fnptr_raw(&self.engine, &self.ast, view, Dynamic::UNIT) {
+        match self.call(view, Dynamic::UNIT) {
             // 返回 `()` = 这次不给视图，回退到 `render()`：插件可以按条件给。
             Ok(tree) if tree.is_unit() => None,
             Ok(tree) => match dynamic_to_json(&tree) {
@@ -2538,8 +2699,8 @@ impl SlotHandler for RhaiSlot {
     }
 
     fn render(&self) -> String {
-        match call_fnptr(&self.engine, &self.ast, &self.render, Dynamic::UNIT) {
-            Ok(text) => text,
+        match self.call(&self.render, Dynamic::UNIT) {
+            Ok(text) => dynamic_to_display(text),
             Err(e) => format!("（正文出错：{e}）"),
         }
     }
@@ -2551,13 +2712,9 @@ impl SlotHandler for RhaiSlot {
             }
             return SlotKeyResult::Keep;
         };
-        match call_fnptr(
-            &self.engine,
-            &self.ast,
-            on_key,
-            Dynamic::from(key.to_string()),
-        ) {
-            Ok(text) if text.trim() == "close" => SlotKeyResult::Close,
+        let _clicked = Within::enter(&CLICKED, Some(()));
+        match self.call(on_key, Dynamic::from(key.to_string())) {
+            Ok(out) if dynamic_to_display(out.clone()).trim() == "close" => SlotKeyResult::Close,
             _ if key == "esc" => SlotKeyResult::Close,
             _ => SlotKeyResult::Keep,
         }
@@ -2904,25 +3061,35 @@ fn hook_deny(value: &Dynamic) -> Option<String> {
 }
 
 thread_local! {
-    /// 正在处理的那条 `session/entry` 属于哪一页（或哪个子代理），见 [`EntryPage`]。
-    static ENTRY_PAGE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// 正在处理的那条 `session/entry` 属于哪一页（或哪个子代理），见 [`Within`]。
+    static ENTRY_PAGE: PageCell<String> = const { PageCell::new(None) };
+    /// 正在跑的回调不在任何会话里（定时器、面板按钮）：算在哪一页头上，见 [`LastPage`]。
+    static IDLE_PAGE: PageCell<Context> = const { PageCell::new(None) };
+    /// 这段脚本是用户点出来的：网页调的函数、卡片按钮、面板按钮。
+    static CLICKED: PageCell<()> = const { PageCell::new(None) };
 }
 
-/// 在这个线程上跑一条 `session/entry` 的处理器期间，标着它是哪一页的；出作用域（含
-/// panic 展开）就撤掉，下一条不会误认。
-struct EntryPage(Option<String>);
+type PageCell<T> = std::cell::RefCell<Option<T>>;
 
-impl EntryPage {
-    fn enter(page: Option<String>) -> Self {
-        Self(ENTRY_PAGE.with(|p| p.replace(page)))
+/// 在这个线程上跑一段脚本期间，标着它是替哪一页跑的；出作用域（含 panic 展开）就撤掉，下一段
+/// 不会误认。
+struct Within<T: 'static>(&'static std::thread::LocalKey<PageCell<T>>, Option<T>);
+
+impl<T> Within<T> {
+    fn enter(cell: &'static std::thread::LocalKey<PageCell<T>>, page: Option<T>) -> Self {
+        Self(cell, cell.with(|p| p.replace(page)))
     }
 }
 
-impl Drop for EntryPage {
+impl<T> Drop for Within<T> {
     fn drop(&mut self) {
-        let prev = self.0.take();
-        ENTRY_PAGE.with(|p| *p.borrow_mut() = prev);
+        let prev = self.1.take();
+        self.0.with(|p| *p.borrow_mut() = prev);
     }
+}
+
+fn idle_page() -> Option<Context> {
+    IDLE_PAGE.with(|p| p.borrow().clone())
 }
 
 /// 一个页身份所在会话树的根（主会话页）：子代理顺着 `parent` 往上找，认不得的是 `None`。
@@ -2938,6 +3105,128 @@ fn session_root(identity: &str, parent: impl Fn(&str) -> Option<String>) -> Opti
     None
 }
 
+/// 正在处理的那条 `session/entry` 是哪一页（或哪个子代理）的；没在处理是 `None`。
+fn entry_identity() -> Option<String> {
+    ENTRY_PAGE.with(|p| p.borrow().clone())
+}
+
+/// 一个页身份所属的主会话页（子代理往上找），见 [`session_root`]。
+fn main_identity(root: &Context, identity: &str) -> Option<String> {
+    let subs = root.get::<crate::tools::task::Subagents>(crate::names::SUBAGENTS);
+    session_root(identity, |id| subs.as_ref()?.snapshot(id).map(|s| s.parent))
+}
+
+/// 会话 id 或页身份 → 那一页。没挂分页服务时只有根页。
+fn find_page(root: &Context, target: &str) -> Option<Context> {
+    use crate::session::log::Sessions;
+    let pages = match root.get::<crate::host::tabs::Tabs>(crate::names::TABS) {
+        Some(tabs) => tabs.contexts(),
+        None => vec![root.clone()],
+    };
+    pages.into_iter().find(|c| {
+        c.get::<Sessions>(crate::names::SESSIONS)
+            .is_some_and(|s| s.identity() == target || s.live_session_id() == target)
+    })
+}
+
+/// 跑命令、读文件、读密钥、问模型、发 HTTP 算哪一页的（工作目录、确认框、模型都按它）：发起这次
+/// 调用的那一页；在处理 `session/entry` 时是那一条的页（子代理的算它所属的主会话）；定时器、面板
+/// 按钮里是最近打过交道的那一页（[`LastPage`]）；都不是才是插件挂着的那一页。
+///
+/// 插件挂在根上，一律拿根的话就是第 1 页：桌面端里那一页没人看，确认框弹过去就一直挂着，工作目录
+/// 也是 Dock 自己的数据目录，不是项目。
+pub(super) fn page_in_charge(plugin_ctx: &Context) -> Context {
+    crate::tools::registry::exec_ctx()
+        .or_else(|| {
+            let id = main_identity(plugin_ctx, &entry_identity()?)?;
+            find_page(plugin_ctx, &id)
+        })
+        .or_else(idle_page)
+        .unwrap_or_else(|| plugin_ctx.clone())
+}
+
+/// 最近和一颗插件打过交道的主会话页：装上它的那一页，之后是钩子、工具、卡片按钮跑在的那一页；
+/// 有定时器的还跟着用户说话的那一页走。没有当前会话的回调（定时器、面板按钮）都算在它头上。
+///
+/// 项目里的插件只认自己项目的会话：它盯的是这个项目，不该跑到、也不该叫醒别的项目。手上一个都
+/// 没有（在插件页打开的开关；打过交道的那个关掉了）时，用这个项目里开着的，见 [`Self::open_here`]。
+#[derive(Clone)]
+pub(super) struct LastPage {
+    /// 插件挂着的那棵树，从这里找开着的会话。
+    root: Context,
+    page: Arc<Mutex<Option<Context>>>,
+    project: Option<Arc<PathBuf>>,
+}
+
+impl LastPage {
+    /// `page`：装上这颗插件的那一页。
+    fn new(root: &Context, plugin_dir: Option<&Path>, page: Option<Context>) -> Self {
+        // `<项目>/.dock/plugins/<id>`。用户级的（`~/.dock/plugins`）外形一样，不属于哪个项目。
+        let user = super::persist_root(super::PersistScope::User);
+        let project = plugin_dir
+            .and_then(Path::parent)
+            .filter(|root| root.ends_with(".dock/plugins") && !same_dir(root, &user))
+            .and_then(|root| root.ancestors().nth(2))
+            .map(|p| Arc::new(p.to_path_buf()));
+        let last = Self {
+            root: root.clone(),
+            page: Arc::default(),
+            project,
+        };
+        if let Some(page) = page {
+            last.set(page);
+        }
+        last
+    }
+
+    /// 正在跑的是主会话页就记下它。
+    pub(super) fn remember(&self) {
+        if let Some(page) = main_exec_page() {
+            self.set(page);
+        }
+    }
+
+    pub(super) fn set(&self, page: Context) {
+        let mine = self.project.as_ref().is_none_or(|project| {
+            page.get::<crate::session::log::Sessions>(crate::names::SESSIONS)
+                .is_some_and(|s| same_dir(&s.space().home, project))
+        });
+        if mine {
+            *self.page.lock().unwrap() = Some(page);
+        }
+    }
+
+    /// 关掉的会话不算。
+    pub(super) fn get(&self) -> Option<Context> {
+        let known = self.page.lock().unwrap().clone().filter(|page| {
+            page.get::<crate::session::log::Sessions>(crate::names::SESSIONS)
+                .is_some()
+        });
+        known.or_else(|| {
+            let page = self.open_here()?;
+            self.set(page.clone());
+            Some(page)
+        })
+    }
+
+    /// 这个项目里开着的会话：最近有动静的那个，都没说过话就是最后开的。不是项目插件的没有。
+    fn open_here(&self) -> Option<Context> {
+        use crate::host::tabs::{TabKind, Tabs};
+        let project = self.project.as_ref()?;
+        let tabs = self.root.get::<Tabs>(crate::names::TABS)?;
+        tabs.pages()
+            .into_iter()
+            .filter(|(_, kind)| *kind == TabKind::Normal)
+            .filter_map(|(page, _)| {
+                let sessions = page.get::<crate::session::log::Sessions>(crate::names::SESSIONS)?;
+                same_dir(&sessions.space().home, project)
+                    .then(|| (sessions.times().last().copied(), page))
+            })
+            .max_by_key(|(active, _)| *active)
+            .map(|(_, page)| page)
+    }
+}
+
 /// 插件目录装的插件在正在跑的那一页生效吗：看那一页预设的 `plugins` 名单（子代理
 /// 继承所属预设的）。不在任何一轮里、认不出页，放行。
 fn bound_on_exec_page(plugin_id: &str) -> bool {
@@ -2949,32 +3238,10 @@ fn bound_on_exec_page(plugin_id: &str) -> bool {
 /// 同 [`bound_on_exec_page`]，按页身份找：子代理顺着会话树找到主会话页，再看那一页的
 /// 预设。找不到（页关了、没挂分页服务）放行。
 fn bound_on_identity(root: &Context, plugin_id: &str, identity: &str) -> bool {
-    let main = match root.get::<crate::tools::task::Subagents>(crate::names::SUBAGENTS) {
-        Some(subs) => session_root(identity, |id| subs.snapshot(id).map(|s| s.parent)),
-        None => Some(identity.to_string()),
-    };
-    let Some(main) = main else {
-        return true;
-    };
-    let pages = match root.get::<crate::host::tabs::Tabs>(crate::names::TABS) {
-        Some(tabs) => tabs.contexts(),
-        None => vec![root.clone()],
-    };
-    pages
-        .into_iter()
-        .find(|c| {
-            c.get::<crate::session::log::Sessions>(crate::names::SESSIONS)
-                .is_some_and(|s| s.identity() == main)
-        })
+    main_identity(root, identity)
+        .and_then(|id| find_page(root, &id))
         .and_then(|c| c.get::<crate::agent::presets::AgentPresets>(crate::names::AGENT_PRESETS))
         .is_none_or(|p| p.allows_plugin(plugin_id))
-}
-
-/// 正在跑的主会话页记下来，给定时器之类没有当前页的 `host.followup` / `host.card` 用。
-fn remember_page(last_page: &Mutex<Option<Context>>) {
-    if let Some(page) = main_exec_page() {
-        *last_page.lock().unwrap() = Some(page);
-    }
 }
 
 /// 当前执行的那一页，且是主会话页（子代理的回合不算）。
@@ -3026,8 +3293,11 @@ fn card_spec(
     if let Some(tone) = map_str(spec, "tone") {
         out.tone = tone;
     }
-    if let Some(view) = spec.get("view").filter(|v| !v.is_unit()) {
-        out.view = Some(ViewNode::parse(&dynamic_to_json(view)?));
+    // 更新时写 `view: ()` = 去掉原来那块（审完了，「审查中」的进度条不该还挂着）。
+    match spec.get("view") {
+        None => {}
+        Some(view) if view.is_unit() => out.view = None,
+        Some(view) => out.view = Some(ViewNode::parse(&dynamic_to_json(view)?)),
     }
     if let Some(actions) = spec.get("actions") {
         let arr = actions
@@ -3106,24 +3376,53 @@ fn call_fnptr_raw(
     arg: Dynamic,
 ) -> Result<Dynamic, String> {
     if arg.is_unit() {
-        fnptr.call(engine, ast, ()).map_err(|e| e.to_string())
+        run_closure(engine, ast, fnptr, ()).map_err(|e| e.to_string())
     } else {
-        fnptr.call(engine, ast, (arg,)).map_err(|e| e.to_string())
+        run_closure(engine, ast, fnptr, (arg,)).map_err(|e| e.to_string())
     }
 }
 
-/// 脚本里的 `host.call_tool`。在**发起这次调用的那一页**上执行：权限确认、
-/// 会话身份都按那一页算。插件 fiber 挂在根上，拿根算会把确认框弹到第 1 页——GUI
-/// 里那一页多半没人看，调用就一直挂着。不在任何一轮里（面板按键、斜杠）才退回根。
+/// 跑一个脚本闭包：先给它一份自己的 `host`，再调。
+///
+/// Rhai 把闭包捕获的变量放在一把锁里共享，方法调用从头到尾占着锁，别人抢 50 毫秒抢不到就报
+/// `Data race detected`。一颗插件的闭包捕获的是同一个 `host`：一处在等命令（`host.call_tool`），
+/// 网页的调用、别的会话里的钩子就全失败。`host` 只是个句柄，各拿一份是一回事；脚本自己的变量
+/// 照旧共享。闭包里再调的闭包（`refresh.call()`）也一路换到底，不然锁还是那一把。
+fn run_closure(
+    engine: &Engine,
+    ast: &AST,
+    f: &FnPtr,
+    args: impl rhai::FuncArgs,
+) -> Result<Dynamic, Box<rhai::EvalAltResult>> {
+    with_own_host(f, 0).call(engine, ast, args)
+}
+
+fn with_own_host(f: &FnPtr, depth: usize) -> FnPtr {
+    // 闭包套闭包，脚本里写不了几层；防一个互相捕获的圈。
+    const MAX_DEPTH: usize = 8;
+    let own = |value: &Dynamic| {
+        if let Some(host) = value.read_lock::<Host>() {
+            return Dynamic::from(Host::clone(&host));
+        }
+        match value.read_lock::<FnPtr>() {
+            Some(inner) if depth < MAX_DEPTH => Dynamic::from(with_own_host(&inner, depth + 1)),
+            _ => value.clone(),
+        }
+    };
+    let mut mine = f.clone();
+    mine.set_curry(f.iter_curry().map(own).collect::<Vec<_>>());
+    mine
+}
+
+/// 脚本里的 `host.call_tool`，在 `page` 那一页上跑（见 [`page_in_charge`]）。
 fn block_on_tool(
-    plugin_ctx: &Context,
+    page: &Context,
     tools: &Tools,
     call: ToolCall,
 ) -> Result<ToolResult, Box<rhai::EvalAltResult>> {
     let tools = tools.clone();
-    let page = crate::tools::registry::exec_ctx().unwrap_or_else(|| plugin_ctx.clone());
     let what = format!("工具 {}", call.name);
-    wait::block(&page, &what, None, tools.execute_on(&page, call)).map_err(eval_err)
+    wait::block(page, &what, None, tools.execute_on(page, call)).map_err(eval_err)
 }
 
 /// `host.call_tool_result` 交回脚本的 map。`name` 是实际跑的那颗（`tools/pre-execute`
@@ -3293,6 +3592,21 @@ mod tests {
         engine.eval::<Map>(src).unwrap()
     }
 
+    /// 手册列的保留字真的不能当变量名（换了 Rhai 版本要重新对一遍）。
+    #[test]
+    fn the_manual_lists_real_reserved_words() {
+        let manual =
+            include_str!("../skills/builtin/dock-harness/references/plugins/rhai-pitfalls.md");
+        let words = manual.split_once("保留字：").unwrap().1;
+        let words = words.split_once('|').unwrap().0;
+        let words: Vec<&str> = words.split(['`', ' ']).filter(|w| !w.is_empty()).collect();
+        assert!(words.len() > 30, "{words:?}");
+        for word in words {
+            let source = format!("#{{ apply: |host| {{ let {word} = 1; }} }}");
+            assert!(preflight(&source).is_err(), "{word} 能用，不是保留字");
+        }
+    }
+
     fn timer_host() -> Host {
         Host {
             inner: Arc::new(HostInner {
@@ -3308,11 +3622,14 @@ mod tests {
                     cell: Default::default(),
                     status: Default::default(),
                 },
-                last_page: Arc::default(),
+                last_page: LastPage::new(&Context::new(), None, None),
                 cards_owned: Default::default(),
                 last_wake: Default::default(),
                 timers: Default::default(),
+                following: Default::default(),
+                started: Default::default(),
                 store_path: None,
+                trial: None,
                 store: Default::default(),
                 engine: Arc::new(Engine::new()),
                 ast: AST::empty(),
@@ -3379,6 +3696,29 @@ mod tests {
             6
         );
         assert_eq!(host.inner.disposers.lock().unwrap().len(), 0);
+        host.inner.ctx.fiber().dispose().await.unwrap();
+    }
+
+    /// 原缺陷：`after` 触发完不还名额，把慢活挪到后台跑的插件用到第 17 次就报「最多 16 个」。
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_fired_timer_gives_its_slot_back() {
+        let mut host = timer_host();
+        let callback = FnPtr::new("unused").unwrap();
+        let taken = |host: &Host| host.inner.timers.load(std::sync::atomic::Ordering::Relaxed);
+        for _ in 0..TimerSlot::MAX {
+            host.after_int(1, callback.clone()).unwrap();
+        }
+        let full = host.after_int(1, callback.clone()).unwrap_err();
+        assert!(full.to_string().contains("at most 16"), "{full}");
+        assert_eq!(taken(&host), 16, "没起成的那个不占名额");
+        for _ in 0..200 {
+            if taken(&host) == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(taken(&host), 0, "触发完都还了");
+        host.after_int(1, callback).unwrap();
         host.inner.ctx.fiber().dispose().await.unwrap();
     }
 

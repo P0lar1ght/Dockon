@@ -72,9 +72,9 @@ fn home_dir() -> Option<PathBuf> {
         .filter(|p| !p.as_os_str().is_empty())
 }
 
-/// Expand a leading `~`, then resolve against cwd and canonicalize.
+/// Expand a leading `~`, then resolve against `cwd` (the calling session's) and canonicalize.
 /// Any readable file is fair game — the permission gate is the control.
-pub fn resolve_readable_file(raw: &str) -> Result<PathBuf, String> {
+pub fn resolve_readable_file(raw: &str, cwd: &Path) -> Result<PathBuf, String> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Err("host.read_bytes: path must not be empty".into());
@@ -93,13 +93,7 @@ pub fn resolve_readable_file(raw: &str) -> Result<PathBuf, String> {
         PathBuf::from(raw)
     };
 
-    let abs = if path.is_absolute() {
-        path
-    } else {
-        std::env::current_dir()
-            .map_err(|e| format!("host.read_bytes: cwd: {e}"))?
-            .join(path)
-    };
+    let abs = cwd.join(path);
 
     let canon = abs
         .canonicalize()
@@ -117,21 +111,26 @@ pub fn resolve_readable_file(raw: &str) -> Result<PathBuf, String> {
 
 /// Workspace-relative when the file sits under cwd, absolute otherwise — the
 /// permission prompt must show enough for the user to judge what they approve.
-fn display_path(path: &Path) -> String {
-    std::env::current_dir()
+fn display_path(path: &Path, cwd: &Path) -> String {
+    cwd.canonicalize()
         .ok()
-        .and_then(|cwd| cwd.canonicalize().ok())
         .and_then(|cwd| path.strip_prefix(cwd).ok().map(|p| p.display().to_string()))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| path.display().to_string())
 }
 
-/// Permission gate + read. Summary carries the path only — never file bytes.
-pub fn read_bytes_gated(ctx: &Context, plugin_id: &str, raw_path: &str) -> Result<Vec<u8>, String> {
-    let canon = resolve_readable_file(raw_path)?;
-    let shown = display_path(&canon);
+/// Permission gate + read, both on `page` — the session this script is working for.
+/// Summary carries the path only — never file bytes.
+pub fn read_bytes_gated(
+    page: &Context,
+    plugin_id: &str,
+    raw_path: &str,
+) -> Result<Vec<u8>, String> {
+    let cwd = crate::session::cwd::session_cwd(page);
+    let canon = resolve_readable_file(raw_path, &cwd)?;
+    let shown = display_path(&canon, &cwd);
 
-    request_permission(ctx, plugin_id, &shown)?;
+    request_permission(page, plugin_id, &shown)?;
 
     let meta =
         std::fs::metadata(&canon).map_err(|e| format!("host.read_bytes: metadata {shown}: {e}"))?;
@@ -172,6 +171,10 @@ fn request_permission(ctx: &Context, plugin_id: &str, shown_path: &str) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn resolve(raw: &str) -> Result<PathBuf, String> {
+        resolve_readable_file(raw, &std::env::current_dir().unwrap())
+    }
     use std::fs;
 
     /// 在临时目录里建一个子目录，并把 cwd 切到那个临时目录。返回的 guard 持有进程环境锁：
@@ -200,11 +203,11 @@ mod tests {
     #[test]
     fn rejects_empty_missing_and_directories() {
         let (_env, _dir, _abs, rel) = scratch();
-        assert!(resolve_readable_file("   ").unwrap_err().contains("empty"));
-        assert!(resolve_readable_file("no/such/file-xyz")
+        assert!(resolve("   ").unwrap_err().contains("empty"));
+        assert!(resolve("no/such/file-xyz")
             .unwrap_err()
             .contains("cannot resolve"));
-        let err = resolve_readable_file(&rel).unwrap_err();
+        let err = resolve(&rel).unwrap_err();
         assert!(err.contains("not a regular file"), "{err}");
     }
 
@@ -212,10 +215,10 @@ mod tests {
     fn accepts_file_under_cwd() {
         let (_env, _dir, abs, rel) = scratch();
         fs::write(abs.join("a.bin"), b"hi").unwrap();
-        let got = resolve_readable_file(&format!("{rel}/a.bin")).unwrap();
+        let got = resolve(&format!("{rel}/a.bin")).unwrap();
         assert_eq!(std::fs::read(&got).unwrap(), b"hi");
         fs::write(abs.join("empty"), b"").unwrap();
-        resolve_readable_file(&format!("{rel}/empty")).unwrap();
+        resolve(&format!("{rel}/empty")).unwrap();
     }
 
     /// Convenience is the point now: `..`, absolute and symlinked paths resolve.
@@ -225,18 +228,18 @@ mod tests {
         fs::write(abs.join("t.bin"), b"data").unwrap();
 
         let up = format!("{rel}/../{rel}/t.bin");
-        assert_eq!(resolve_readable_file(&up).unwrap(), abs.join("t.bin"));
+        assert_eq!(resolve(&up).unwrap(), abs.join("t.bin"));
 
         let outside = tempfile::tempdir().unwrap();
         let target = outside.path().join("outside.bin");
         fs::write(&target, b"outside").unwrap();
-        let got = resolve_readable_file(target.to_str().unwrap()).unwrap();
+        let got = resolve(target.to_str().unwrap()).unwrap();
         assert_eq!(fs::read(got).unwrap(), b"outside");
 
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&target, abs.join("link")).unwrap();
-            let via_link = resolve_readable_file(&format!("{rel}/link")).unwrap();
+            let via_link = resolve(&format!("{rel}/link")).unwrap();
             assert_eq!(via_link, target.canonicalize().unwrap());
         }
     }
@@ -248,7 +251,7 @@ mod tests {
         let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
         let _env = dock_base::test_env::scoped().set(key, home.path());
         fs::write(home.path().join("probe.bin"), b"tilde").unwrap();
-        let got = resolve_readable_file("~/probe.bin").unwrap();
+        let got = resolve("~/probe.bin").unwrap();
         assert_eq!(fs::read(&got).unwrap(), b"tilde");
     }
 

@@ -2367,7 +2367,8 @@ async fn a_rhai_plugin_drives_other_sessions() {
                 let mine = host.session_list().filter(|s| s.id == id);
                 host.session_send(id, "next");
                 let stopped = host.session_stop(id, true);
-                `${id}|${mine[0].started_by}|${mine[0].status}|${stopped.len()}`
+                let titles = host.session_list().map(|s| s.title);
+                `${id}|${mine[0].started_by}|${mine[0].status}|${stopped.len()}|${titles.to_json()}`
             }
         });
     }
@@ -2388,14 +2389,85 @@ async fn a_rhai_plugin_drives_other_sessions() {
         })
         .await;
     let parts: Vec<&str> = out.content.split('|').collect();
-    assert_eq!(parts.len(), 4, "{}", out.content);
+    assert_eq!(parts.len(), 5, "{}", out.content);
     let (id, by, status, stopped) = (parts[0], parts[1], parts[2], parts[3]);
+    // 起过名字的用名字；没起过的（主线那个）和侧栏一样用第一句话，以前是空串。
+    assert_eq!(parts[4], r#"["主线","job"]"#);
     assert_eq!(by, "flow");
     assert_eq!(status, "running");
     assert_eq!(stopped, "1");
     let s = page_sessions(&root, id);
     assert_eq!(s.lineage().unwrap().by, dock_spine::lineage::Origin::Plugin);
     assert_eq!(s.live_title().as_deref(), Some("job"));
+}
+
+/// 审查用的模型：多说两句，结果包在代码围栏里——真模型常这样。
+struct Chatty;
+
+impl dock_spine::Sampler for Chatty {
+    fn sample<'a>(
+        &'a self,
+        _request: dock_spine::PromptRequest,
+        _on_delta: Box<dyn FnMut(dock_spine::StreamDelta) + Send + 'a>,
+    ) -> dock_spine::BoxFuture<'a, LlmOutput> {
+        Box::pin(async {
+            LlmOutput {
+                text: "看完了，有一处：\n```json\n[{\"file\":\"src/a.js\",\"line\":3,\"text\":\"没处理空数组 []\"}]\n```".into(),
+                ..Default::default()
+            }
+        })
+    }
+}
+
+/// 手册「要换个模型来审，派一个子代理」那段照抄就能用：当场等到结果，从它的话里取出那份 JSON。
+#[tokio::test(flavor = "multi_thread")]
+async fn the_manual_review_recipe_works_as_shipped() {
+    let manual = include_str!(
+        "../../../dock-harness/dock-spine/src/tools/skills/builtin/dock-harness/references/plugins/agents.md"
+    );
+    let recipe = manual
+        .split("```rhai\n")
+        .skip(1)
+        .filter_map(|block| block.split("```\n").next())
+        .find(|block| block.contains(r#"host.call_tool_result("task""#))
+        .expect("手册里有这段")
+        // 这台测试树没配这个模型；不写就跟会话一样。
+        .replace(r#"model: "deepseek-flash","#, "");
+    let root = boot_with_llm(Some(std::sync::Arc::new(Chatty))).await;
+    root.get::<Sessions>(SESSIONS).unwrap().attach_disk();
+    let home = std::path::PathBuf::from(std::env::var("DOCK_HOME").unwrap());
+    let dir = home.join("plugins");
+    std::fs::create_dir_all(dir.join("reviewer")).unwrap();
+    std::fs::write(
+        dir.join("reviewer/source.rhai"),
+        format!(
+            r#"#{{ inject: ["tools"], apply: |host| {{
+    host.register_tool(#{{ name: "review_it", execute: |args| {{
+        let diff = args.diff;
+        {recipe}
+        found[0].file + ":" + found[0].line + " " + found[0].text
+    }} }});
+}} }}"#
+        ),
+    )
+    .unwrap();
+    root.get::<dock_spine::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
+        .unwrap()
+        .boot_disk_from(&[(dock_spine::PersistScope::User, dir)])
+        .await;
+    let out = root
+        .get::<Tools>(TOOLS)
+        .unwrap()
+        .execute_on(
+            &root,
+            ToolCall {
+                id: "r".into(),
+                name: "review_it".into(),
+                arguments: r#"{"diff":"+ const x = 1"}"#.into(),
+            },
+        )
+        .await;
+    assert_eq!(out.content, "src/a.js:3 没处理空数组 []");
 }
 
 /// 原缺陷：主会话闲着、后台有子代理在干活，用户发一句话（桌面端走的是「马上发」），子代理就被悄悄

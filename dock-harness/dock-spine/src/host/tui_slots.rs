@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex};
 use cordis::{plugin, Context, Disposable, Inject, Plugin};
 use indexmap::IndexMap;
 
-use crate::names::{TUI_SLOTS, TUI_SLOTS_CHANGED};
+use crate::host::apps::{AppEvent, AppHandler, AppOpen};
+use crate::names::{APP_EVENT, APP_OPEN, TUI_SLOTS, TUI_SLOTS_CHANGED};
 use dock_base::view::ViewNode;
 
 pub enum SlotKeyResult {
@@ -49,6 +50,11 @@ pub trait SlotHandler: Send + Sync {
     /// web 界面的 HTML 文档。每次现读（插件改了文件，GUI 重开面板就是新的）。
     fn web(&self) -> Result<String, String> {
         Err("这个面板没有 web 界面".into())
+    }
+    /// 这个面板是不是一个 Dock App（`docs/DOCK-APP.md`）：桌面端画它的网页，终端照旧画
+    /// [`Self::render`]。
+    fn app(&self) -> Option<Arc<dyn AppHandler>> {
+        None
     }
 }
 
@@ -176,6 +182,38 @@ impl TuiSlots {
         match self.get(id) {
             Some(h) => h.web(),
             None => Err(format!("没有面板 {id}")),
+        }
+    }
+
+    /// 面板 `id` 的 Dock App；没有这个面板、或它不是 App 回 `None`。
+    pub fn app(&self, id: &str) -> Option<Arc<dyn AppHandler>> {
+        self.get(id).and_then(|h| h.app())
+    }
+
+    /// 推一条给开着这个 App 的网页（[`APP_EVENT`]）。没人开着就没人收。
+    pub fn emit_app(&self, id: &str, name: &str, data: serde_json::Value) {
+        if let Some(ctx) = &self.ctx {
+            ctx.emit(
+                APP_EVENT,
+                AppEvent {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                    data,
+                },
+            );
+        }
+    }
+
+    /// 请桌面端打开这个 App（[`APP_OPEN`]）。终端没有网页，什么都不弹。
+    pub fn open_app(&self, id: &str, page: Option<Context>) {
+        if let Some(ctx) = &self.ctx {
+            ctx.emit(
+                APP_OPEN,
+                AppOpen {
+                    id: id.to_string(),
+                    page,
+                },
+            );
         }
     }
 

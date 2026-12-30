@@ -1,3 +1,4 @@
+pub mod app;
 pub mod browser_view;
 pub mod chat;
 pub mod connection;

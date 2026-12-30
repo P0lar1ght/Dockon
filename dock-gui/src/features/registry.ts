@@ -368,6 +368,24 @@ export function registerPluginSettingsPanel(Panel: ComponentType<{ pluginId: str
 
 export const pluginSettingsPanelEntry = () => pluginSettingsPanel;
 
+/** 插件页里的「界面」：这颗插件在桌面端画出来的样子（Dock App 的网页、面板）。 */
+export interface PluginInterfaceEntry {
+  /** 现在有界面的插件 id；还没问到是 `null`。是 hook，宿主每次都调（登记在启动时就定了）。 */
+  useIds: () => ReadonlySet<string> | null;
+  /** `threadId`：主窗口正在看的会话。 */
+  View: ComponentType<{ pluginId: string; threadId: string | null }>;
+  /** 在会话右侧打开它时的面板 kind。 */
+  kindOf: (pluginId: string) => string;
+}
+
+let pluginInterface: PluginInterfaceEntry | null = null;
+
+export function registerPluginInterface(entry: PluginInterfaceEntry) {
+  pluginInterface = entry;
+}
+
+export const pluginInterfaceEntry = () => pluginInterface;
+
 // ---- 轮次脚注 ----
 
 export interface TurnFooterProps {

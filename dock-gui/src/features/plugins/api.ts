@@ -20,14 +20,15 @@ import {
 } from "dock-core";
 import { dock, type DockClient } from "../../dock/client";
 
-export const surfaceList = () => dock.call("surface/list").then(parseSurfaceList);
+// `c` 是面板所在的那台（`useDockClient()`），默认前台。
+export const surfaceList = (c: DockClient = dock) => c.call("surface/list").then(parseSurfaceList);
 
-export const surfaceGet = (id: string) =>
-  dock.call<{ surface: unknown }>("surface/get", { id }).then((r) => parseSurface(r.surface));
+export const surfaceGet = (id: string, c: DockClient = dock) =>
+  c.call<{ surface: unknown }>("surface/get", { id }).then((r) => parseSurface(r.surface));
 
-export const surfaceAction = (id: string, action: string) => dock.call("surface/action", { id, action }).then(parseSurfaceAction);
+export const surfaceAction = (id: string, action: string, c: DockClient = dock) => c.call("surface/action", { id, action }).then(parseSurfaceAction);
 
-export const surfaceWeb = (id: string) => dock.call("surface/web", { id }).then(parseSurfaceWeb);
+export const surfaceWeb = (id: string, c: DockClient = dock) => c.call("surface/web", { id }).then(parseSurfaceWeb);
 
 // 下面几个在会话里用（输入框状态项、工具卡视图）：`c` 是会话那台（`useDockClient()`），默认前台。
 /** 某个会话看到的状态项（它自己的优先，没有用所有会话共用的）；`null` = 只要共用的。老 Dock 不分会话。 */

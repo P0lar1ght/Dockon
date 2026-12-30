@@ -75,6 +75,9 @@ pub use host::approval::{
     approval_judge, classify as classify_approval, smart_verdict, ApprovalJudge, ConfiguredJudge,
     Judge, JudgeRequest, Judged, LlmJudge, Rule as ApprovalRule, Smart, SystemOneJudge,
 };
+pub use host::apps::{
+    call as call_app, AppCallError, AppDir, AppEvent, AppFile, AppHandler, AppOpen,
+};
 pub use host::audit::{sandbox_flow, sandbox_http, sandbox_status, sandbox_trace};
 pub use host::gateway_port::{
     CompanionStatus, GatewayPort, GatewayRef, PairingBinding, PairingError, PairingPrompt,
@@ -126,9 +129,9 @@ pub use llm::http::prewarm_page;
 pub use llm::http::probe::{list_upstream_models, probe_model, UpstreamModel};
 pub use llm::sampler::{llm, sampling_cancel_token, Llm, LlmConfig, LlmMode, Sampler};
 pub use names::{
-    AGENTS, AGENT_LOOP, AGENT_PRESETS, ASK, ASK_EVENT, AUTH, AUTH_CHANGED, BROWSER, COMPACT,
-    COMPUTER, CONTEXT, CRON, DYNAMIC_CORDIS_RUNNER, GATEWAY, GATEWAY_PAIRING, GOAL, JOBS,
-    JOB_CHANGED, JOB_FINISHED, JOB_REPORTED, LLM, LLM_FINISHED, LLM_STREAM, LSP, MCP,
+    AGENTS, AGENT_LOOP, AGENT_PRESETS, APP_EVENT, APP_OPEN, ASK, ASK_EVENT, AUTH, AUTH_CHANGED,
+    BROWSER, COMPACT, COMPUTER, CONTEXT, CRON, DYNAMIC_CORDIS_RUNNER, GATEWAY, GATEWAY_PAIRING,
+    GOAL, JOBS, JOB_CHANGED, JOB_FINISHED, JOB_REPORTED, LLM, LLM_FINISHED, LLM_STREAM, LSP, MCP,
     MCP_APP_CONTEXT_STORE, MCP_APP_VIEWS, MCP_APP_VIEW_CALL, MCP_ELICIT_EVENT, MEMORY, PAGE,
     PERMISSIONS, PERMISSION_EVENT, PLUGIN_SETTINGS, PLUGIN_SETTINGS_CHANGED, PRE_STEP,
     PROMPT_ASSEMBLE, REQUEST_ERROR, RHAI_BAGS, RHAI_EXTENSIONS, ROSTER, SCHEDULE_CHANGED, SESSION,

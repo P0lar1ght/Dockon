@@ -3,6 +3,9 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- iframe 里跑的是插件和 MCP App 的网页：只许开我们自己的协议（和内嵌文档），
+         网页就没法把自己跳到外网、顺路带走数据。Windows 上自定义协议是 http://<协议>.localhost。 -->
+    <meta http-equiv="Content-Security-Policy" content="frame-src dockapp: mcpapp: http://dockapp.localhost:* http://mcpapp.localhost:*" />
     <title>Dock</title>
   </head>
   <body>

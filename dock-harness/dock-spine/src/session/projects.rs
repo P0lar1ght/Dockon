@@ -124,6 +124,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_chat_dir_is_recognised_through_a_symlink() {
+        let _env = dock_base::test_env::scoped().home();
         let chats = dock_base::config::dock_home().join("chats");
         let dir = chats.join(format!("dock-chat-link-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

@@ -1,0 +1,11 @@
+/* 颜色用桌面端给的变量，深浅主题自动跟着变。 */
+body { padding: 16px; }
+main { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+section { padding: 14px 16px; border: 1px solid var(--dock-line); border-radius: 12px; background: var(--dock-surface); }
+h2 { margin: 0; font-size: 14px; }
+h2::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: var(--dock-danger); }
+.on h2::before { background: var(--dock-success); }
+section p { margin: 6px 0 12px; color: var(--dock-ink-3); }
+button { height: 30px; padding: 0 14px; border: 0; border-radius: 8px; background: var(--dock-accent); color: #fff; font: inherit; }
+button:disabled { opacity: 0.5; }
+#last { color: var(--dock-ink-4); }

@@ -19,7 +19,8 @@ use dock_base::config::dock_home;
 use serde_json::Value;
 
 use crate::host::permissions::Permissions;
-use crate::names::PERMISSIONS;
+use crate::host::plugin_settings::PluginSettings;
+use crate::names::{PERMISSIONS, PLUGIN_SETTINGS};
 use crate::tools::fs_perms::ensure_owner_only;
 
 const SECRETS_FILENAME: &str = "secrets.json";
@@ -171,11 +172,17 @@ pub(crate) fn lookup(name: &str, store_path: &Path) -> Result<String, String> {
     }
 }
 
-/// Gate + lookup. Summary never includes the secret value.
+/// Gate + lookup. Summary never includes the secret value. 没有这个密钥就直接说没有，不先弹一次
+/// 确认：没配置的定时插件不该每天到点问一句「能不能读」。
 pub(crate) fn resolve(ctx: &Context, plugin_id: &str, name: &str) -> Result<String, String> {
     validate_name(name)?;
+    let settings = ctx.get::<PluginSettings>(PLUGIN_SETTINGS);
+    if let Some(value) = settings.and_then(|s| s.pretended_secret(name)) {
+        return Ok(value);
+    }
+    let value = lookup(name, &default_path())?;
     request_permission(ctx, plugin_id, name)?;
-    lookup(name, &default_path())
+    Ok(value)
 }
 
 fn request_permission(ctx: &Context, plugin_id: &str, name: &str) -> Result<(), String> {
@@ -316,6 +323,9 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn permission_deny_throws() {
+        let _env = dock_base::test_env::scoped()
+            .home()
+            .set("DOCK_SECRET_OPENAI", "sk-private");
         let ctx = Context::new();
         ctx.plugin(settings(), ()).unwrap().wait().await.unwrap();
         ctx.plugin(crate::host::permissions::permissions(), ())
@@ -344,6 +354,10 @@ mod tests {
         assert!(perms.resolve(PermissionOptionKind::RejectOnce));
         let err = resolve_task.await.unwrap().unwrap_err();
         assert!(err.contains("权限被拒绝"), "{err}");
+        // 没有的直接说没有，不先弹一次：不然没配置的定时插件每天到点问一句「能不能读」。
+        let err = resolve(&ctx, "plug-1", "nothing-here").unwrap_err();
+        assert!(err.contains("密钥不存在"), "{err}");
+        assert!(perms.front().is_none());
     }
 
     #[tokio::test(flavor = "multi_thread")]

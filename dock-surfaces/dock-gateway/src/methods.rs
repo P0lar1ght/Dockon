@@ -25,6 +25,12 @@ pub const GATEWAY_METHODS: &str = "gateway.methods";
 /// [`GatewayMethods::notify_trusted`] 在信封上打的记号；连接推送前摘掉，不上线。
 pub(crate) const TRUSTED_ONLY_MARK: &str = "__dockTrustedOnly";
 
+/// [`GatewayMethods::notify_connections`] 打的记号：只推这几条连接（按 `connectionLeaseId`）。
+pub(crate) const LEASES_MARK: &str = "__dockLeases";
+
+/// 一条连接断开时要跑的收尾（绑在连接上的登记随它收回）。
+type OnDisconnect = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// 一个方法怎么跑、谁能调。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MethodPolicy {
@@ -66,6 +72,8 @@ const TRUSTED_PREFIXES: &[&str] = &[
     "auth/",
     // 记忆笔记：跨项目的私人内容，agent 每一步都会读它的索引。
     "memory/",
+    // Dock App：调插件脚本里的函数。
+    "app/",
 ];
 const TRUSTED_NAMES: &[&str] = &[
     "browser/status",
@@ -107,6 +115,7 @@ pub struct GatewayMethods {
     entries: Arc<Mutex<HashMap<String, Entry>>>,
     /// 连接级推送的出口（网关挂载时接上）；测试里裸建的没有。
     notices: Option<tokio::sync::broadcast::Sender<Value>>,
+    on_disconnect: Arc<Mutex<Vec<(u64, OnDisconnect)>>>,
 }
 
 impl GatewayMethods {
@@ -133,6 +142,39 @@ impl GatewayMethods {
                 "params": params,
                 TRUSTED_ONLY_MARK: true,
             }));
+        }
+    }
+
+    /// 只推给 `leases` 里的连接：谁开着就给谁，别的连接（可能隔着慢网）不白收。
+    pub fn notify_connections(&self, method: &str, params: Value, leases: &[String]) {
+        if leases.is_empty() {
+            return;
+        }
+        if let Some(tx) = &self.notices {
+            let _ = tx.send(serde_json::json!({
+                "method": method,
+                "params": params,
+                LEASES_MARK: leases,
+            }));
+        }
+    }
+
+    /// 有连接断开时跑（参数是它的 `connectionLeaseId`）。丢掉登记要靠回的句柄。
+    pub fn on_disconnect(&self, f: impl Fn(&str) + Send + Sync + 'static) -> Disposable {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let key = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.on_disconnect.lock().unwrap().push((key, Arc::new(f)));
+        let table = self.on_disconnect.clone();
+        Disposable::from_fn(move || table.lock().unwrap().retain(|(k, _)| *k != key))
+    }
+
+    pub(crate) fn disconnected(&self, lease: &str) {
+        let hooks: Vec<OnDisconnect> = {
+            let table = self.on_disconnect.lock().unwrap();
+            table.iter().map(|(_, f)| f.clone()).collect()
+        };
+        for f in hooks {
+            f(lease);
         }
     }
 

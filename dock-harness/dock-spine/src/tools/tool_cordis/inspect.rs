@@ -12,14 +12,15 @@ use crate::agent::turn::TurnControl;
 use crate::host::permissions::Permissions;
 use crate::host::settings::AppSettings;
 use crate::host::slash::Slash;
+use crate::host::status_items::StatusItems;
 use crate::host::tui_slots::TuiSlots;
 use crate::llm::compact::Compact;
 use crate::llm::sampler::Llm;
 use crate::names::{
     AGENTS, AGENT_LOOP, AGENT_PRESETS, ASK, BROWSER, COMPACT, COMPUTER, CONTEXT, CRON,
     DYNAMIC_CORDIS_RUNNER, GOAL, JOBS, LLM, LSP, MCP, MEMORY, PAGE, PERMISSIONS, RHAI_BAGS, ROSTER,
-    SESSIONS, SETTINGS, SKILLS, SLASH, SUBAGENTS, SYSTEM_PROMPT, TODOS, TOOLS, TUI_SLOTS, TURN,
-    WORKFLOWS,
+    SESSIONS, SETTINGS, SKILLS, SLASH, STATUS_ITEMS, SUBAGENTS, SYSTEM_PROMPT, TODOS, TOOLS,
+    TUI_SLOTS, TURN, WORKFLOWS,
 };
 use crate::prompt::assemble::SystemPrompt;
 use crate::prompt::context_book::ContextBook;
@@ -162,13 +163,71 @@ fn fault_line(f: &Fault) -> String {
     )
 }
 
+/// 这颗插件的面板正文、状态项此刻是什么。
+fn on_screen(exec: &Context, surface: &crate::tools::dynamic_runner::Surface) -> Vec<String> {
+    const PANEL_LINES: usize = 15;
+    let mut lines = Vec::new();
+    if let Some(slots) = exec.get::<TuiSlots>(TUI_SLOTS) {
+        for id in &surface.slots {
+            let text = slots.view(id).map(|v| v.to_plain());
+            let Some(text) = text.or_else(|| slots.render(id)) else {
+                continue;
+            };
+            lines.push(format!("panel {id} shows:"));
+            lines.extend(text.lines().take(PANEL_LINES).map(|l| format!("  {l}")));
+        }
+    }
+    let session = exec
+        .get::<Sessions>(SESSIONS)
+        .map(|s| s.live_session_id())
+        .filter(|id| !id.is_empty());
+    let items = exec
+        .get::<StatusItems>(STATUS_ITEMS)
+        .map(|s| s.list_for(session.as_deref()))
+        .unwrap_or_default();
+    for item in items.iter().filter(|i| surface.statuses.contains(&i.id)) {
+        let tip = item
+            .tooltip
+            .as_ref()
+            .map(|t| format!(" ({t})"))
+            .unwrap_or_default();
+        let tone = item.tone.as_str();
+        lines.push(format!(
+            "status {} shows: {} [{tone}]{tip}",
+            item.id, item.text
+        ));
+    }
+    lines
+}
+
+/// 插件此刻的样子：面板、状态项写着什么，最近的日志。
+fn shown_now(exec: &Context, surface: &crate::tools::dynamic_runner::Surface) -> Vec<String> {
+    let mut lines = on_screen(exec, surface);
+    if !surface.log.is_empty() {
+        lines.push("log (host.log / print, latest last):".into());
+        lines.extend(surface.log.iter().map(|l| format!("  {l}")));
+    }
+    lines
+}
+
+/// 同上，按 id 找正在跑的那次。
+pub fn plugin_now(exec: &Context, runner: &DynamicRunner, id: &str) -> String {
+    let row = runner.inspect_plugin(PERSIST_SESSION, id).ok();
+    let run = row.as_ref().and_then(|r| r.active_run.as_ref());
+    run.map(|run| shown_now(exec, &run.surface).join("\n"))
+        .unwrap_or_default()
+}
+
 fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or(text)
 }
 
 /// 一个插件：目录、开关、正在跑的那一版登记了什么、声明的 HTTP host、最近的错误。
 /// 源码不在这里——就在目录里，用 read_file 读。
+///
+/// 再加上用户此刻看到的（面板正文、状态项）和脚本最近写的日志：模型看不到屏幕，靠这个验证。
 pub fn render_plugin(
+    exec: &Context,
     runner: &DynamicRunner,
     roots: &[(PersistScope, PathBuf)],
     id: &str,
@@ -210,6 +269,7 @@ pub fn render_plugin(
         if !run.waiting_for.is_empty() {
             lines.push(format!("waiting for: {}", run.waiting_for.join(", ")));
         }
+        lines.extend(shown_now(exec, &run.surface));
     }
     if !spec.http_allow.is_empty() {
         lines.push(format!(

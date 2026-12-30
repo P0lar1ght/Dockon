@@ -13,6 +13,9 @@ http = ["api.github.com", "*.qianxin.com"]   # *.x 只配子域
 ```
 完整例子：`$SKILL_DIR/examples/plugins/api-tool.rhai`。
 
+地址由用户在设置里填的，主机名没法提前声明：第一次请求会问，「始终允许」只管那个会话、关掉 Dock 就没了。定时发送的
+让用户把主机名加进 `plugin.toml`（IP 也能写），再 `reload` 一次，以后都不问。
+
 ## `http_request(#{ … })`
 
 | 字段 | 说明 |
@@ -45,7 +48,7 @@ issue.title + "\n\n" + issue.body
 - **3xx 原样返回，不跟随**：要下一跳就拿 `Location` 再请求一次（换 host 会再问权限）。
 - **内网和回环被拦**（与 `web_fetch` 同一套 SSRF 规则，先解析 DNS）。
   除非配置里开了 `[toolset.web_fetch] allow_local`，否则连不了 `localhost`。
-- **每个 host 第一次请求会问用户**，「总是允许」按 host 记住。
+- **每个 host 第一次请求会问用户**，「始终允许」按 host 记，只管那个会话。
 - **凭据放 `headers`**，`https://user:pw@host/` 会被拒。
   像 Telegram 那种把 token 放在 URL 路径里的，按 host 权限 + 密钥处理，没有单独的机制。
 - 响应体 ≤ 4 MiB，≤ 32 个响应头。请求体两档上限：
@@ -65,7 +68,7 @@ issue.title + "\n\n" + issue.body
 ## JSON
 
 - `parse_json(text)` → 可以下标访问的 map / 数组。
-- `value.to_json()` → 字符串，用作 `body`。
+- `value.to_json()` → 字符串（map、数组、字符串、数字都行），用作 `body`。
 - 取不存在的键得到 `()`，用 `x ?? 默认值` 兜底。
 
 ## 正则

@@ -8583,7 +8583,7 @@ async fn plugin_surfaces_reach_the_gui() {
     let listed = gui.call("surface/list", json!({})).await;
     assert_eq!(
         listed["result"]["surfaces"][0],
-        json!({ "id": "counter", "title": "计数器", "hud": false, "web": false }),
+        json!({ "id": "counter", "title": "计数器", "hud": false, "web": false, "app": false }),
         "{listed}"
     );
     let got = gui.call("surface/get", json!({ "id": "counter" })).await;
@@ -8593,17 +8593,24 @@ async fn plugin_surfaces_reach_the_gui() {
         json!({ "id": "inc", "label": "inc" })
     );
 
-    let clicked = gui
-        .call(
+    // 动作不占着连接跑：回包和推送谁先到都行。
+    let clicking = gui
+        .send(
             "surface/action",
             json!({ "id": "counter", "action": "inc" }),
         )
         .await;
+    let (replies, notes) = gui.collect(&[clicking], Duration::from_secs(5)).await;
+    let clicked = &replies[&clicking];
     assert_eq!(clicked["result"]["closed"], false, "{clicked}");
     assert_eq!(clicked["result"]["surface"]["body"], "1", "{clicked}");
-    let pushed = gui
-        .wait_notification("surface/changed", Duration::from_secs(5))
-        .await;
+    let pushed = match notes.into_iter().find(|n| n["method"] == "surface/changed") {
+        Some(pushed) => pushed,
+        None => {
+            gui.wait_notification("surface/changed", Duration::from_secs(5))
+                .await
+        }
+    };
     assert_eq!(pushed["params"]["id"], "counter", "{pushed}");
 
     let stray = gui
@@ -8749,6 +8756,220 @@ async fn paired_pages_cannot_act_on_plugin_surfaces() {
         web["error"]["details"]["code"], "forbidden",
         "插件 HTML 只给受信连接：{web}"
     );
+    for (method, params) in [
+        ("app/files", json!({ "id": "x" })),
+        ("app/read", json!({ "id": "x", "path": "index.html" })),
+        ("app/call", json!({ "id": "x", "name": "y" })),
+        ("app/watch", json!({ "id": "x" })),
+    ] {
+        let got = rpc.call(method, params).await;
+        assert_eq!(
+            got["error"]["details"]["code"], "forbidden",
+            "{method}：{got}"
+        );
+    }
+}
+
+/// Dock App 走远程连接（设备令牌）：文件分块取、函数带参数有返回、推送只给开着它的那条连接、
+/// 插件请求打开时带上是哪个会话。桌面端连远程 Dock 用的就是这条路。
+#[tokio::test]
+async fn dock_apps_work_over_a_remote_connection() {
+    use dock_spine::{
+        AppCallError, AppDir, AppHandler, SlotHandler, SlotKeyResult, TuiSlots, TUI_SLOTS,
+    };
+
+    struct Board(AppDir);
+    impl AppHandler for Board {
+        fn entry(&self) -> String {
+            "index.html".into()
+        }
+        fn dir(&self) -> &AppDir {
+            &self.0
+        }
+        fn functions(&self) -> Vec<String> {
+            vec!["restart".into(), "page".into()]
+        }
+        fn call(&self, name: &str, args: Value) -> Result<Value, AppCallError> {
+            if name == "page" {
+                // 脚本替哪一页跑：权限确认就弹在那一页。
+                return Ok(json!(dock_spine::exec_ctx().is_some()));
+            }
+            match args["env"].as_str() {
+                Some(env) => Ok(json!({ "said": format!("{env} 重启好了") })),
+                None => Err(AppCallError::new("app_error", "没有这个环境")),
+            }
+        }
+    }
+    struct Slot(Arc<Board>);
+    impl SlotHandler for Slot {
+        fn title(&self) -> String {
+            "部署看板".into()
+        }
+        fn hud(&self) -> bool {
+            false
+        }
+        fn render(&self) -> String {
+            "在桌面端看".into()
+        }
+        fn on_key(&self, _key: &str) -> SlotKeyResult {
+            SlotKeyResult::Keep
+        }
+        fn app(&self) -> Option<Arc<dyn AppHandler>> {
+            Some(self.0.clone())
+        }
+    }
+
+    let plugin = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(plugin.path().join("app/js")).unwrap();
+    std::fs::write(plugin.path().join("source.rhai"), "secret").unwrap();
+    std::fs::write(plugin.path().join("app/index.html"), "<h1>部署看板</h1>").unwrap();
+    std::fs::write(plugin.path().join("app/js/main.js"), "1").unwrap();
+    let (dir, _) = AppDir::of_page(plugin.path(), "app/index.html").unwrap();
+
+    let root = harness_root().await;
+    root.plugin(dock_spine::tui_slots(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let h = Harness::boot_with(root, gateway_remote("127.0.0.1:0")).await;
+    let slots = h.ctx.require::<TuiSlots>(TUI_SLOTS).unwrap();
+    let _slot = slots
+        .register("deploy".into(), Arc::new(Slot(Arc::new(Board(dir)))))
+        .unwrap();
+    let (_, token) = devices::add("dock-app-test").unwrap();
+    let mut conns = Vec::new();
+    for _ in 0..2 {
+        let mut rpc = Rpc::open(h.addr, GUI_ORIGIN).await;
+        let auth = rpc
+            .call("connection/authenticate", json!({ "token": token }))
+            .await;
+        assert_eq!(auth["result"]["ok"], true, "{auth}");
+        let init = rpc.call("initialize", json!({})).await;
+        assert_eq!(init["result"]["capabilities"]["dockApps"], true, "{init}");
+        conns.push(rpc);
+    }
+    let mut other = conns.pop().unwrap();
+    let mut mac = conns.pop().unwrap();
+
+    let listed = mac.call("surface/list", json!({})).await;
+    let row = &listed["result"]["surfaces"][0];
+    assert_eq!(
+        (&row["app"], &row["web"]),
+        (&json!(true), &json!(false)),
+        "{listed}"
+    );
+
+    // 清单里只有网页目录；分块读拼回原样。
+    let files = mac.call("app/files", json!({ "id": "deploy" })).await;
+    let files = &files["result"];
+    assert_eq!(files["entry"], "index.html", "{files}");
+    let paths: Vec<&str> = files["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["index.html", "js/main.js"]);
+    let mut html = Vec::new();
+    loop {
+        let chunk = mac
+            .call(
+                "app/read",
+                json!({ "id": "deploy", "path": "index.html", "offset": html.len(), "length": 5 }),
+            )
+            .await;
+        use base64::Engine;
+        let data = chunk["result"]["data"].as_str().unwrap();
+        html.extend(
+            base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .unwrap(),
+        );
+        if chunk["result"]["eof"] == true {
+            break;
+        }
+    }
+    assert_eq!(String::from_utf8(html).unwrap(), "<h1>部署看板</h1>");
+    let leak = mac
+        .call(
+            "app/read",
+            json!({ "id": "deploy", "path": "../source.rhai" }),
+        )
+        .await;
+    assert_eq!(leak["error"]["details"]["code"], "unavailable", "{leak}");
+
+    let call = |name: &str, args: Value| json!({ "id": "deploy", "name": name, "args": args });
+    let done = mac
+        .call("app/call", call("restart", json!({ "env": "测试" })))
+        .await;
+    assert_eq!(done["result"]["result"]["said"], "测试 重启好了", "{done}");
+    let failed = mac.call("app/call", call("restart", json!({}))).await;
+    assert_eq!(failed["error"]["details"]["code"], "app_error");
+    assert_eq!(failed["error"]["message"], "没有这个环境", "插件的原话");
+    let unknown = mac.call("app/call", call("nope", json!({}))).await;
+    assert_eq!(unknown["error"]["details"]["code"], "no_function");
+    let here = mac
+        .call(
+            "app/call",
+            json!({ "id": "deploy", "name": "page", "threadId": "live" }),
+        )
+        .await;
+    assert_eq!(
+        here["result"]["result"], true,
+        "替网页所在的那个会话跑：{here}"
+    );
+
+    // 推送：只有开着它的连接收得到，攒成一批。
+    mac.call("app/watch", json!({ "id": "deploy", "on": true }))
+        .await;
+    for n in 0..3 {
+        slots.emit_app("deploy", "status", json!(n));
+    }
+    let batch = mac
+        .wait_notification("app/events", Duration::from_secs(5))
+        .await;
+    assert_eq!(batch["params"]["id"], "deploy");
+    let data: Vec<&Value> = batch["params"]["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| &e["data"])
+        .collect();
+    assert_eq!(data, [0, 1, 2]);
+    // 打开：两边都收到，带着会话；没开着它的那条连接，前面没收到过推送。
+    slots.open_app("deploy", Some(h.ctx.clone()));
+    let open = mac
+        .wait_notification("app/open", Duration::from_secs(5))
+        .await;
+    assert_eq!(
+        open["params"],
+        json!({ "id": "deploy", "threadId": "live" })
+    );
+    let id = other.send("surface/list", json!({})).await;
+    let (_, notes) = other.collect(&[id], Duration::from_secs(5)).await;
+    let methods: Vec<&str> = notes.iter().filter_map(|n| n["method"].as_str()).collect();
+    assert!(methods.contains(&"app/open"), "{methods:?}");
+    assert!(
+        !methods.contains(&"app/events"),
+        "没开着它的不该收到推送：{methods:?}"
+    );
+
+    // 连接断了：绑在它上面的登记收得回来（「谁开着推给谁」靠这个，不会给断掉的攒着）。
+    let table = h
+        .ctx
+        .require::<dock_gateway::GatewayMethods>(dock_gateway::GATEWAY_METHODS)
+        .unwrap();
+    let gone = Arc::new(tokio::sync::Notify::new());
+    let tell = gone.clone();
+    let _hook = table.on_disconnect(move |lease| {
+        assert!(!lease.is_empty());
+        tell.notify_one();
+    });
+    drop(mac);
+    tokio::time::timeout(Duration::from_secs(5), gone.notified())
+        .await
+        .expect("断开要跑收尾");
 }
 
 /// web 面板：`surface/list` / `get` 带 `web`，`surface/web` 回插件的 HTML；没有 web 界面的面板回错。
@@ -10458,8 +10679,9 @@ async fn memory_changes_on_disk_are_pushed_to_the_gui() {
 
 /// 插件卡片：项目插件在回合结束时（`agent/turn-end`）往这一轮下面挂一张卡。推
 /// `turn/cards/updated`（`turnId` 同 `turn/start` 回的），`turn/cards/list` 列得到，
-/// `turn/cards/action` 在这一页上跑插件的回调、回一句提示。
-#[tokio::test]
+/// `turn/cards/action` 在这一页上跑插件的回调、回一句提示。回调里要用户点头的，确认从同一条
+/// 连接回得去——以前这次点击占着连接，「允许」排在它后面，整个界面跟着卡死。
+#[tokio::test(flavor = "multi_thread")]
 async fn turn_cards_from_a_project_plugin_list_push_and_act() {
     let root = harness_root().await;
     root.plugin(agent_presets(), ())
@@ -10495,8 +10717,11 @@ async fn turn_cards_from_a_project_plugin_list_push_and_act() {
             host.on("agent/turn-end", |e| {
                 if e.main {
                     host.card(#{ id: "done", title: "本轮结束", text: e.text, tone: "success",
-                        actions: [#{ id: "ok", label: "好" }],
-                        on_action: |a| { "收到 " + a } });
+                        actions: [#{ id: "ok", label: "好" }, #{ id: "key", label: "用密钥" }],
+                        on_action: |a| {
+                            if a == "key" { return "密钥 " + host.secret("carder_key").len() + " 位"; }
+                            "收到 " + a
+                        } });
                 }
                 ()
             });
@@ -10571,6 +10796,26 @@ async fn turn_cards_from_a_project_plugin_list_push_and_act() {
         )
         .await;
     assert_eq!(acted["result"]["toast"], "收到 ok", "{acted}");
+    dock_spine::set_secret("carder_key", "abcdef").unwrap();
+    let asking = gui
+        .send(
+            "turn/cards/action",
+            json!({ "threadId": id, "cardId": card_id, "action": "key" }),
+        )
+        .await;
+    gui.wait_notification("permission/requested", Duration::from_secs(5))
+        .await;
+    let yes = gui
+        .send(
+            "permission/resolve",
+            json!({ "threadId": id, "decision": "approve" }),
+        )
+        .await;
+    let (answers, _) = gui.collect(&[asking, yes], Duration::from_secs(5)).await;
+    assert_eq!(
+        answers[&asking]["result"]["toast"], "密钥 6 位",
+        "{answers:?}"
+    );
     let bad = gui
         .call(
             "turn/cards/action",

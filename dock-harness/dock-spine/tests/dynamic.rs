@@ -2660,8 +2660,8 @@ impl TempFile {
         Self(path)
     }
 
-    fn name(&self) -> String {
-        self.0.file_name().unwrap().to_string_lossy().into_owned()
+    fn path(&self) -> String {
+        self.0.display().to_string()
     }
 }
 
@@ -2720,7 +2720,7 @@ async fn path_reference_upload_args_are_path_only() {
     )
     .await;
 
-    let args = format!(r#"{{"path":"{}"}}"#, file.name());
+    let args = format!(r#"{{"path":"{}"}}"#, file.path());
     assert!(
         !args.as_bytes().windows(payload.len()).any(|w| w == payload),
         "tool args must not embed file bytes: {args}"
@@ -2883,7 +2883,7 @@ async fn over_1mib_uploads_only_by_file_reference() {
     let out = exec(
         &root,
         "put_big",
-        &serde_json::json!({ "path": file.name() }).to_string(),
+        &serde_json::json!({ "path": file.path() }).to_string(),
     )
     .await;
     assert_eq!(out, "status=200", "file-referenced upload should succeed");
@@ -3281,26 +3281,529 @@ async fn rhai_slot_web_panel_reads_from_the_plugin_directory() {
     assert!(!slots.has_web("webdemo"));
 }
 
-/// 仓库里的示例 web 面板插件 `examples/plugins/trajectory` 照真实路径装上：
-/// 面板有 web 界面，HTML 用的是桥（`dock.call("threads.history")`），终端有一行提示。
-#[tokio::test]
-async fn example_trajectory_plugin_serves_its_web_panel() {
+// —— Dock App（docs/DOCK-APP.md）———————————————————————————————————————————————
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().flatten() {
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+async fn app_call(
+    root: &Context,
+    id: &str,
+    name: &str,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, dock_spine::AppCallError> {
+    let slots = root.require::<dock_spine::TuiSlots>(TUI_SLOTS).unwrap();
+    let app = slots.app(id).expect("登记了 App");
+    dock_spine::call_app(app, name.into(), args, Some(root.clone())).await
+}
+
+/// 推给网页的，和请桌面端打开的 App，按先后。
+fn app_signals(
+    root: &Context,
+) -> std::sync::Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>> {
+    let seen: std::sync::Arc<std::sync::Mutex<Vec<_>>> = Default::default();
+    let events = seen.clone();
+    let _ = root
+        .on(dock_spine::APP_EVENT, move |e: &dock_spine::AppEvent| {
+            let mut seen = events.lock().unwrap();
+            seen.push((format!("{}/{}", e.id, e.name), e.data.clone()));
+        })
+        .unwrap();
+    let opens = seen.clone();
+    let _ = root
+        .on(dock_spine::APP_OPEN, move |o: &dock_spine::AppOpen| {
+            let mut seen = opens.lock().unwrap();
+            seen.push((format!("open {}", o.id), json!(o.page.is_some())));
+        })
+        .unwrap();
+    seen
+}
+
+/// 示例 App `examples/plugins/trajectory`：每次请求的用量只有插件听得到，记下来给网页画（推一条、也能
+/// 整份取）；AI 问慢在哪、贵在哪查的是同一份，并把页面打开；重启之后还在。子代理的不算进来。
+#[tokio::test(flavor = "multi_thread")]
+async fn example_trajectory_app_records_every_request() {
+    let home = tempfile::tempdir().unwrap();
+    let _env = dock_base::test_env::scoped().set("DOCK_HOME", home.path());
     let root = boot().await;
+    mount_subagents(&root).await;
     let example =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/trajectory");
-    let plug = plugins_root(&root).join("trajectory");
-    std::fs::create_dir_all(&plug).unwrap();
-    for f in ["plugin.toml", "source.rhai", "panel.html"] {
-        std::fs::copy(example.join(f), plug.join(f)).unwrap();
-    }
+    copy_dir(&example, &plugins_root(&root).join("trajectory"));
     let ran = reload(&root, "trajectory").await;
-    assert!(ran.contains("运行中"), "{ran}");
+    assert!(ran.contains("网页界面（能调 ask、uses）"), "{ran}");
+    let signals = app_signals(&root);
+    let sessions = root.require::<Sessions>(SESSIONS).unwrap();
+    sessions.assign_ephemeral_id();
+    let id = sessions.live_session_id();
+    let asked = exec(&root, "session_trajectory", "{}").await;
+    assert!(asked.contains("还没有记到请求"), "{asked}");
+
+    let finish = |main: bool, ms: u64, input: u64, cached: u64, command: Option<&str>| {
+        let calls = command.map(|c| dock_spine::ToolCall {
+            id: "c1".into(),
+            name: "bash".into(),
+            arguments: json!({ "command": c }).to_string(),
+        });
+        root.emit(
+            dock_spine::LLM_FINISHED,
+            dock_spine::LlmFinished {
+                identity: if main { MAIN } else { "child-1" }.into(),
+                main,
+                output: std::sync::Arc::new(dock_spine::LlmOutput {
+                    tool_calls: calls.into_iter().collect(),
+                    ..Default::default()
+                }),
+                model: "deepseek-v4-flash".into(),
+                usage: Some(dock_base::usage::TokenUsage {
+                    prompt_tokens: input,
+                    completion_tokens: 40,
+                    cached_prompt_tokens: cached,
+                    ..Default::default()
+                }),
+                elapsed_ms: Some(ms),
+                cost_usd_ticks: Some(12_000_000),
+            },
+        );
+    };
+    finish(true, 900, 9000, 0, Some("npm test -- login"));
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    finish(true, 100, 9200, 8960, None);
+    finish(false, 100, 500, 0, None);
+    sessions.append(LogEvent::TurnEnd(
+        dock_base::types::TurnEndStatus::Completed,
+    ));
+    finish(true, 1, 9400, 2048, None);
+
+    let uses = || app_call(&root, "trajectory", "uses", json!({ "session": id }));
+    let mut rows = json!([]);
+    for _ in 0..100 {
+        rows = uses().await.unwrap();
+        if rows.as_array().unwrap().len() == 3 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let part = |i: usize| rows[i].as_array().unwrap()[1..].to_vec();
+    assert_eq!(rows.as_array().unwrap().len(), 3, "子代理的不算：{rows}");
+    assert_eq!(
+        json!(part(0)),
+        json!([900, 9000, 0, 40, 0, 0.0012, "deepseek-v4-flash"])
+    );
+    assert_eq!(
+        json!(part(1)),
+        json!([100, 9200, 8960, 40, 0, 0.0012, "deepseek-v4-flash"])
+    );
+    let pushed: Vec<_> = signals
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(name, _)| name == "trajectory/use")
+        .map(|(_, data)| data.clone())
+        .collect();
+    assert_eq!(pushed.len(), 3);
+    assert_eq!(pushed[2], json!({ "session": id, "row": rows[2] }));
+
+    let said = exec(&root, "session_trajectory", "{}").await;
+    for want in [
+        "记到 3 次请求：模型一共 1.0s",
+        "输入 27600 token，39% 命中缓存；输出 120 token",
+        "花费 0.0036 美元",
+        "最久的几步（含等用户点头）：0.",
+        "s bash npm test -- login\n",
+        "缓存断了 1 次：上次发过 9200，只命中 2048",
+    ] {
+        assert!(said.contains(want), "少了「{want}」：{said}");
+    }
+    let opened = signals.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(opened.0, "open trajectory");
     let slots = root.require::<dock_spine::TuiSlots>(TUI_SLOTS).unwrap();
-    assert!(slots.has_web("trajectory"));
-    let html = slots.web("trajectory").unwrap();
-    assert!(html.contains("<title>会话轨迹</title>"), "{}", &html[..200]);
-    assert!(html.contains("dock.call(\"threads.history\""));
-    assert!(slots.render("trajectory").unwrap().contains("GUI"));
+    assert!(slots
+        .render("trajectory")
+        .unwrap()
+        .contains("记到 3 次请求"));
+
+    // 网页上点「问 AI」：送进当前会话。
+    let about = json!({ "about": "第 1 轮 · 第 1 步，bash：npm test" });
+    let woke = app_call(&root, "trajectory", "ask", about).await.unwrap();
+    assert_eq!(woke, "woke");
+    let subs = root
+        .require::<dock_spine::Subagents>(dock_spine::SUBAGENTS)
+        .unwrap();
+    let notes = subs.drain_parent_notices(MAIN);
+    assert!(
+        notes.len() == 1 && notes[0].contains("bash：npm test"),
+        "{notes:?}"
+    );
+
+    // 一轮结束存一次：换版、重启之后还在（最后那次还没到一轮结束，不在里面）。
+    reload(&root, "trajectory").await;
+    assert_eq!(uses().await.unwrap().as_array().unwrap().len(), 2);
+}
+
+/// 回归：插件的一个函数正在跑慢活（`host.call_tool` 一条要跑一会儿的命令）时，同一颗插件的别的函数
+/// 照常能用。Rhai 给闭包共享的变量加锁，抢 50 毫秒抢不到就报 `Data race detected`；`host` 被
+/// 所有闭包共享，以前谁在等命令，网页的调用、别的会话里的钩子就全失败。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_tool_does_not_lock_out_the_rest_of_the_plugin() {
+    let _env = dock_base::test_env::scoped().home();
+    let root = boot().await;
+    let _nap = tools_of(&root)
+        .register(
+            dock_spine::ToolSpec {
+                name: "nap".into(),
+                description: "睡一会儿".into(),
+                parameters_json: "{}".into(),
+            },
+            std::sync::Arc::new(|call| {
+                Box::pin(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                    dock_spine::ToolResult {
+                        call_id: call.id,
+                        name: call.name,
+                        content: "睡醒了".into(),
+                        images: Vec::new(),
+                        is_error: false,
+                    }
+                })
+            }),
+        )
+        .unwrap();
+    let dir = plugins_root(&root).join("slow");
+    std::fs::create_dir_all(dir.join("app")).unwrap();
+    std::fs::write(dir.join("app/index.html"), "<p>x</p>").unwrap();
+    load_plugin(
+        &root,
+        "slow",
+        r#"#{ inject: ["tools", "tui.slots"], apply: |host| {
+            let store = #{ done: 0 };
+            host.register_app(#{ api: #{ state: || #{ done: store.done, stage: host.load("stage") } } });
+            // 慢的那一下在闭包里再调的闭包里：锁也不能占着。
+            let wait = || host.call_tool("nap", #{});
+            host.register_tool(#{ name: "deploy", execute: |a| {
+                host.save("stage", "开始了");
+                let said = wait.call();
+                store.done += 1;
+                host.save("stage", "好了");
+                said
+            } });
+        } }"#,
+    )
+    .await;
+
+    let deploying = tokio::spawn({
+        let root = root.clone();
+        async move { exec(&root, "deploy", "{}").await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    let asked = std::time::Instant::now();
+    let during = app_call(&root, "slow", "state", json!(null)).await.unwrap();
+    assert_eq!(during, json!({ "done": 0, "stage": "开始了" }));
+    assert!(!deploying.is_finished(), "要在它跑着的时候问");
+    assert!(asked.elapsed() < std::time::Duration::from_millis(200));
+    assert_eq!(deploying.await.unwrap(), "睡醒了");
+    let after = app_call(&root, "slow", "state", json!(null)).await.unwrap();
+    assert_eq!(after, json!({ "done": 1, "stage": "好了" }));
+}
+
+/// 示例「部署看板」照真实路径装上：网页和 AI 调的是同一个函数、看到的是同一份状态，
+/// 谁动了手网页都收得到，你在网页上点的 AI 下一步就知道。
+#[tokio::test]
+async fn example_deploy_board_shares_one_state_between_the_page_and_the_model() {
+    let home = tempfile::tempdir().unwrap();
+    let _env = dock_base::test_env::scoped().set("DOCK_HOME", home.path());
+    let root = boot().await;
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/plugins/deploy-board");
+    copy_dir(&example, &plugins_root(&root).join("deploy-board"));
+    let ran = reload(&root, "deploy-board").await;
+    assert!(ran.contains("网页界面（能调 board、restart）"), "{ran}");
+    let signals = app_signals(&root);
+    let running = |board: &serde_json::Value| board["envs"][0]["running"].clone();
+
+    let app = root
+        .require::<dock_spine::TuiSlots>(TUI_SLOTS)
+        .unwrap()
+        .app("deploy-board")
+        .unwrap();
+    assert_eq!(app.entry(), "index.html");
+    let files: Vec<String> = app
+        .dir()
+        .files()
+        .unwrap()
+        .into_iter()
+        .map(|f| f.path)
+        .collect();
+    assert_eq!(
+        files,
+        ["card.js", "index.html", "main.js", "style.css"],
+        "脚本不在里面"
+    );
+
+    // AI 看状态：看板打开。AI 重启：网页收到新的一份，自己来取也是新的。
+    let before = app_call(&root, "deploy-board", "board", json!(null))
+        .await
+        .unwrap();
+    assert_eq!(running(&before), false);
+    let status = exec(&root, "deploy_status", "{}").await;
+    assert!(status.starts_with("测试环境：停了"), "{status}");
+    assert_eq!(
+        *signals.lock().unwrap(),
+        [("open deploy-board".to_string(), json!(true))]
+    );
+    exec(&root, "deploy_restart", r#"{"env":"test"}"#).await;
+    let pushed = signals.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(pushed.0, "deploy-board/board");
+    assert_eq!(running(&pushed.1), true);
+    assert_eq!(pushed.1["last"], "AI重启了测试环境");
+    let after = app_call(&root, "deploy-board", "board", json!(null))
+        .await
+        .unwrap();
+    assert_eq!(after, pushed.1);
+    assert!(
+        dock_spine::step_start_reminders(&root, 0).is_empty(),
+        "AI 自己动的不用告诉它"
+    );
+
+    // 网页上点：同一个函数；AI 下一步知道，只说一次。
+    let said = app_call(&root, "deploy-board", "restart", json!({ "env": "prod" })).await;
+    assert_eq!(said.unwrap(), "正式环境重启好了，现在是 1.3.2");
+    let told = dock_spine::step_start_reminders(&root, 0);
+    assert!(
+        told.len() == 1 && told[0].contains("正式环境重启好了"),
+        "{told:?}"
+    );
+    assert!(dock_spine::step_start_reminders(&root, 1).is_empty());
+
+    // 插件 throw 的原话就是网页收到的。
+    let err = app_call(&root, "deploy-board", "restart", json!({ "env": "x" }))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (err.code, err.message.as_str()),
+        ("app_error", "没有这个环境：x")
+    );
+    let slots = root.require::<dock_spine::TuiSlots>(TUI_SLOTS).unwrap();
+    assert!(
+        slots
+            .render("deploy-board")
+            .unwrap()
+            .contains("测试环境：正常"),
+        "终端里是文字"
+    );
+}
+
+/// 带网页界面的骨架（`scaffold.py plugin <id> --app` 拷的就是 `examples/plugins/app/`）能直接跑：
+/// 模型从它改起。
+#[tokio::test]
+async fn the_manual_app_skeleton_works_as_shipped() {
+    macro_rules! file {
+        ($name:literal) => {
+            include_str!(concat!(
+                "../src/tools/skills/builtin/dock-harness/examples/plugins/app/",
+                $name
+            ))
+        };
+    }
+    let home = tempfile::tempdir().unwrap();
+    let _env = dock_base::test_env::scoped().set("DOCK_HOME", home.path());
+    let root = boot().await;
+    let dir = write_plugin(&root, "books", &[("source.rhai", file!("source.rhai"))]);
+    std::fs::create_dir_all(dir.join("app")).unwrap();
+    for (name, text) in [
+        ("index.html", file!("index.html")),
+        ("main.js", file!("main.js")),
+        ("style.css", file!("style.css")),
+    ] {
+        std::fs::write(dir.join("app").join(name), text).unwrap();
+    }
+    let ran = reload(&root, "books").await;
+    assert!(ran.contains("网页界面（能调 add、list、toggle）"), "{ran}");
+    let signals = app_signals(&root);
+    let said = exec(&root, "books_add", r#"{"title":"三体"}"#).await;
+    assert_eq!(said, "加好了，共 1 本");
+    let names: Vec<String> = signals
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(n, _)| n.clone())
+        .collect();
+    assert_eq!(names, ["books/books", "open books"]);
+    app_call(&root, "books", "add", json!({ "title": " 活着 " }))
+        .await
+        .unwrap();
+    let done = app_call(&root, "books", "toggle", json!({ "i": 0 }))
+        .await
+        .unwrap();
+    let want = json!([{ "title": "三体", "done": true }, { "title": "活着", "done": false }]);
+    assert_eq!(done, want);
+    assert_eq!(
+        app_call(&root, "books", "list", json!(null)).await.unwrap(),
+        want
+    );
+    let err = app_call(&root, "books", "add", json!({ "title": " " }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.message, "书名不能为空");
+    // 网页里调的每个函数、听的每个推送，脚本里都真有。
+    for used in [
+        "call(\"add\"",
+        "call(\"toggle\"",
+        "call(\"list\"",
+        "dock.app.on(\"books\"",
+    ] {
+        assert!(file!("main.js").contains(used), "{used}");
+    }
+    // 模型看不到画面：网页取没取到数据，在日志里看。
+    let shown = exec(&root, "cordis_inspect", r#"{"plugin":"books"}"#).await;
+    for line in ["网页调 list：好了", "网页调 add：没成，书名不能为空"] {
+        assert!(shown.contains(line), "{line}\n{shown}");
+    }
+}
+
+/// 网页调的函数里用工具：照样过权限门，确认弹在网页所在的那一页；点了才跑，拒了网页收得到说法。
+#[tokio::test(flavor = "multi_thread")]
+async fn tools_called_from_a_page_still_ask_for_permission() {
+    let root = boot_gated().await;
+    let dir = write_plugin(
+        &root,
+        "runner",
+        &[(
+            "source.rhai",
+            r#"#{ inject: ["tools", "tui.slots"], apply: |host| {
+                host.register_app(#{ api: #{ make: || host.call_tool("bash", #{ command: "echo made > made.txt && echo done" }) } });
+            } }"#,
+        )],
+    );
+    std::fs::create_dir_all(dir.join("app")).unwrap();
+    std::fs::write(dir.join("app/index.html"), "x").unwrap();
+    let ran = reload_with_yes(&root, "runner").await;
+    assert!(ran.contains("运行中"), "{ran}");
+    root.require::<dock_spine::AppSettings>(SETTINGS)
+        .unwrap()
+        .set_permission_mode(PermissionMode::Ask);
+    let perms = root.require::<Permissions>(PERMISSIONS).unwrap();
+    for (answer, expected) in [
+        (PermissionOptionKind::AllowOnce, "done"),
+        (PermissionOptionKind::RejectOnce, "权限被拒绝"),
+    ] {
+        let work = app_call(&root, "runner", "make", json!({}));
+        tokio::pin!(work);
+        let asked = async {
+            loop {
+                if let Some(prompt) = perms.front() {
+                    return prompt;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
+        };
+        let prompt = tokio::select! {
+            out = &mut work => panic!("没问就跑了：{out:?}"),
+            prompt = asked => prompt,
+        };
+        assert!(prompt.tool.starts_with("bash"), "{}", prompt.tool);
+        perms.resolve(answer);
+        let out = format!("{:?}", work.await);
+        assert!(out.to_lowercase().contains(expected), "{expected}：{out}");
+    }
+}
+
+/// 函数的写法、出错、上限；停了插件 App 跟着没了。
+#[tokio::test]
+async fn an_app_validates_its_functions_and_leaves_with_the_plugin() {
+    let root = boot().await;
+    let put = |source: &str| {
+        let dir = write_plugin(&root, "panel", &[("source.rhai", source)]);
+        std::fs::create_dir_all(dir.join("app")).unwrap();
+        std::fs::write(dir.join("app/index.html"), "<p>hi</p>").unwrap();
+    };
+    let source = |body: &str| format!("#{{ inject: [\"tui.slots\"], apply: |host| {{ {body} }} }}");
+    put(&source(
+        r#"host.register_app(#{ title: "面板", api: #{
+            echo: |args| args,
+            none: || 1,
+            bug: |args| args.a.b.c(),
+            big: || { let s = "x"; for i in 0..19 { s += s; } [s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s] },
+            flood: || { let s = "x"; for i in 0..17 { s += s; } host.app_emit("n", s) },
+        } });"#,
+    ));
+    let ran = reload(&root, "panel").await;
+    assert!(ran.contains("运行中"), "{ran}");
+    let call = |name: &'static str, args: serde_json::Value| app_call(&root, "panel", name, args);
+    assert_eq!(
+        call("echo", json!({ "a": [1, "二"] })).await.unwrap(),
+        json!({ "a": [1, "二"] })
+    );
+    assert_eq!(
+        call("echo", json!(null)).await.unwrap(),
+        json!({}),
+        "没传就是空 map"
+    );
+    assert_eq!(
+        call("none", json!({ "a": 1 })).await.unwrap(),
+        1,
+        "不收参数的也能调"
+    );
+    assert_eq!(
+        call("nope", json!({})).await.unwrap_err().code,
+        "no_function"
+    );
+    assert_eq!(call("big", json!({})).await.unwrap_err().code, "too_large");
+    let huge = json!({ "s": "x".repeat(1024 * 1024) });
+    assert_eq!(call("echo", huge).await.unwrap_err().code, "too_large");
+    let flood = call("flood", json!({})).await.unwrap_err();
+    assert!(flood.message.contains("64 KB"), "{}", flood.message);
+    // 脚本写错了（不是它自己 throw 的）：网页看得到，也记进插件的最近错误。
+    assert_eq!(call("bug", json!({})).await.unwrap_err().code, "app_error");
+    let inspect = exec_json(&root, "cordis_inspect", json!({ "plugin": "panel" })).await;
+    assert!(inspect.contains("网页调 bug"), "{inspect}");
+
+    let slots = root.require::<dock_spine::TuiSlots>(TUI_SLOTS).unwrap();
+    assert_eq!(
+        slots.render("panel").unwrap(),
+        "「面板」是网页界面：在桌面端右侧的「插件」里打开。"
+    );
+    exec_json(
+        &root,
+        "cordis_plugin",
+        json!({ "action": "disable", "id": "panel" }),
+    )
+    .await;
+    assert!(slots.app("panel").is_none());
+
+    for (body, why) in [
+        (r#"host.register_app(#{ page: "index.html" });"#, "子目录"),
+        (
+            r#"host.register_app(#{ page: "../panel/app/index.html" });"#,
+            "相对路径",
+        ),
+        (
+            r#"host.register_app(#{ pages: "app/index.html" });"#,
+            "不认得 pages",
+        ),
+        (
+            r#"host.register_app(#{ api: #{ a: 1 } });"#,
+            "api.a 要是一个函数",
+        ),
+        (
+            r#"host.register_app(#{ api: #{ a: |x, y| x } });"#,
+            "收 2 个参数",
+        ),
+        (r#"host.app_emit("x", 1);"#, "先 host.register_app"),
+    ] {
+        put(&source(body));
+        let out = reload(&root, "panel").await;
+        assert!(out.contains(why), "{body} → {out}");
+    }
 }
 
 /// `dock-harness` 技能里的插件例子是模型照抄的起点：每一份都要能拷进插件
@@ -4012,17 +4515,21 @@ async fn session_entry_reports_user_tool_and_finished_samples() {
     assert!(seen.contains("tool:ledger_probe:zz"), "{seen}");
 }
 
-/// `host.followup`：插件送来的话进这一页的信箱并叫醒它；5 秒内再叫只排队不叫醒。
-#[tokio::test]
+/// `host.followup`：插件送来的话进这一页的信箱并叫醒它；5 秒内再叫只排队不叫醒——防的是插件自己
+/// 转圈。用户点的按钮每次都叫醒：以前点「让 AI 改」正赶上插件刚说过话，AI 就一直没动静。
+#[tokio::test(flavor = "multi_thread")]
 async fn followup_wakes_the_page_and_rate_limits() {
     let root = boot().await;
     mount_subagents(&root).await;
     load_plugin(
         &root,
         "notify",
-        r#"#{ inject: ["tools"], apply: |host| {
+        r#"#{ inject: ["tools", "tui.slots"], apply: |host| {
+            let store = #{ clicked: () };
             host.register_tool(#{ name: "notify_ping", parameters: #{ type: "object", properties: #{} },
                 execute: |a| { host.followup("CI 红了，看一下") } });
+            host.register_tool(#{ name: "notify_clicked", execute: |a| store.clicked });
+            host.register_slot(#{ id: "notify", title: "CI", render: || "", on_key: |k| { store.clicked = host.followup("用户点了「看一下」"); () } });
         } }"#,
     )
     .await;
@@ -4039,6 +4546,13 @@ async fn followup_wakes_the_page_and_rate_limits() {
         exec(&root, "notify_ping", "{}").await,
         "queued",
         "5 秒内只排队"
+    );
+    let slots = root.require::<dock_spine::TuiSlots>(TUI_SLOTS).unwrap();
+    slots.on_key("notify", "go");
+    assert_eq!(
+        exec(&root, "notify_clicked", "{}").await,
+        "woke",
+        "用户点的"
     );
 }
 
@@ -4107,6 +4621,319 @@ async fn followup_from_a_session_entry_reaches_that_entry_page() {
     assert!(notes[0].contains("收到：你好"), "{}", notes[0]);
 }
 
+/// 回归：处理第 2 页的 `session/entry` 时，`host.view` / `host.history` 读到的、`host.call_tool`
+/// 跑在的，以前都是第 1 页（插件挂在根上）：记的是别的会话，确认框弹到没人看的那一页。
+/// 子代理的那条没有自己的页：视图是 `()`、历史是空的，不拿别的页顶替。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_entry_handler_sees_its_own_page() {
+    let root = boot().await;
+    mount_subagents(&root).await;
+    let mount: dock_spine::TabMount = std::sync::Arc::new(|id, _| {
+        cordis::plugin("page", cordis::Inject::new(), move |ctx, _: &()| {
+            let sessions = Sessions::tab(ctx.clone(), id);
+            sessions.assign_ephemeral_id();
+            Ok(Some(ctx.provide(SESSIONS, sessions)?))
+        })
+    });
+    root.plugin(dock_spine::tabs(), dock_spine::TabsConfig::headless(mount))
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let tabs = root.require::<dock_spine::Tabs>(dock_spine::TABS).unwrap();
+    tabs.open().await.unwrap();
+    let page = tabs.active_ctx().require::<Sessions>(SESSIONS).unwrap();
+    load_plugin(
+        &root,
+        "where",
+        r#"#{ inject: ["tools"], apply: |host| {
+            let seen = [];
+            host.register_tool(#{ name: "whoami", execute: |a| host.view("session").identity });
+            host.register_tool(#{ name: "seen", execute: |a| to_json(#{ rows: seen }) });
+            host.on("session/entry", |e| {
+                if e.kind != "user" { return (); }
+                let view = host.view("session");
+                let said = host.history().map(|m| m.text);
+                seen.push(#{ text: e.text, session: view?.session, said: said, ran_on: host.call_tool("whoami", #{}) });
+            });
+        } }"#,
+    )
+    .await;
+    root.require::<Sessions>(SESSIONS)
+        .unwrap()
+        .append(LogEvent::User("第一页".into()));
+    page.append(LogEvent::User("第二页".into()));
+    Sessions::isolated(root.clone()).append(LogEvent::User("子代理".into()));
+
+    let mut seen = Vec::new();
+    for _ in 0..100 {
+        let out = exec(&root, "seen", "{}").await;
+        seen = serde_json::from_str::<serde_json::Value>(&out).expect(&out)["rows"]
+            .as_array()
+            .cloned()
+            .unwrap();
+        if seen.len() == 3 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let of = |text: &str| seen.iter().find(|s| s["text"] == text).cloned().unwrap();
+    assert_eq!(of("第一页")["ran_on"], MAIN);
+    let second = of("第二页");
+    assert_eq!(second["session"], page.live_session_id(), "{second}");
+    assert_eq!(second["said"], serde_json::json!(["第二页"]), "{second}");
+    assert_eq!(second["ran_on"], page.identity(), "{second}");
+    let child = of("子代理");
+    assert!(child["session"].is_null(), "{child}");
+    assert_eq!(child["said"], serde_json::json!([]), "{child}");
+}
+
+/// 除了第 1 页（根）再开几页，各在各的目录里，各有各的批准队列——桌面端就是这样：第 1 页没人看，
+/// 目录也是 Dock 自己的。
+async fn open_pages(root: &Context, dirs: &[&std::path::Path]) -> Vec<Context> {
+    let mount: dock_spine::TabMount = std::sync::Arc::new(|id, _| {
+        cordis::plugin("page", cordis::Inject::new(), move |ctx, _: &()| {
+            let sessions = Sessions::tab(ctx.clone(), id);
+            sessions.assign_ephemeral_id();
+            ctx.plugin(permissions(), ())?;
+            Ok(Some(ctx.provide(SESSIONS, sessions)?))
+        })
+    });
+    root.plugin(dock_spine::tabs(), dock_spine::TabsConfig::headless(mount))
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let tabs = root.require::<dock_spine::Tabs>(dock_spine::TABS).unwrap();
+    let mut pages = Vec::new();
+    for dir in dirs {
+        tabs.open().await.unwrap();
+        let page = tabs.active_ctx();
+        page.require::<Sessions>(SESSIONS)
+            .unwrap()
+            .pin_workspace_cwd(*dir);
+        pages.push(page);
+    }
+    pages
+}
+
+fn says(page: &Context, text: &str) {
+    page.require::<Sessions>(SESSIONS)
+        .unwrap()
+        .append(LogEvent::User(text.into()));
+}
+
+/// 等这一页弹出确认，点「允许一次」，回确认框里的字。
+async fn approve_on(page: &Context) -> String {
+    let perms = page.require::<Permissions>(PERMISSIONS).unwrap();
+    for _ in 0..400 {
+        if let Some(prompt) = perms.front() {
+            perms.resolve(PermissionOptionKind::AllowOnce);
+            return prompt.summary;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    panic!("这一页没弹确认");
+}
+
+/// 回归：定时器、面板按钮不在任何会话里，以前跑命令、读状态都落到第 1 页——桌面端那一页没人看，
+/// 目录也不是项目，盯 CI 的插件一装上就 `not a git repository`；还没跑过钩子时叫 AI 直接报错。
+/// 现在算最近打过交道的会话：打开这个项目的那个就是第一个，之后跟着用户说话的走；项目插件只认自己
+/// 项目里的。
+#[tokio::test(flavor = "multi_thread")]
+async fn callbacks_without_a_session_work_for_the_last_one_in_the_project() {
+    let _env = dock_base::test_env::scoped().home();
+    let root = boot().await;
+    mount_subagents(&root).await;
+    let (shop, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let pages = open_pages(&root, &[shop.path(), other.path(), shop.path()]).await;
+    let dir = shop.path().join(".dock/plugins/watch");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("source.rhai"),
+        r#"#{ inject: ["tools", "tui.slots"], apply: |host| {
+            let rows = [];
+            let look = || {
+                let told = ();
+                try { told = host.followup("醒醒"); } catch (e) { told = "" + e; }
+                rows.push(#{ session: host.view("session").identity, ran_on: host.call_tool("watch_where", #{}), told: told });
+            };
+            host.register_tool(#{ name: "watch_where", execute: |a| host.view("session").identity });
+            host.register_tool(#{ name: "watch_rows", execute: |a| to_json(#{ rows: rows }) });
+            host.register_tool(#{ name: "watch_later", execute: |a| { host.after(1, || host.after(1, look)); "在后台" } });
+            host.register_slot(#{ id: "watch", title: "盯", render: || "", on_key: |k| { look.call(); () } });
+            host.after(1, look);
+        } }"#,
+    )
+    .unwrap();
+    let runner = root
+        .require::<DynamicRunner>(DYNAMIC_CORDIS_RUNNER)
+        .unwrap();
+    let ((), asked) = tokio::join!(
+        runner.boot_project(&pages[0], shop.path()),
+        approve_on(&pages[0])
+    );
+    assert!(asked.contains("watch"), "{asked}");
+
+    let identity = |page: &Context| {
+        page.require::<Sessions>(SESSIONS)
+            .unwrap()
+            .identity()
+            .to_string()
+    };
+    let rows = || async {
+        // 在根上查：看结果这件事本身也是「打交道」，但根不在这个项目里，不算数。
+        let out = exec(&root, "watch_rows", "{}").await;
+        serde_json::from_str::<serde_json::Value>(&out).expect(&out)["rows"]
+            .as_array()
+            .cloned()
+            .unwrap()
+    };
+    let wait_rows = |n: usize| async move {
+        for _ in 0..100 {
+            let got = rows().await;
+            if got.len() >= n {
+                return got;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("没等到第 {n} 次：{:?}", rows().await);
+    };
+    // 刚装上，谁也没说过话：算打开这个项目的那个会话，AI 也叫得醒。
+    let got = wait_rows(1).await;
+    let first = identity(&pages[0]);
+    assert_eq!(got[0]["ran_on"], first, "{got:?}");
+    assert_eq!(got[0]["session"], first, "{got:?}");
+    assert_eq!(got[0]["told"], "woke", "{got:?}");
+
+    // 别的项目里说话不算；同一个项目里换个会话说话，就跟过去。
+    let slots = root.require::<dock_spine::TuiSlots>(TUI_SLOTS).unwrap();
+    says(&pages[1], "别的项目");
+    slots.on_key("watch", "go");
+    says(&pages[2], "同一个项目");
+    slots.on_key("watch", "go");
+    let got = rows().await;
+    assert_eq!(got[1]["ran_on"], first, "{got:?}");
+    assert_eq!(got[2]["ran_on"], identity(&pages[2]), "{got:?}");
+
+    // 工具里用 `after` 挪到后台的慢活（里面再接一个也算）：还是起它的那个会话的，用户这会儿去别处说话
+    // 也不换。以前结果送给了别的会话。
+    let call = ToolCall {
+        id: "t".into(),
+        name: "watch_later".into(),
+        arguments: "{}".into(),
+    };
+    let out = tools_of(&root).execute_on(&pages[0], call).await;
+    assert_eq!(out.content, "在后台");
+    says(&pages[2], "先去别处聊聊");
+    let got = wait_rows(4).await;
+    assert_eq!(got[3]["ran_on"], first, "{got:?}");
+    assert_eq!(got[3]["session"], first, "{got:?}");
+}
+
+/// 回归：在插件页打开一颗项目插件的开关，没有「替哪个会话装的」：它的定时器以前跑在 Dock 自己的
+/// 目录里，`followup` 说没有会话可送。该算在这个项目里开着的会话头上：最近说过话的那个；那个
+/// 关掉了，换还开着的。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_plugin_switched_on_in_settings_finds_an_open_session_there() {
+    let _env = dock_base::test_env::scoped().home();
+    let root = boot().await;
+    mount_subagents(&root).await;
+    let (shop, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let pages = open_pages(&root, &[shop.path(), shop.path(), other.path()]).await;
+    says(&pages[0], "这个项目里说过话");
+    says(&pages[2], "别的项目里后说的");
+    let dir = shop.path().join(".dock/plugins/watch");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("source.rhai"),
+        r#"#{ inject: ["tools", "tui.slots"], apply: |host| {
+            let home = host.view("session").home;
+            host.register_tool(#{ name: "watch_home", execute: |a| home });
+            host.register_tool(#{ name: "watch_where", execute: |a| host.view("session").identity });
+            let look = || {
+                let told = ();
+                try { told = host.followup("醒醒"); } catch (e) { told = "" + e; }
+                host.log(host.view("session").identity + " " + host.call_tool("watch_where", #{}) + " " + told);
+            };
+            host.register_slot(#{ id: "watch", title: "盯", render: || "", on_key: |k| { look.call(); () } });
+        } }"#,
+    )
+    .unwrap();
+    root.require::<DynamicRunner>(DYNAMIC_CORDIS_RUNNER)
+        .unwrap()
+        .set_disk_enabled_at(&dir, true)
+        .await
+        .unwrap();
+    let identity = |page: &Context| {
+        page.require::<Sessions>(SESSIONS)
+            .unwrap()
+            .identity()
+            .to_string()
+    };
+    // `apply` 里也认得自己的项目：存下来，钩子里好判断「是不是本项目的会话」。
+    assert_eq!(
+        exec(&root, "watch_home", "{}").await,
+        shop.path().display().to_string()
+    );
+    let slots = root.require::<dock_spine::TuiSlots>(TUI_SLOTS).unwrap();
+    let last_line = || async {
+        let call = ToolCall {
+            id: "t".into(),
+            name: "cordis_inspect".into(),
+            arguments: r#"{"plugin":"watch"}"#.into(),
+        };
+        let shown = tools_of(&root).execute_on(&pages[1], call).await.content;
+        shown.lines().last().unwrap_or_default().trim().to_string()
+    };
+    slots.on_key("watch", "go");
+    let (first, second) = (identity(&pages[0]), identity(&pages[1]));
+    assert_eq!(last_line().await, format!("{first} {first} woke"));
+    let gone = pages[0]
+        .require::<Sessions>(SESSIONS)
+        .unwrap()
+        .live_session_id();
+    let tabs = root.require::<dock_spine::Tabs>(dock_spine::TABS).unwrap();
+    tabs.close_session(&gone).await.unwrap();
+    slots.on_key("watch", "go");
+    assert_eq!(last_line().await, format!("{second} {second} woke"));
+}
+
+/// 回归：工具里第一次读密钥、读文件，确认弹在第 1 页——桌面端里看不见，工具一直卡着；相对路径也
+/// 按 Dock 自己的目录找。两样都该跟着调它的那个会话。
+#[tokio::test(flavor = "multi_thread")]
+async fn secrets_and_file_reads_ask_on_the_calling_session() {
+    let _env = dock_base::test_env::scoped().home();
+    dock_spine::set_secret("demo", "abc").unwrap();
+    let root = boot().await;
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join("note.txt"), "12345").unwrap();
+    let page = open_pages(&root, &[project.path()]).await.remove(0);
+    load_plugin(
+        &root,
+        "keys",
+        r#"#{ inject: ["tools"], apply: |host| {
+            host.register_tool(#{ name: "use_key", execute: |a| "密钥 " + host.secret("demo").len() });
+            host.register_tool(#{ name: "use_file", execute: |a| "字节 " + host.read_bytes("note.txt").len() });
+        } }"#,
+    )
+    .await;
+    for (name, want, shown) in [
+        ("use_key", "密钥 3", "demo"),
+        ("use_file", "字节 5", "note.txt"),
+    ] {
+        let call = ToolCall {
+            id: "t".into(),
+            name: name.into(),
+            arguments: "{}".into(),
+        };
+        let tools = tools_of(&root);
+        let (out, asked) = tokio::join!(tools.execute_on(&page, call), approve_on(&page));
+        assert_eq!(out.content, want);
+        assert!(asked.contains(shown), "{asked}");
+    }
+}
+
 // ── 项目自带的插件：第一次加载前要用户点头 ────────────────────────────────
 
 /// 打开项目时 `.dock/plugins/<id>/` 不再直接跑：克隆来的仓库自带的插件能改流程、免确认
@@ -4122,7 +4949,8 @@ async fn project_plugins_ask_before_their_first_load() {
     std::fs::create_dir_all(&plugin_dir).unwrap();
     std::fs::write(
         plugin_dir.join("plugin.toml"),
-        "name = \"Echo\"\npurpose = \"cloned\"\nfactory = \"echo\"\nenabled = true\n",
+        "name = \"Echo\"\npurpose = \"cloned\"\nfactory = \"echo\"\nenabled = true\n\
+         [permissions]\nhttp = [\"api.example.com\"]\n",
     )
     .unwrap();
     let roots = [(
@@ -4145,6 +4973,14 @@ async fn project_plugins_ask_before_their_first_load() {
     let prompt = wait_for_prompt(&perms).await;
     assert_eq!(prompt.tool, "cordis_plugin echo");
     assert!(prompt.summary.contains("还没确认过"), "{}", prompt.summary);
+    // 要给的权限另起一行。以前整段一起转义，确认框里显示的是「\n」两个字符。
+    assert!(
+        prompt
+            .summary
+            .ends_with("\nHTTP 免逐次确认：api.example.com"),
+        "{:?}",
+        prompt.summary
+    );
     assert!(root.get::<DynEcho>(DYN_ECHO).is_none(), "点头之前不跑");
     let runner = root
         .require::<DynamicRunner>(DYNAMIC_CORDIS_RUNNER)
@@ -4243,6 +5079,75 @@ async fn timers_fire_and_reject_busy_loops() {
     assert!(out.contains("at least 5 seconds"), "{out}");
 }
 
+/// 模型看不到屏幕，也看不到 Dock 的日志：装完靠 `cordis_inspect` 看面板、状态项此刻写着什么，
+/// 接住的错也能用 `host.log` 留一行在这里查。
+#[tokio::test(flavor = "multi_thread")]
+async fn inspect_shows_what_the_user_sees_and_the_last_log_lines() {
+    let _env = dock_base::test_env::scoped().home();
+    let root = boot().await;
+    load_plugin(
+        &root,
+        "watch",
+        r#"#{ inject: ["tools", "tui.slots", "status.items"], apply: |host| {
+            host.register_slot(#{ id: "ci", title: "CI", render: || "main 在跑\n第 3 次" });
+            host.set_status(#{ id: "ci-state", text: "在跑", tone: "accent", tooltip: "main" });
+            host.register_tool(#{ name: "ci_log", execute: |a| {
+                for i in 0..25 { host.log("第 " + i + " 行"); }
+                print([1, "二", #{ n: 3 }].to_json());
+                "ok"
+            } });
+        } }"#,
+    )
+    .await;
+    exec(&root, "ci_log", "{}").await;
+    let shown = exec(&root, "cordis_inspect", r#"{"plugin":"watch"}"#).await;
+    for want in [
+        "panel ci shows:\n  main 在跑\n  第 3 次",
+        "status ci-state shows: 在跑 [accent] (main)",
+        "  第 24 行\n  [1,\"二\",{\"n\":3}]",
+    ] {
+        assert!(shown.contains(want), "{want}\n----\n{shown}");
+    }
+    assert!(!shown.contains("第 5 行"), "只留最近几行：{shown}");
+}
+
+/// 原缺陷：`parse_json` 只收最外层是对象的，接口回一个列表（GitHub 的 issue 列表）就报错；`\/`、
+/// 表情的 `\u` 转义也报错。读不了的要说清楚，还带上开头几个字。
+#[tokio::test]
+async fn parse_json_reads_any_json_value() {
+    let root = boot().await;
+    load_plugin(
+        &root,
+        "reader",
+        r#"#{ inject: ["tools"], apply: |host| {
+            host.register_tool(#{ name: "read_json", execute: |a| {
+                let v = parse_json(a.text);
+                type_of(v) + " " + v.to_json()
+            } });
+        } }"#,
+    )
+    .await;
+    let read = |text: &str| {
+        let args = serde_json::json!({ "text": text }).to_string();
+        let root = root.clone();
+        async move { exec(&root, "read_json", &args).await }
+    };
+    assert_eq!(
+        read(r#"[{"n":1,"x":null},{"n":2.5}]"#).await,
+        r#"array [{"n":1,"x":null},{"n":2.5}]"#
+    );
+    assert_eq!(
+        read(r#" {"url":"https:\/\/a.com","face":"\ud83d\ude00"} "#).await,
+        "map {\"face\":\"😀\",\"url\":\"https://a.com\"}"
+    );
+    assert_eq!(read("true").await, "bool true");
+    let bad = read("<html>502</html>").await;
+    assert!(
+        bad.contains("不是 JSON") && bad.contains("<html>502"),
+        "{bad}"
+    );
+}
+
 /// `host.save` / `host.load` 跨 reload（和重启）留着，落在 `$DOCK_HOME/plugin-state/`。
 #[tokio::test]
 async fn plugin_state_survives_a_reload() {
@@ -4265,6 +5170,118 @@ async fn plugin_state_survives_a_reload() {
         .collect();
     assert_eq!(files.len(), 1, "{files:?}");
     assert!(files[0].starts_with("counter-"), "{files:?}");
+}
+
+/// 离线检查（`dock check plugin`）试一个函数：读得到插件存过的，写的只在这次检查里算数。
+/// 以前试一次「设预算」，用户真的那份就被改了。
+#[tokio::test]
+async fn checking_a_plugin_leaves_its_saved_data_alone() {
+    let _env = dock_base::test_env::scoped().home();
+    let root = boot().await;
+    let src = r#"#{ inject: ["tools"], apply: |host| {
+        host.register_tool(#{ name: "count_up", parameters: #{ type: "object", properties: #{} },
+            execute: |a| { let n = (host.load("n") ?? 0) + 1; host.save("n", n); n } });
+    } }"#;
+    load_plugin(&root, "counter", src).await;
+    assert_eq!(exec(&root, "count_up", "{}").await, "1");
+    let home = std::path::PathBuf::from(std::env::var("DOCK_HOME").unwrap());
+    let saved = || {
+        let file = std::fs::read_dir(home.join("plugin-state"))
+            .unwrap()
+            .flatten()
+            .next()
+            .unwrap();
+        std::fs::read_to_string(file.path()).unwrap()
+    };
+    assert_eq!(saved(), r#"{"n":1}"#);
+    let offline = Context::new();
+    dock_spine::install_offline(&offline).await.unwrap();
+    let checked = dock_spine::check_plugin_dir(&offline, &plugins_root(&root).join("counter"))
+        .await
+        .unwrap();
+    assert!(checked.ok, "{}", checked.report);
+    assert_eq!(exec(&offline, "count_up", "{}").await, "2", "读得到存过的");
+    assert_eq!(
+        exec(&offline, "count_up", "{}").await,
+        "3",
+        "这次检查里记得住"
+    );
+    assert_eq!(saved(), r#"{"n":1}"#, "用户真的那份没动");
+}
+
+/// 手册「盯一个日志文件」和它用的两个小函数照抄就能用：从末尾开始、只吃整行、一次不漏不重；
+/// 超长行、不是 UTF-8 的字节、换了新文件、文件名里有空格和引号都过得去；文件不在会说出来。
+#[tokio::test(flavor = "multi_thread")]
+async fn the_manual_log_reader_works_as_shipped() {
+    let manual =
+        include_str!("../src/tools/skills/builtin/dock-harness/references/plugins/host-api.md");
+    let block = |has: &str| {
+        manual
+            .split("```rhai\n")
+            .skip(1)
+            .filter_map(|block| block.split("```").next())
+            .find(|block| block.contains(has))
+            .unwrap_or_else(|| panic!("手册里没有 {has}"))
+    };
+    let root = boot_gated().await;
+    let src = format!(
+        r#"{}
+{}
+#{{ inject: ["tools"], apply: |host| {{
+    host.register_tool(#{{ name: "read_new", execute: |a| new_lines(host, a.file).to_json() }});
+}} }}"#,
+        block("fn quote("),
+        block("fn new_lines("),
+    );
+    load_plugin(&root, "tailer", &src).await;
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("it's app.log");
+    let read = || {
+        let args = serde_json::json!({ "file": log }).to_string();
+        let root = root.clone();
+        async move { exec(&root, "read_new", &args).await }
+    };
+    let lines = |out: String| serde_json::from_str::<Vec<String>>(&out).expect(&out);
+    let append = |bytes: &[u8]| {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(&log)
+            .unwrap();
+        f.write_all(bytes).unwrap();
+    };
+    let out = read().await;
+    assert!(out.contains("No such file"), "文件不在要说出来：{out}");
+
+    append("装上之前的老错误\n".as_bytes());
+    assert!(lines(read().await).is_empty(), "老的不算");
+    append("ERROR 库存不足\r\n\n写到一".as_bytes());
+    assert_eq!(lines(read().await), ["ERROR 库存不足\r", ""]);
+    append("半\n".as_bytes());
+    assert_eq!(lines(read().await), ["写到一半"]);
+    assert!(lines(read().await).is_empty(), "没有新的");
+
+    append(b"\xff\xfe bad bytes\n");
+    append(format!("{}\nafter\n", "x".repeat(50_000)).as_bytes());
+    let got = lines(read().await);
+    assert_eq!(got.len(), 3, "{got:?}");
+    assert!(got[0].ends_with("bad bytes") && got[1].len() == 900 && got[2] == "after");
+
+    let many: String = (0..245).map(|i| format!("第 {i} 行\n")).collect();
+    append(many.as_bytes());
+    let mut got = lines(read().await);
+    assert_eq!(got.len(), 200, "一次最多 200 行");
+    got.extend(lines(read().await));
+    assert_eq!(got.concat(), many.replace('\n', ""));
+
+    std::fs::rename(&log, dir.path().join("it's app.log.1")).unwrap();
+    append("新文件第一行\n".as_bytes());
+    assert_eq!(lines(read().await), ["新文件第一行"]);
+    std::fs::write(&log, "").unwrap();
+    assert!(lines(read().await).is_empty());
+    append("清空以后\n".as_bytes());
+    assert_eq!(lines(read().await), ["清空以后"]);
 }
 
 /// `host.llm`：用这一页的模型问一句，不进会话日志。
@@ -4316,6 +5333,7 @@ async fn cards_hang_under_the_turn_and_buttons_call_back() {
                 } });
             host.register_tool(#{ name: "clicked", parameters: #{ type: "object", properties: #{} },
                 execute: |a| { host.load("clicked") ?? "none" } });
+            host.register_tool(#{ name: "patch_card", execute: |a| { host.update_card("tests", if a.done == true { #{ title: "测完了", view: () } } else { #{ title: "在测" } }); "ok" } });
         } }"#,
     )
     .await;
@@ -4332,6 +5350,17 @@ async fn cards_hang_under_the_turn_and_buttons_call_back() {
     let toast = cards.action(MAIN, &list[0].key, "run").await.unwrap();
     assert_eq!(toast.as_deref(), Some("已安排：run"));
     assert_eq!(exec(&root, "clicked", "{}").await, "run");
+    // 更新：没写的字段留着；写 `view: ()` 才去掉那一块（以前没有办法去掉，测完了进度条还挂着）。
+    exec(&root, "patch_card", "{}").await;
+    let shown = cards.list(MAIN).remove(0).spec;
+    assert_eq!((shown.title.as_str(), shown.view.is_some()), ("在测", true));
+    exec(&root, "patch_card", r#"{"done":true}"#).await;
+    let shown = cards.list(MAIN).remove(0).spec;
+    assert_eq!(
+        (shown.title.as_str(), shown.view.is_some()),
+        ("测完了", false)
+    );
+    assert_eq!(shown.text, "还没跑测试");
     assert!(sessions.events().iter().any(
         |e| matches!(e, LogEvent::Notice { title, .. } if title == "reviewer · 改了 Rust 文件")
     ));

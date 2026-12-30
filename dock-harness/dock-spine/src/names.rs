@@ -180,6 +180,10 @@ pub const GATEWAY: &str = "gateway";
 pub const GATEWAY_PAIRING: &str = "gateway/pairing";
 /// 插槽（`"tui.slots"`）增删了、被操作了或正文要重画，载荷是插槽 id（`String`）。
 pub const TUI_SLOTS_CHANGED: &str = "tui.slots/changed";
+/// 插件推给它网页的一条（Dock App），载荷 [`crate::AppEvent`]。
+pub const APP_EVENT: &str = "app/event";
+/// 插件请桌面端打开它的 App，载荷 [`crate::AppOpen`]。
+pub const APP_OPEN: &str = "app/open";
 /// 插件的状态项（[`crate::StatusItems`]）。
 pub const STATUS_ITEMS: &str = "status.items";
 /// 状态项增删改了，载荷是 id（`String`）。

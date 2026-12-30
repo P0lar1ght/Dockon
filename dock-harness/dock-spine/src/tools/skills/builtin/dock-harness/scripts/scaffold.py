@@ -4,7 +4,7 @@
 用法：
   python3 scaffold.py preset   <id>   [--read-only] [--scope project|user] [--dir <项目根>]
   python3 scaffold.py workflow <name> [--scope ...] [--dir ...]
-  python3 scaffold.py plugin   <id>   [--scope ...] [--dir ...]
+  python3 scaffold.py plugin   <id>   [--scope ...] [--dir ...] [--app]   # --app：带网页界面
   python3 scaffold.py skill    <name> [--scope ...] [--dir ...]
 
 --scope project（默认）写到 <项目根>/.dock/…，user 写到 $DOCK_HOME（默认 ~/.dock）。
@@ -112,13 +112,24 @@ return {{ status: 'done', report }}
     return path
 
 
-def plugin(root: Path, pid: str) -> Path:
+def plugin(root: Path, pid: str, app: bool) -> Path:
     if not PLUGIN_ID.match(pid):
         fail(f"插件 id {pid!r} 不合法：2–32 位，小写字母开头，只含 a-z 0-9 -")
     d = root / "plugins" / pid
     if d.exists():
         fail(f"{d} 已经存在：不覆盖")
-    tool = pid.replace("-", "_") + "_hello"
+    tool = pid.replace("-", "_")
+    if app:
+        # 一个能跑的小例子（读书清单）：换成自己的内容，样式表留着用。
+        sample = Path(__file__).resolve().parent.parent / "examples" / "plugins" / "app"
+        script = (sample / "source.rhai").read_text(encoding="utf-8")
+        script = script.replace("books_add", f"{tool}_add").replace('command: "books"', f'command: "{pid}"')
+        write_new(d / "source.rhai", script.replace('text: "books"', f'text: "{pid}"'))
+        for name in ("index.html", "main.js", "style.css"):
+            write_new(d / "app" / name, (sample / name).read_text(encoding="utf-8"))
+        plugin_toml(d, pid)
+        return d
+    tool += "_hello"
     write_new(
         d / "source.rhai",
         f"""// 插件 {pid}。参考：dock-harness 技能 references/plugins.md。
@@ -143,6 +154,11 @@ def plugin(root: Path, pid: str) -> Path:
 }}
 """,
     )
+    plugin_toml(d, pid)
+    return d
+
+
+def plugin_toml(d: Path, pid: str) -> None:
     write_new(
         d / "plugin.toml",
         f"""# 目录名就是插件 id（{pid}）。每个键都可选。
@@ -154,7 +170,6 @@ purpose = "一句话：这个插件做什么"
 # http = ["api.example.com"]
 """,
     )
-    return d
 
 
 def skill(root: Path, name: str) -> Path:
@@ -186,6 +201,7 @@ def main() -> None:
     ap.add_argument("--scope", choices=["project", "user"], default="project")
     ap.add_argument("--dir", default=".", help="项目根（默认当前目录）")
     ap.add_argument("--read-only", action="store_true", help="preset：只看不改的")
+    ap.add_argument("--app", action="store_true", help="plugin：带网页界面（Dock App）")
     a = ap.parse_args()
     project = Path(a.dir).resolve()
     root = root_for(a.scope, project)
@@ -196,7 +212,7 @@ def main() -> None:
         out = workflow(root, a.id)
         print(f"下一步：写好脚本，sh check.sh workflow {out} --args '<JSON>'；之后 /{a.id} 运行")
     elif a.kind == "plugin":
-        out = plugin(root, a.id)
+        out = plugin(root, a.id, a.app)
         print(f"下一步：写好 source.rhai，sh check.sh plugin {out}；通过后 cordis_plugin reload {a.id}")
     else:
         out = skill(root, a.id)

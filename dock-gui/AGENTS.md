@@ -205,6 +205,9 @@
 - 设置页「技能」「密钥」各一页：密钥页列全部名字，写明谁在用（模型供应商 / 插件）。单颗插件的设置卡在插件页，经 registry 的 pluginSettingsPanelEntry 挂上，宿主不 import features/plugins。
 - 别处打开插件页发 `dock:open-plugins`。
 - 插件源码按绝对路径走 fs/read、fs/write（components/plugins/files.ts），不绑会话。用户级 ~/.dock/plugins 也能在这一页改。
+- 有界面的插件选中后先看「界面」：和右侧面板是同一份（features/plugins/SurfaceBody.tsx），经 registry 的 pluginInterfaceEntry 挂上。
+- 插件页列文件：固定几个名字 + Dock App 的 `app/files`（要在跑）；网页文件点开才读。
+- 同一个 Dock App 会同时开着几处：收推送经 features/plugins/appWatch.ts 数着，最后一处收起才退。
 - 工具中文简介在 preset/toolGroups.ts；Dock 给的是英文。
 - 工具的完整描述和参数表在 preset/ToolDetail.tsx（按 `tool/catalog` 的 `parameters` JSON Schema 画）。
 - 设计稿按功能放在 wonder-ui/{shell,chat,preset,tools,pages}。
@@ -248,7 +251,7 @@
 - 文本编辑器是 CodeMirror（features/file-edit，registerFileEditor）；看文件仍走只读视图。
 - 编辑器根节点要撑满父级的定高（h-full + 父级 min-h-0 flex-1），滚动发生在 .cm-scroller。别让它按内容长高，整页 overflow 会把多出来的行裁掉。
 - `.rhai` 用 file-edit/rhai.ts 高亮。插件源码这一页的无头检查是 preview.html，`node scripts/e2e-plugin-editor.mjs`（两者都只在本地）。
-- 插件页里的 HTML 预览是沙箱 iframe（components/plugins/htmlPreview.tsx）：只 `allow-scripts`，注入 CSP。不接 `window.dock`，那是真正的 web 面板才有的桥。
+- 插件页里的 HTML 预览是沙箱 iframe（components/plugins/htmlPreview.tsx）：只 `allow-scripts`，注入 CSP。不接 `window.dock`，那是真正的 web 面板才有的桥。Dock App 的网页不走它，看「界面」。
 - 同一页左栏的工作流来自 `workflow/catalog`。流程图和插件「作用」只画 `rhai/outline` 的结果（工作流是 Dock 试走一遍记下的，插件是照语法树抽的登记），界面不扫脚本。
 - vite dev 第一次用到新依赖会整页重载：无头测之前先预热一遍。
 - 无头测的 addInitScript 也在 iframe 里跑：碰 localStorage 前先判 window.top。
