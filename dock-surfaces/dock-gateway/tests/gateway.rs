@@ -9059,6 +9059,17 @@ async fn a_page_call_never_lands_in_another_session() {
     assert_eq!(got["result"]["result"], json!(here), "先打开再跑：{got}");
     let got = gui.call("app/call", ask(Some("nope"))).await;
     assert_eq!(got["error"]["details"]["code"], "not_found", "{got}");
+    // 写错了的也不当成没说；`null` 才是没说。
+    for broken in [json!(""), json!(7)] {
+        let mut params = ask(None);
+        params["threadId"] = broken;
+        let got = gui.call("app/call", params).await;
+        assert_eq!(got["error"]["details"]["code"], "invalid_params", "{got}");
+    }
+    let mut params = ask(None);
+    params["threadId"] = Value::Null;
+    let got = gui.call("app/call", params).await;
+    assert_eq!(got["result"]["result"], json!(here), "{got}");
 
     let _ = gui.call("thread/close", json!({ "threadId": here })).await;
     let card = json!({ "threadId": here, "cardId": "gone", "action": "ok" });

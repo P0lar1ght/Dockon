@@ -325,9 +325,9 @@ async fn call(gateway: &GatewayHandle, apps: &Apps, params: Value) -> Result<Val
     let args = params.get("args").cloned().unwrap_or(Value::Null);
     // 说了是哪个会话就替它跑，找不到就报错：悄悄换成别的，命令会跑到别人的目录里。
     // 没说的（独立窗里没有会话）由插件按最近打过交道的那一页算。
-    let page = match str_param(&params, "threadId") {
-        Ok(id) => Some(threads::resolve(gateway, id)?.ctx),
-        Err(_) => None,
+    let page = match params.get("threadId") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(threads::resolve(gateway, str_param(&params, "threadId")?)?.ctx),
     };
     // 老的桌面端不说是不是用户点的：当成是。
     let clicked = params
