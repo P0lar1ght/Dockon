@@ -5,6 +5,8 @@ type Obj = Record<string, unknown>;
 
 const obj = (v: unknown): Obj => (v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Obj) : {});
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+/** 个数、字节数：不是非负整数的当 0。 */
+const count = (v: unknown): number => (Number.isSafeInteger(v) && (v as number) >= 0 ? (v as number) : 0);
 
 /** 网页能用的一个文件。`hash` 没变就不用再取。 */
 export interface AppFile {
@@ -25,7 +27,7 @@ export function parseAppFiles(result: unknown): AppFiles | null {
   const r = obj(result);
   const files = (Array.isArray(r.files) ? r.files : [])
     .map(obj)
-    .map((f) => ({ path: str(f.path), size: Number(f.size) || 0, hash: str(f.hash), mime: str(f.mime) || 'application/octet-stream' }))
+    .map((f) => ({ path: str(f.path), size: count(f.size), hash: str(f.hash), mime: str(f.mime) || 'application/octet-stream' }))
     .filter((f) => f.path && f.hash);
   const entry = str(r.entry);
   return files.some((f) => f.path === entry) ? { entry, files } : null;
@@ -58,7 +60,7 @@ export function parseAppPush(method: string, params: unknown): AppPush | null {
     .map(obj)
     .filter((e) => str(e.name))
     .map((e) => ({ name: str(e.name), data: e.data ?? null }));
-  return { kind: 'events', id, events, dropped: Number(p.dropped) || 0 };
+  return { kind: 'events', id, events, dropped: count(p.dropped) };
 }
 
 /**

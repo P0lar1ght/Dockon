@@ -496,7 +496,7 @@ async fn run_call(
                 .and_then(|slots| slots.app(&checked.id))
                 .ok_or("插件没有登记网页界面（host.register_app）")?;
             let args = serde_json::from_str(args).map_err(|e| format!("参数不是合法 JSON：{e}"))?;
-            dock_spine::call_app(app, name.clone(), args, None)
+            dock_spine::call_app(app, name.clone(), args, None, true)
                 .await
                 .map(|value| value.to_string())
                 .map_err(|e| e.message)

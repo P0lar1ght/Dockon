@@ -3303,7 +3303,7 @@ async fn app_call(
 ) -> Result<serde_json::Value, dock_spine::AppCallError> {
     let slots = root.require::<dock_spine::TuiSlots>(TUI_SLOTS).unwrap();
     let app = slots.app(id).expect("登记了 App");
-    dock_spine::call_app(app, name.into(), args, Some(root.clone())).await
+    dock_spine::call_app(app, name.into(), args, Some(root.clone()), true).await
 }
 
 /// 推给网页的，和请桌面端打开的 App，按先后。
@@ -4554,6 +4554,38 @@ async fn followup_wakes_the_page_and_rate_limits() {
         "woke",
         "用户点的"
     );
+}
+
+/// 网页调的函数要分是不是用户点的：点出来的每次都叫醒；网页自己打开时、定时调的照样限次数，
+/// 不然一个隔几秒查一次的页面就能把会话叫成连轴转。
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_real_click_in_the_page_skips_the_wake_limit() {
+    let _env = dock_base::test_env::scoped().home();
+    let root = boot().await;
+    mount_subagents(&root).await;
+    let dir = write_plugin(
+        &root,
+        "poller",
+        &[(
+            "source.rhai",
+            r#"#{ inject: ["tui.slots"], apply: |host| {
+                host.register_app(#{ api: #{ check: || host.followup("看一下") } });
+            } }"#,
+        )],
+    );
+    std::fs::create_dir_all(dir.join("app")).unwrap();
+    std::fs::write(dir.join("app/index.html"), "<p>x</p>").unwrap();
+    reload(&root, "poller").await;
+    let slots = root.require::<dock_spine::TuiSlots>(TUI_SLOTS).unwrap();
+    let app = slots.app("poller").unwrap();
+    let mut said = Vec::new();
+    for clicked in [false, false, true, true] {
+        let page = Some(root.clone());
+        let got =
+            dock_spine::call_app(app.clone(), "check".into(), json!(null), page, clicked).await;
+        said.push(got.unwrap());
+    }
+    assert_eq!(said, ["woke", "queued", "woke", "woke"]);
 }
 
 /// `host.followup(identity, …)` 只能送进发起这次调用的那棵会话树（这一页和它的子代理）。

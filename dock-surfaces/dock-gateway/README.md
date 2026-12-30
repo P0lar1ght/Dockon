@@ -1162,9 +1162,13 @@ agent 一轮里改了哪些文件，不管用的是编辑工具、命令、插�
 
 - `app/files { id }` → `{ entry, files: [{ path, size, hash, mime }] }`：网页目录的清单，`hash` 没变就不用再取。
 - `app/read { id, path, offset?, length? }` → `{ data, eof }`：base64，默认一块 256 KB，最多 1 MB。
-- `app/call { id, name, args?, threadId? }` → `{ result }`：替 `threadId` 那一页跑，脚本里的工具照样过那一页的权限门。
-  - 错误码：`app_error`（插件抛的，`message` 是原话）、`no_function`、`too_large`（参数或结果超过 1 MB）、`not_found`。
-  - 一个 App 同时最多跑 8 次，多的排队。
+- `app/call { id, name, args?, threadId?, clicked? }` → `{ result }`：替 `threadId` 那个会话跑，脚本里的工具照样过那一页的权限门。
+  - `threadId` 那个会话关着就先打开，没有这个会话报 `not_found`，不会换到别的会话里跑；
+    不带就按插件最近打过交道的那一页算（独立窗里没有会话）。
+  - `clicked: false`：网页自己调的（打开时、定时），里面的 `host.followup` 照样 5 秒最多叫醒一次；不带当成用户点的。
+  - 错误码：`app_error`（插件抛的，`message` 是原话）、`no_function`、`too_large`（参数或结果超过 1 MB）、
+    `busy`（排满了）、`not_found`。
+  - 一个 App 同时最多跑 8 次，多的排队，最多排 64 次。
 - `app/watch { id, on }`：这条连接要不要收这个 App 的推送；断开自动取消。
 - 推送 `app/events { id, events: [{ name, data }], dropped }`：只给 `app/watch` 过的连接，攒 100 毫秒一批；
   攒太多丢最早的，`dropped` 是丢了几条。

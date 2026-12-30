@@ -8787,9 +8787,12 @@ async fn dock_apps_work_over_a_remote_connection() {
             &self.0
         }
         fn functions(&self) -> Vec<String> {
-            vec!["restart".into(), "page".into()]
+            vec!["restart".into(), "page".into(), "clicked".into()]
         }
-        fn call(&self, name: &str, args: Value) -> Result<Value, AppCallError> {
+        fn call(&self, name: &str, args: Value, clicked: bool) -> Result<Value, AppCallError> {
+            if name == "clicked" {
+                return Ok(json!(clicked));
+            }
             if name == "page" {
                 // 脚本替哪一页跑：权限确认就弹在那一页。
                 return Ok(json!(dock_spine::exec_ctx().is_some()));
@@ -8919,6 +8922,16 @@ async fn dock_apps_work_over_a_remote_connection() {
         here["result"]["result"], true,
         "替网页所在的那个会话跑：{here}"
     );
+    // 网页说得出是不是用户点的；不说的（老的桌面端）当成是。
+    for (sent, want) in [(json!({}), true), (json!({ "clicked": false }), false)] {
+        let mut params = call("clicked", json!({}));
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(sent.as_object().unwrap().clone());
+        let got = mac.call("app/call", params).await;
+        assert_eq!(got["result"]["result"], want, "{got}");
+    }
 
     // 推送：只有开着它的连接收得到，攒成一批。
     mac.call("app/watch", json!({ "id": "deploy", "on": true }))
@@ -8970,6 +8983,90 @@ async fn dock_apps_work_over_a_remote_connection() {
     tokio::time::timeout(Duration::from_secs(5), gone.notified())
         .await
         .expect("断开要跑收尾");
+}
+
+/// 网页说了是哪个会话，就只替它跑：关着的先打开；认不得的报错。以前会悄悄换成插件最近打过交道的
+/// 那个会话，命令就跑到别的项目里去了。卡片按钮同理——挪到连接外面跑的方法也要先开页。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_call_never_lands_in_another_session() {
+    let root = harness_root().await;
+    for part in [
+        agent_presets(),
+        dock_spine::tui_slots(),
+        dock_spine::turn_cards(),
+    ] {
+        root.plugin(part, ()).unwrap().wait().await.unwrap();
+    }
+    root.plugin(
+        dock_spine::tabs(),
+        dock_spine::TabsConfig::headless(test_page_mount()),
+    )
+    .unwrap()
+    .wait()
+    .await
+    .unwrap();
+    let plugins = tempfile::tempdir().unwrap();
+    let dir = plugins.path().join("where");
+    std::fs::create_dir_all(dir.join("app")).unwrap();
+    std::fs::write(dir.join("app/index.html"), "<p>x</p>").unwrap();
+    std::fs::write(
+        dir.join("source.rhai"),
+        r#"#{ inject: ["tui.slots"], apply: |host| {
+            host.register_app(#{ api: #{ session: || host.view("session").session } });
+        } }"#,
+    )
+    .unwrap();
+    root.require::<dock_spine::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
+        .unwrap()
+        .boot_disk_from(&[(dock_spine::PersistScope::User, plugins.path().to_path_buf())])
+        .await;
+    let (addr, ticket, _serve) = serve_trusted(&root).await;
+    let (mut gui, _) = Rpc::connect_as(addr, &ticket, GUI_ORIGIN).await;
+    let _ = gui.call("initialize", json!({})).await;
+    let mut ids = Vec::new();
+    for tag in ["app-here", "app-there"] {
+        let cwd = project_dir(tag).display().to_string();
+        let started = gui.call("thread/start", json!({ "cwd": cwd })).await;
+        let id = started["result"]["thread"]["id"].as_str();
+        let id = id.unwrap_or_else(|| panic!("{started}")).to_string();
+        let _ = gui
+            .call("thread/subscribe", json!({ "threadId": id }))
+            .await;
+        // 说过话才落盘，关了以后才打得开。
+        let said = json!({ "threadId": id, "message": "hello" });
+        let _ = gui.call("turn/start", said).await;
+        gui.wait_notification("turn/completed", Duration::from_secs(10))
+            .await;
+        ids.push(id);
+    }
+    let ask = |thread: Option<&str>| {
+        let mut params = json!({ "id": "where", "name": "session" });
+        if let Some(thread) = thread {
+            params["threadId"] = json!(thread);
+        }
+        params
+    };
+    let (here, there) = (&ids[0], &ids[1]);
+    for id in [here, there] {
+        let got = gui.call("app/call", ask(Some(id))).await;
+        assert_eq!(got["result"]["result"], json!(id), "{got}");
+    }
+    let closed = gui.call("thread/close", json!({ "threadId": here })).await;
+    assert_eq!(closed["result"]["ok"], true, "{closed}");
+    let got = gui.call("app/call", ask(None)).await;
+    assert_eq!(got["result"]["result"], json!(there), "没说就按最近的");
+    let got = gui.call("app/call", ask(Some(here))).await;
+    assert_eq!(got["result"]["result"], json!(here), "先打开再跑：{got}");
+    let got = gui.call("app/call", ask(Some("nope"))).await;
+    assert_eq!(got["error"]["details"]["code"], "not_found", "{got}");
+
+    let _ = gui.call("thread/close", json!({ "threadId": here })).await;
+    let card = json!({ "threadId": here, "cardId": "gone", "action": "ok" });
+    let got = gui.call("turn/cards/action", card).await;
+    assert_eq!(
+        got["error"]["details"]["code"], "card_failed",
+        "会话打开了，只是卡片不在：{got}"
+    );
 }
 
 /// web 面板：`surface/list` / `get` 带 `web`，`surface/web` 回插件的 HTML；没有 web 界面的面板回错。

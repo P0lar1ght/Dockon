@@ -3065,7 +3065,7 @@ thread_local! {
     static ENTRY_PAGE: PageCell<String> = const { PageCell::new(None) };
     /// 正在跑的回调不在任何会话里（定时器、面板按钮）：算在哪一页头上，见 [`LastPage`]。
     static IDLE_PAGE: PageCell<Context> = const { PageCell::new(None) };
-    /// 这段脚本是用户点出来的：网页调的函数、卡片按钮、面板按钮。
+    /// 这段脚本是用户点出来的：卡片按钮、面板按钮、在网页上点了之后调的函数。
     static CLICKED: PageCell<()> = const { PageCell::new(None) };
 }
 

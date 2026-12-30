@@ -23,6 +23,7 @@ import { createContext, useContext, useSyncExternalStore, type ComponentType, ty
 import type { LucideIcon } from "lucide-react";
 import type { DiffFile, ToolStatus, TurnChanges } from "dock-core";
 import type { ComposerSettings, ImageInput, SessionSummary } from "../model";
+import type { DockClient } from "../dock/client";
 import type { DockStore, SendMode } from "../dock/store";
 import type { PathTarget } from "../components/markdown/pathLink";
 import type { MediaItem, MediaLayout } from "../components/markdown/media";
@@ -198,7 +199,7 @@ interface PanelEntry {
   /** 同前缀只留一页：再开一个同前缀的 kind 就换掉原来那页（面板自己有切换）。 */
   single?: boolean;
   /** 压在下面时页边上的名字和图标（面板叠放，见 components/PanelStack.tsx）。 */
-  label?: string | ((kind: string) => string);
+  label?: string | ((kind: string, client: DockClient) => string);
   icon?: LucideIcon;
 }
 

@@ -164,7 +164,7 @@ impl AppHandler for RhaiApp {
         self.api.iter().map(|(name, ..)| name.clone()).collect()
     }
 
-    fn call(&self, name: &str, args: Value) -> Result<Value, AppCallError> {
+    fn call(&self, name: &str, args: Value, clicked: bool) -> Result<Value, AppCallError> {
         let Some((_, f, takes_args)) = self.api.iter().find(|(n, ..)| n == name) else {
             return Err(AppCallError::new(
                 "no_function",
@@ -172,7 +172,7 @@ impl AppHandler for RhaiApp {
             ));
         };
         self.last_page.remember();
-        let _clicked = Within::enter(&CLICKED, Some(()));
+        let _clicked = Within::enter(&CLICKED, clicked.then_some(()));
         let run = || -> Result<Dynamic, Box<EvalAltResult>> {
             if !*takes_args {
                 return run_closure(&self.engine, &self.ast, f, ());

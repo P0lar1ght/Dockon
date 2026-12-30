@@ -6,8 +6,9 @@
 //! - `app/files { id }` → `{ entry, files: [{ path, size, hash, mime }] }`：带内容哈希，没变的不用再取。
 //! - `app/read { id, path, offset?, length? }` → `{ data, eof }`：base64，一块默认 256 KB。分块是为了
 //!   慢网下不让一个大文件堵住同一条连接上的聊天。
-//! - `app/call { id, name, args?, threadId? }` → `{ result }`：替 `threadId` 那一页跑，脚本里的工具
-//!   照样过那一页的权限门。
+//! - `app/call { id, name, args?, threadId?, clicked? }` → `{ result }`：替 `threadId` 那个会话跑（关着就先
+//!   打开，找不到就报错），脚本里的工具照样过那一页的权限门。`clicked: false` = 不是用户点出来的，
+//!   叫醒 AI 照样限次数。一个 App 同时跑 8 个、最多排 64 个，再多回 `busy`。
 //! - `app/watch { id, on }`：这条连接要不要收这个 App 的推送；断开自动取消。
 //! - 推送 `app/events { id, events: [{ name, data }], dropped }`：攒一小会儿一批，只给开着它的连接。
 //! - 推送 `app/open { id, threadId }`：插件请桌面端打开它，正看着那个会话的窗口认领。
@@ -15,6 +16,7 @@
 //! 都只认受信连接：函数是插件脚本，能动这台机器。
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,7 +24,7 @@ use base64::Engine;
 use cordis::{plugin, Context, Inject, Plugin};
 use dock_spine::{AppEvent, AppHandler, AppOpen, TuiSlots, APP_EVENT, APP_OPEN, TUI_SLOTS};
 use serde_json::{json, Value};
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::handle::GatewayHandle;
 use crate::methods::{method, register_methods, GatewayMethods, MethodPolicy, GATEWAY_METHODS};
@@ -37,8 +39,9 @@ const BATCH: Duration = Duration::from_millis(100);
 /// 一批最多几条、最多多少字节：再多就丢最早的，网页收到 `dropped` 自己来取。
 const MAX_BATCH: usize = 100;
 const MAX_BATCH_BYTES: usize = 256 * 1024;
-/// 一个 App 同时跑几次调用：多的排队。
+/// 一个 App 同时跑几次调用：多的排队，排到这么多就不收了（写坏的网页会一直调）。
 const MAX_RUNNING: usize = 8;
+const MAX_WAITING: usize = 64;
 
 #[derive(Default)]
 struct Apps {
@@ -46,7 +49,44 @@ struct Apps {
     watching: Mutex<HashMap<String, HashSet<String>>>,
     /// App → 还没发出去的推送。
     waiting: Mutex<HashMap<String, Batch>>,
-    running: Mutex<HashMap<String, Arc<Semaphore>>>,
+    lanes: Mutex<HashMap<String, Arc<Lane>>>,
+}
+
+/// 一个 App 的调用：几个在跑，后面的排着。
+struct Lane {
+    running: Semaphore,
+    waiting: AtomicUsize,
+}
+
+impl Default for Lane {
+    fn default() -> Self {
+        Self {
+            running: Semaphore::new(MAX_RUNNING),
+            waiting: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl Lane {
+    /// 轮到了才回；排满了是 `None`。
+    async fn enter(&self) -> Option<SemaphorePermit<'_>> {
+        /// 不管是轮到了还是不等了，都从队里出来。
+        struct Queued<'a>(&'a AtomicUsize);
+        impl Drop for Queued<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+        if let Ok(now) = self.running.try_acquire() {
+            return Some(now);
+        }
+        let ahead = self.waiting.fetch_add(1, Ordering::Relaxed);
+        let _queued = Queued(&self.waiting);
+        if ahead >= MAX_WAITING {
+            return None;
+        }
+        self.running.acquire().await.ok()
+    }
 }
 
 #[derive(Default)]
@@ -118,12 +158,9 @@ impl Apps {
         );
     }
 
-    fn slot(&self, id: &str) -> Arc<Semaphore> {
-        let mut running = self.running.lock().unwrap();
-        running
-            .entry(id.to_string())
-            .or_insert_with(|| Arc::new(Semaphore::new(MAX_RUNNING)))
-            .clone()
+    fn lane(&self, id: &str) -> Arc<Lane> {
+        let mut lanes = self.lanes.lock().unwrap();
+        lanes.entry(id.to_string()).or_default().clone()
     }
 }
 
@@ -143,6 +180,11 @@ pub fn gateway_apps() -> Plugin {
                 trusted_only: true,
                 ..MethodPolicy::default()
             };
+            // 替哪个会话跑写在参数里：关着的先打开。
+            let in_thread = MethodPolicy {
+                opens_thread: true,
+                ..slow
+            };
             let (for_call, for_watch) = (apps.clone(), apps.clone());
             register_methods(
                 ctx,
@@ -159,7 +201,7 @@ pub fn gateway_apps() -> Plugin {
                     ),
                     (
                         protocol::APP_CALL,
-                        slow,
+                        in_thread,
                         method(move |gw, params| {
                             let apps = for_call.clone();
                             async move { call(&gw, &apps, params).await }
@@ -281,15 +323,23 @@ async fn call(gateway: &GatewayHandle, apps: &Apps, params: Value) -> Result<Val
     let app = app(gateway, &params)?;
     let name = str_param(&params, "name")?.to_string();
     let args = params.get("args").cloned().unwrap_or(Value::Null);
-    // 会话没开着（或独立窗里没有会话）：按插件最近打过交道的那一页算。
-    let page = params
-        .get("threadId")
-        .and_then(Value::as_str)
-        .and_then(|id| threads::resolve(gateway, id).ok())
-        .map(|page| page.ctx);
-    let slot = apps.slot(str_param(&params, "id")?);
-    let _running = slot.acquire().await;
-    let result = dock_spine::call_app(app, name, args, page)
+    // 说了是哪个会话就替它跑，找不到就报错：悄悄换成别的，命令会跑到别人的目录里。
+    // 没说的（独立窗里没有会话）由插件按最近打过交道的那一页算。
+    let page = match str_param(&params, "threadId") {
+        Ok(id) => Some(threads::resolve(gateway, id)?.ctx),
+        Err(_) => None,
+    };
+    // 老的桌面端不说是不是用户点的：当成是。
+    let clicked = params
+        .get("clicked")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let lane = apps.lane(str_param(&params, "id")?);
+    let Some(_running) = lane.enter().await else {
+        let message = format!("这个界面有 {MAX_WAITING} 次调用在排队，等前面的跑完再试");
+        return Err(RpcError::app("busy", message));
+    };
+    let result = dock_spine::call_app(app, name, args, page, clicked)
         .await
         .map_err(|e| RpcError::app(e.code, e.message))?;
     Ok(json!({ "result": result }))
@@ -327,6 +377,33 @@ mod tests {
         apps.watch("c1", "a", false);
         assert!(apps.watchers("a").is_empty());
         assert!(!apps.watching.lock().unwrap().contains_key("c1"));
+    }
+
+    /// 写坏的网页一直调：跑着 8 个、排着 64 个，再来的当场拒绝；跑完一个，后面的接上。
+    #[tokio::test]
+    async fn a_runaway_page_is_refused_instead_of_piling_up() {
+        let lane = Arc::new(Lane::default());
+        let mut running = Vec::new();
+        for _ in 0..MAX_RUNNING {
+            running.push(lane.enter().await.expect("有空位"));
+        }
+        let waiting: Vec<_> = (0..MAX_WAITING)
+            .map(|_| {
+                let lane = lane.clone();
+                tokio::spawn(async move { lane.enter().await.is_some() })
+            })
+            .collect();
+        while lane.waiting.load(Ordering::Relaxed) < MAX_WAITING {
+            tokio::task::yield_now().await;
+        }
+        assert!(lane.enter().await.is_none(), "排满了");
+        assert_eq!(lane.waiting.load(Ordering::Relaxed), MAX_WAITING);
+        drop(running);
+        for call in waiting {
+            assert!(call.await.unwrap(), "排着的都轮得到");
+        }
+        assert_eq!(lane.waiting.load(Ordering::Relaxed), 0);
+        assert!(lane.enter().await.is_some());
     }
 
     /// 攒太多丢最早的，条数、字节两道线都算，丢了几条说得出来。

@@ -60,7 +60,8 @@ python3 $SKILL_DIR/scripts/scaffold.py plugin books --app
 | `dock.open(url)` | 用系统浏览器打开链接 |
 
 - `e.code`：`app_error` 插件抛的；`offline` 断线了，这次调用**可能已经执行**，会改东西的别自动重试；
-  `no_function` 没登记；`too_large` 超过 1 MB；`unreachable` 地址在远程那台机器上。
+  `no_function` 没登记；`too_large` 超过 1 MB；`busy` 排队的调用太多，多半是页面在不停地调；
+  `unreachable` 地址在远程那台机器上。
 - 页面开在会话右侧（宽 400–900，用户能拖）、侧栏「插件」里、或单独一扇窗：别写死宽度，太宽的表在自己的框里横着滚。
 - 读会话：`dock.activeThread` 是用户正在看的会话 id（独立窗里是 `null`），`dock.on("activeThread", fn)` 收它变；
   `await dock.call("threads.list")` 是全部会话，`dock.call("threads.history", { threadId })` 是一个会话从头到尾的事件，

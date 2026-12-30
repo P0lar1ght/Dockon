@@ -5,7 +5,8 @@ import { isLoopbackUrl, parseAppChunk, parseAppFiles, parseAppPush } from '../sr
 test('文件清单：缺字段的丢掉，没有入口就画不了', () => {
   const files = [
     { path: 'index.html', size: 12, hash: 'aa', mime: 'text/html; charset=utf-8' },
-    { path: 'logo.bin', hash: 'bb' },
+    { path: 'logo.bin', size: -3, hash: 'bb' },
+    { path: 'half.bin', size: 1.5, hash: 'dd' },
     { path: '', hash: 'cc' },
     { path: 'no-hash.js' },
   ];
@@ -14,6 +15,7 @@ test('文件清单：缺字段的丢掉，没有入口就画不了', () => {
     files: [
       { path: 'index.html', size: 12, hash: 'aa', mime: 'text/html; charset=utf-8' },
       { path: 'logo.bin', size: 0, hash: 'bb', mime: 'application/octet-stream' },
+      { path: 'half.bin', size: 0, hash: 'dd', mime: 'application/octet-stream' },
     ],
   });
   assert.equal(parseAppFiles({ entry: 'other.html', files }), null);

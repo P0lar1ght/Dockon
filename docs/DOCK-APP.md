@@ -43,7 +43,8 @@
 ```
 
 - 网页要放在插件目录的**子目录**里：整个子目录交给网页，脚本不在里面。
-- 最多 500 个文件、单个 8 MB、一共 32 MB。点开头的文件、指到目录外面的软链不算。
+- 最多 500 个文件、单个 8 MB、一共 32 MB。
+- 不给网页的：点开头的文件和目录，指到它们或指到目录外面的软链，管道这类不是文件的东西。
 - 不用构建。用了打包器就把产物放进 `app/`。
 
 ## 脚本
@@ -65,13 +66,14 @@ host.app_emit("status", #{ ok: true }); // 推给开着的网页
 - 一颗插件一个 App，id 就是插件 id。停用、换版时跟着卸下、换新。
 - `api` 的函数收一个参数（网页没传就是空 map），回什么网页就拿到什么；`throw "原因"` 网页收到的就是这句话。
 - 函数替**网页所在的那个会话**跑：里面 `host.call_tool` 照样过权限门，确认框弹在那个会话里。
+  那个会话关着就先打开；找不到就报错，不会换到别的会话里跑。独立窗里没有会话，按插件最近打过交道的那个算。
 - `app_emit` 给小状态用，一条最多 64 KB。大的数据推个信号，让网页自己来取。
 
 函数里能用插件的全部能力，所以网页上点一下就能：
 
 | 想要 | 函数里写 |
 |---|---|
-| 让当前会话的 AI 接着干 | `host.followup("…")`：闲着就开一轮，在跑就下一步带上。AI 看到的是「插件送来的消息」 |
+| 让当前会话的 AI 接着干 | `host.followup("…")`：闲着就开一轮，在跑就下一步带上。AI 看到的是「插件送来的消息」。用户点出来的每次都叫醒；网页打开时、定时自己调的，5 秒内最多叫醒一次 |
 | 问模型一句，不进对话 | `host.llm("…")` |
 | 另开一个会话去跑 | `host.session_start(#{ prompt: "…", title: "…" })` |
 | 跑命令、改文件、调 MCP | `host.call_tool("bash", #{ command: "…" })`，照样弹确认 |
@@ -107,6 +109,7 @@ dock.onConnect(async () => render(await dock.app.call("status")));
 | `offline` | 和 Dock 断开了；这次调用可能已经执行，别自动重试会改东西的操作 |
 | `no_function` | 插件没登记这个函数 |
 | `too_large` | 参数或结果超过 1 MB：分几次取 |
+| `busy` | 这个界面已经有 64 次调用在排队（同时跑 8 次）：多半是网页在不停地调 |
 | `unreachable` | `dock.open` 的地址在远程那台机器上，本机打不开 |
 
 ## 连着远程 Dock 时
@@ -134,6 +137,9 @@ Mac                                        远程机器
 ## 安全
 
 - 网页在沙箱 iframe 里，每台 Dock 的每个插件一个独立的源：碰不到桌面端、碰不到别的 App。
+  **Windows 上例外**：WebView2 的自定义协议只有一个主机名（`http://dockapp.localhost/<App>/…`），
+  几个 App 同源，`localStorage` 是共用的，一个 App 理论上能读到另一个的。碰不到桌面端这一条不变。
+  现在只发 macOS 版；要发 Windows 版，先把这个解决掉。
 - **不许联网**，也不能把自己跳到外网去（主窗口只许 iframe 开我们自己的协议）。
   要联网由脚本做（`http_request`，域名写在 `plugin.toml`）。
 - 网页只调得到自己插件登记的函数。会改东西的操作在脚本里过权限门，不在网页里。
@@ -147,7 +153,7 @@ Mac                                        远程机器
 |---|---|
 | `app/files { id }` | `{ entry, files: [{ path, size, hash, mime }] }` |
 | `app/read { id, path, offset?, length? }` | `{ data, eof }`，base64，一块最多 1 MB |
-| `app/call { id, name, args?, threadId? }` | `{ result }`；插件抛错是 `app_error` |
+| `app/call { id, name, args?, threadId?, clicked? }` | `{ result }`；插件抛错是 `app_error`。`clicked: false` 是网页自己调的，不是用户点的 |
 | `app/watch { id, on }` | 这条连接要不要收这个 App 的推送；断开自动取消 |
 | 推送 `app/events { id, events: [{ name, data }], dropped }` | 攒 100 毫秒一批；`dropped` 是攒太多丢掉的条数 |
 | 推送 `app/open { id, threadId }` | 脚本要打开它 |

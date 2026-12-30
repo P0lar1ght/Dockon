@@ -7,8 +7,8 @@ import { withBridge, type BridgeState } from "../src/features/plugins/bridge.ts"
 const STATE: BridgeState = { activeThread: "t1", theme: "dark", connected: true, host: { name: "</script>我的服务器", remote: true } };
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
-/** 一页假网页：`sent` 是它发给桌面端的，`push` 是桌面端推过去的。 */
-function openPage(state = STATE) {
+/** 一页假网页：`sent` 是它发给桌面端的，`push` 是桌面端推过去的。`navigator` 不给 = 认不出是不是点的（老 WebKit）。 */
+function openPage(state = STATE, navigator: unknown = undefined) {
   const html = withBridge("<!doctype html><html><head><title>x</title></head><body></body></html>", "default-src 'none'", state, true);
   const script = /<script>([\s\S]*)<\/script><title>/.exec(html)![1];
   let receive: (e: unknown) => void = () => {};
@@ -17,7 +17,7 @@ function openPage(state = STATE) {
   const document = { documentElement: { dataset: {} as Record<string, string> } };
   const window: Record<string, any> = {};
   const addEventListener = (_: string, fn: typeof receive) => (receive = fn);
-  vm.runInNewContext(script, { window, parent, document, addEventListener, console: { error() {} } });
+  vm.runInNewContext(script, { window, parent, document, addEventListener, navigator, console: { error() {} } });
   const push = (m: Record<string, unknown>, source: unknown = parent) => receive({ data: { dockBridge: 1, ...m }, source });
   return { html, dock: window.dock, sent, push, document };
 }
@@ -33,7 +33,7 @@ test("开局就知道的：会话、主题、连的是哪台；名字里带标�
 test("调插件的函数：带参数过去，结果或错误码回来", async () => {
   const { dock, sent, push } = openPage();
   const ok = dock.app.call("restart", { env: "test" });
-  assert.deepEqual(JSON.parse(JSON.stringify(sent[0])), { dockBridge: 1, id: 1, method: "app.call", params: { name: "restart", args: { env: "test" } } });
+  assert.deepEqual(JSON.parse(JSON.stringify(sent[0])), { dockBridge: 1, id: 1, method: "app.call", params: { name: "restart", args: { env: "test" }, clicked: true } });
   push({ id: 1, result: "好了" });
   assert.equal(await ok, "好了");
   const bad = dock.app.call("restart");
@@ -43,6 +43,24 @@ test("调插件的函数：带参数过去，结果或错误码回来", async ()
   cyclic.self = cyclic;
   await assert.rejects(dock.app.call("restart", cyclic), "传不过去的当场报错，不是一直等");
   assert.equal(sent.length, 2);
+});
+
+test("调函数时说一声是不是用户刚点的：网页自己打开时、定时调的不算", () => {
+  const userActivation = { isActive: false };
+  const { dock, sent } = openPage(STATE, { userActivation });
+  dock.onConnect(() => void dock.app.call("list"));
+  userActivation.isActive = true;
+  void dock.app.call("fix");
+  assert.deepEqual(sent.map((m) => [m.params.name, m.params.clicked]), [["list", false], ["fix", true]]);
+});
+
+test("桥放进真的 <head>：<header>、注释里写着的不认", () => {
+  const inject = (html: string) => withBridge(html, "default-src 'none'", STATE, false);
+  const none = inject('<header class="top">标题</header><p>x</p>');
+  assert.match(none, /^<!doctype html><html><head><meta http-equiv/, "没有 <head> 就放最前面");
+  assert.match(none, /<body><header class="top">标题<\/header>/);
+  const noted = inject("<!-- <head> 在下面 --><!doctype html><html><head lang='zh'><title>x</title></head></html>");
+  assert.match(noted, /^<!-- <head> 在下面 --><!doctype html><html><head lang='zh'><meta http-equiv/);
 });
 
 test("onConnect：打开时一次，断线重连后再一次；断着登记的等连上才跑", async () => {

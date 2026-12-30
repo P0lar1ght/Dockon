@@ -76,7 +76,8 @@ const BRIDGE_JS = `
     call: ask,
     on,
     app: {
-      call: (name, args) => ask("app.call", { name, args }),
+      // 顺带说一声是不是用户刚点的：网页自己打开时、定时调的，叫醒 AI 要限次数。认不出来的（老 WebKit）当成是。
+      call: (name, args) => ask("app.call", { name, args, clicked: globalThis.navigator?.userActivation?.isActive ?? true }),
       on: (name, fn) => on("app:" + name, fn),
     },
     onConnect(fn) {
@@ -118,7 +119,9 @@ export function withBridge(html: string, csp: string, state: BridgeState, dark: 
   const init = JSON.stringify(state).replace(/</g, "\\u003c");
   const css = dark ? BASE_CSS + DARK_CSS : BASE_CSS;
   const head = `<meta http-equiv="Content-Security-Policy" content="${csp.replace(/"/g, "&quot;")}"><meta charset="utf-8"><style>${css}</style><script>${BRIDGE_JS.replace("INIT", () => init)}</script>`;
-  const m = /<head[^>]*>/i.exec(html);
+  // 只认真的 <head>：<header> 也以它开头，注释里也可能写着一个。
+  const bare = html.replace(/<!--[\s\S]*?-->/g, (comment) => " ".repeat(comment.length));
+  const m = /<head(?:\s[^>]*)?>/i.exec(bare);
   if (m) return html.slice(0, m.index + m[0].length) + head + html.slice(m.index + m[0].length);
   const doctype = /^\s*<!doctype[^>]*>/i.exec(html);
   if (doctype) return `${doctype[0]}<head>${head}</head>${html.slice(doctype[0].length)}`;

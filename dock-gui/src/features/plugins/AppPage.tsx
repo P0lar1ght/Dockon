@@ -117,7 +117,8 @@ export function AppPage({ id, title, activeThread, detached }: { id: string; tit
       try {
         const { name, args } = params;
         const threadId = live.current.state.activeThread;
-        return (await client.call<{ result: unknown }>("app/call", { id, name, args, ...(threadId ? { threadId } : {}) })).result;
+        const clicked = params.clicked !== false;
+        return (await client.call<{ result: unknown }>("app/call", { id, name, args, clicked, ...(threadId ? { threadId } : {}) })).result;
       } catch (e) {
         // 不是网关回的错，就是话没说完线断了：这次调用可能已经执行。
         throw e instanceof RpcError ? failure(e.code ?? "error", e.body.message) : failure("offline", "和 Dock 断开了");

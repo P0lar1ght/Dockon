@@ -3,15 +3,16 @@
 
 import { useEffect, useState } from "react";
 import type { SurfaceSummary } from "dock-core";
+import type { DockClient } from "../../dock/client";
 import { useDockClient } from "../../dock/store";
 import { onPluginPush, surfaceList } from "./api";
 
 /** 插件换版时会先卸下再装上：找不到它的面板先等这么久，别把开着的界面收了。 */
 export const RELOAD_GRACE_MS = 2000;
 
-/** 见过的面板标题：标签行画的时候就要名字，等不了现查。 */
-const titles = new Map<string, string>();
-export const surfaceTitle = (id: string) => titles.get(id) ?? id;
+/** 见过的面板标题，每台 Dock 各记各的：标签行画的时候就要名字，等不了现查。 */
+const titles = new WeakMap<DockClient, Map<string, string>>();
+export const surfaceTitle = (id: string, client: DockClient) => titles.get(client)?.get(id) ?? id;
 
 /** 还没问到是 `null`；问不到（老 Dock）当没有。 */
 function useSurfaceList(): SurfaceSummary[] | null {
@@ -22,7 +23,9 @@ function useSurfaceList(): SurfaceSummary[] | null {
     const load = () =>
       surfaceList(client).then(
         (list) => {
-          for (const s of list) titles.set(s.id, s.title);
+          const seen = titles.get(client) ?? new Map<string, string>();
+          titles.set(client, seen);
+          for (const s of list) seen.set(s.id, s.title);
           if (alive) setSurfaces(list);
         },
         () => alive && setSurfaces((old) => old ?? []),

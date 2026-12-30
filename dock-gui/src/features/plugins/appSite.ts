@@ -8,7 +8,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { parseAppChunk, parseAppFiles, type AppFile } from "dock-core";
 import type { DockClient } from "../../dock/client";
-import { withBridge, type BridgeState } from "./bridge";
+import { withBridge, type BridgeState } from "./bridge.ts";
 
 /** 一块多大：3 的倍数，几块的 base64 能直接接起来，不用解开再编。 */
 const CHUNK = 96 * 1024;
@@ -42,7 +42,7 @@ const CSP =
 
 export interface AppSite {
   src: string;
-  /** 内容版本：文件都没变就一样。 */
+  /** 内容版本：入口和文件都没变就一样。 */
   rev: string;
 }
 
@@ -56,7 +56,8 @@ export async function openSite(
 ): Promise<AppSite | null> {
   const listed = parseAppFiles(await client.call("app/files", { id }));
   if (!listed) throw new Error("插件没有给出网页");
-  const rev = await digest(listed.files.map((f) => `${f.path}\n${f.hash}`).join("\n"));
+  // 入口也算进去：插件只把 `page` 换成另一个网页时，文件一个都没变。
+  const rev = await digest([listed.entry, ...listed.files.map((f) => `${f.path}\n${f.hash}`)].join("\n"));
   if (rev === since) return null;
   const files = await fetchAll(client, id, listed.files, onProgress);
   const origin = await originOf(client.gatewayId, id);

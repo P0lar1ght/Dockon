@@ -63,7 +63,8 @@ pub trait AppHandler: Send + Sync {
     /// 网页能调的函数名。
     fn functions(&self) -> Vec<String>;
     /// 调一个函数。会占住线程（脚本是同步的）：经 [`call`] 调，别直接在异步里调。
-    fn call(&self, name: &str, args: Value) -> Result<Value, AppCallError>;
+    /// `clicked`：用户在网页上点出来的（不是网页自己打开时、定时调的）。
+    fn call(&self, name: &str, args: Value, clicked: bool) -> Result<Value, AppCallError>;
 }
 
 /// 脚本推给网页的一条。
@@ -88,6 +89,7 @@ pub async fn call(
     name: String,
     args: Value,
     page: Option<Context>,
+    clicked: bool,
 ) -> Result<Value, AppCallError> {
     if !app.functions().contains(&name) {
         return Err(AppCallError::new(
@@ -99,7 +101,7 @@ pub async fn call(
         return Err(AppCallError::new("too_large", "参数超过 1 MB"));
     }
     let result = tokio::task::spawn_blocking(move || {
-        let run = || app.call(&name, args);
+        let run = || app.call(&name, args, clicked);
         match &page {
             Some(page) => with_exec_ctx(page, run),
             None => run(),
@@ -152,7 +154,16 @@ impl AppDir {
         Ok((dir, name.to_string()))
     }
 
-    /// 网页能用的文件，按路径排好。点开头的、指到目录外面的软链不算。
+    /// `real`（规范化过的路径）能不能给网页：在网页目录里，一路上没有点开头的名字。看的是最后指到
+    /// 哪儿，所以换个名字的软链也绕不过去。
+    fn serves(&self, real: &Path) -> bool {
+        real.strip_prefix(&self.root).is_ok_and(|rel| {
+            rel.iter()
+                .all(|part| !part.to_string_lossy().starts_with('.'))
+        })
+    }
+
+    /// 网页能用的文件，按路径排好。点开头的、指到目录外面的软链不算，管道这类不是文件的也不算。
     pub fn files(&self) -> Result<Vec<AppFile>, String> {
         use sha2::{Digest, Sha256};
         let mut out = Vec::new();
@@ -171,7 +182,7 @@ impl AppDir {
                 let Ok(real) = path.canonicalize() else {
                     continue;
                 };
-                if !real.starts_with(&self.root) {
+                if !self.serves(&real) {
                     continue;
                 }
                 if real.is_dir() {
@@ -180,15 +191,16 @@ impl AppDir {
                     }
                     continue;
                 }
+                if !real.is_file() {
+                    continue;
+                }
                 let Some(rel) = path.strip_prefix(&self.root).ok().and_then(slashed) else {
                     continue;
                 };
                 let size = std::fs::metadata(&real)
                     .map_err(|e| format!("读 {rel}：{e}"))?
                     .len();
-                if size > MAX_FILE_BYTES {
-                    return Err(format!("{rel} 超过 {} MB", MAX_FILE_BYTES / 1024 / 1024));
-                }
+                fits(&rel, size)?;
                 total += size;
                 if total > MAX_TOTAL_BYTES {
                     return Err(format!(
@@ -222,6 +234,7 @@ impl AppDir {
             .metadata()
             .map_err(|e| format!("读 {path}：{e}"))?
             .len();
+        fits(path, size)?;
         file.seek(SeekFrom::Start(offset))
             .map_err(|e| format!("读 {path}：{e}"))?;
         let mut bytes = Vec::new();
@@ -240,11 +253,18 @@ impl AppDir {
             return Err(missing());
         }
         let real = self.root.join(rel).canonicalize().map_err(|_| missing())?;
-        if !real.starts_with(&self.root) || !real.is_file() {
+        if !self.serves(&real) || !real.is_file() {
             return Err(missing());
         }
         Ok(real)
     }
+}
+
+fn fits(rel: &str, size: u64) -> Result<(), String> {
+    if size > MAX_FILE_BYTES {
+        return Err(format!("{rel} 超过 {} MB", MAX_FILE_BYTES / 1024 / 1024));
+    }
+    Ok(())
 }
 
 /// 只有普通的名字：不许绝对路径、`..`、`.`。
@@ -343,6 +363,44 @@ mod tests {
         assert_eq!(paths, ["index.html", "js/main.js"]);
         assert!(app.read("leak.txt", 0, 64).is_err());
         assert!(app.read("up/source.rhai", 0, 64).is_err());
+    }
+
+    /// 换个名字指到点开头的文件，照样不给；管道这类不是普通文件的跳过（去读它会一直等）。
+    #[cfg(unix)]
+    #[test]
+    fn hidden_files_stay_hidden_behind_a_link_and_pipes_are_skipped() {
+        use std::os::unix::fs::symlink;
+        let (dir, app) = plugin();
+        write(dir.path(), "app/.secret/key.txt", "k");
+        symlink(".env", dir.path().join("app/visible.txt")).unwrap();
+        symlink(".secret/key.txt", dir.path().join("app/key.txt")).unwrap();
+        symlink("index.html", dir.path().join("app/home.html")).unwrap();
+        let pipe = dir.path().join("app/pipe.txt");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let listing = app.clone();
+        std::thread::spawn(move || tx.send(listing.files()));
+        let files = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("列清单不能卡在管道上")
+            .unwrap();
+        let paths: Vec<String> = files.into_iter().map(|f| f.path).collect();
+        assert_eq!(paths, ["home.html", "index.html", "js/main.js"]);
+        for path in ["visible.txt", "key.txt", "pipe.txt"] {
+            assert!(app.read(path, 0, 64).is_err(), "{path}");
+        }
+        assert!(app.read("home.html", 0, 64).is_ok(), "普通的链照旧");
+    }
+
+    /// 清单里放不下的，直接按路径来读也不给。
+    #[test]
+    fn a_file_over_the_limit_cannot_be_read_either() {
+        let (dir, app) = plugin();
+        let big = std::fs::File::create(dir.path().join("app/big.bin")).unwrap();
+        big.set_len(MAX_FILE_BYTES + 1).unwrap();
+        assert!(app.files().unwrap_err().contains("big.bin 超过 8 MB"));
+        assert!(app.read("big.bin", 0, 64).unwrap_err().contains("8 MB"));
     }
 
     #[test]

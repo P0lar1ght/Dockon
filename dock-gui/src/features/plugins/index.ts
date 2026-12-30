@@ -18,7 +18,7 @@ registerPluginRow(PluginSettingsRow);
 registerPluginSettingsPanel(PluginSettingsPanel);
 registerPluginInterface({ useIds: usePluginsWithInterface, View: PluginInterface, kindOf: surfaceKind });
 // 插件面板能拖出 / 开新窗口：Rust 侧 open_panel_window 认 `plugin:<id>`，全局一扇（不跟会话）。
-registerPanel({ prefix: PLUGIN_PANEL, Panel: PluginPanel, poppable: true, label: (kind) => surfaceTitle(surfaceIdOf(kind) ?? kind), icon: PluginIcon });
+registerPanel({ prefix: PLUGIN_PANEL, Panel: PluginPanel, poppable: true, label: (kind, client) => surfaceTitle(surfaceIdOf(kind) ?? kind, client), icon: PluginIcon });
 registerSplitGroup(PluginSplitGroup);
 // 插件脚本里的 host.open_app()：在看着那个会话的窗口里打开。
 registerThreadWatcher(AppOpener);
