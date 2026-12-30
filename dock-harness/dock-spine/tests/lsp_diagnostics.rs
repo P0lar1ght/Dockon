@@ -269,6 +269,22 @@ async fn another_plugin_can_take_over_the_wording() {
     let home = home();
     let _env = env!(home);
     let p = Project::boot(home.path()).await;
+    // 服务器起来之前谁来问都是空的：先用自带的说法等到它报得出错。
+    p.warm().await;
+    let said = || -> Vec<String> {
+        let sessions = p.root.require::<Sessions>(SESSIONS).unwrap();
+        sessions
+            .events()
+            .iter()
+            .filter_map(|e| match e {
+                LogEvent::SystemReminder(t) if t.contains("我来说") || t.contains("# 代码检查") => {
+                    Some(t.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let before = said().len();
     let off = json!({ "diagnostics": false });
     p.root
         .require::<PluginSettings>(PLUGIN_SETTINGS)
@@ -295,23 +311,13 @@ async fn another_plugin_can_take_over_the_wording() {
         .await;
     p.call(
         "write_file",
-        json!({ "target_file": "lib.x", "contents": "BAD\n" }),
+        json!({ "target_file": "lib.x", "contents": "DEF add\nDEF sub\nBAD mine\n" }),
     );
     p.turn().await;
-    let said: Vec<String> = p
-        .root
-        .require::<Sessions>(SESSIONS)
-        .unwrap()
-        .events()
-        .iter()
-        .filter_map(|e| match e {
-            LogEvent::SystemReminder(t) if t.contains("我来说") || t.contains("# 代码检查") => {
-                Some(t.clone())
-            }
-            _ => None,
-        })
-        .collect();
-    assert_eq!(said, ["<system-reminder>我来说：1 个</system-reminder>"]);
+    assert_eq!(
+        said().split_off(before),
+        ["<system-reminder>我来说：1 个</system-reminder>"]
+    );
 }
 
 /// 项目自带的 lsp.json 没点头之前一台都不起，自动批准也不算；这一轮不等答复。点头之后就用上。
