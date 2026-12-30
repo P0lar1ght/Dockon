@@ -96,7 +96,8 @@ pub fn session_key(sessions: &Sessions) -> String {
 ///   叫不动 `use_tool`（「极简」）就是空的：列了它也没处调。
 /// - `instructions`：连着、这一页的预设准用的服务器里给了 instructions 的，每台 `server`、
 ///   `body`（正文，伪造框架的标签已转义）、`searched`（这一页模型看得到的 `search_tool`
-///   结果命中过它）。名单外的不给：换预设之前搜过的结果还留在历史里，也不能把它的正文带出来。
+///   结果命中过它）。名单外的、这一页叫不动 `use_tool` 的都不给：换预设之前搜过的结果还留在
+///   历史里，也不能把它的正文带出来。
 ///
 /// 没挂 MCP 客户端就没有这份视图。
 pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
@@ -114,7 +115,7 @@ pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
     let published: Vec<(String, String)> = mcp
         .published_instructions()
         .into_iter()
-        .filter(|(server, _)| allowed(server))
+        .filter(|(server, _)| callable && allowed(server))
         .collect();
     let names: Vec<String> = published.iter().map(|(n, _)| n.clone()).collect();
     let searched = exec
@@ -3297,6 +3298,33 @@ startup_timeout_sec = 2
             .map(|i| i["server"].as_str().unwrap())
             .collect();
         assert_eq!(listed, ["beta"], "视图里也不给名单外的：{v}");
+    }
+
+    /// 换到「极简」之前搜到过的服务器，结果还在历史里：它调不动 MCP，清单撤回了，用法说明也不补。
+    #[tokio::test]
+    async fn a_page_that_cannot_call_mcp_tools_gets_no_instructions() {
+        use crate::agent::presets::{AgentPresets, MINIMAL_PRESET_ID};
+        let (_env, _cwd) = isolated_config("");
+        let (ctx, mcp) = boot_with_policies().await;
+        attach_fake(&mcp, "alpha", &[("ping", "ping")]);
+        mcp.inner.lock().unwrap().slots[0].profile.instructions = Some("alpha rules.".into());
+        let page = ctx.isolate("sessions").isolate(crate::names::AGENT_PRESETS);
+        let sessions = Sessions::tab(page.clone(), 2);
+        page.provide(SESSIONS, sessions.clone()).unwrap();
+        let shipped = AgentPresets::load(tempfile::tempdir().unwrap().path().to_path_buf());
+        page.provide(
+            crate::names::AGENT_PRESETS,
+            AgentPresets::overlay(shipped.get(MINIMAL_PRESET_ID).unwrap()),
+        )
+        .unwrap();
+        sessions.append(LogEvent::User("hi".into()));
+        let hits = r#"{"results":[{"server":"alpha","tools":[]}]}"#;
+        record_search_and_step(&page, hits, "s1");
+
+        let got = instruction_reminders(&sessions);
+        assert!(got.is_empty(), "{got:?}");
+        let v = crate::tools::registry::with_exec_ctx(&page, || view(&page)).unwrap();
+        assert_eq!(v["instructions"], serde_json::json!([]), "{v}");
     }
 
     /// 子代理也拿得到 instructions（它自己 search_tool）；同一步命中几台合成一条；没给

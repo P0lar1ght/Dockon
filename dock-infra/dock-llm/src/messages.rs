@@ -170,6 +170,8 @@ fn preamble_len(history: &[LogEvent]) -> usize {
     let mut reminders = 0;
     for event in history {
         match event {
+            // 空白的不成块，见 `user_runs`。
+            LogEvent::SystemReminder(t) if t.trim().is_empty() => {}
             LogEvent::SystemReminder(_) => reminders += 1,
             LogEvent::User(_) => return reminders,
             LogEvent::LlmStream(_) | LogEvent::ToolExecute { .. } => return 0,
@@ -1108,6 +1110,11 @@ mod tests {
         // 上一次请求末尾那块接着带断点，缓存从那里接上。
         assert_eq!(marked(&next), [vec![3], vec![], vec![0]], "{next:#}");
         assert_eq!(count_markers(&next), 3);
+
+        // 空白的提醒不成块（合并时跳过），也不能算进去：多数一块，断点就打到用户的话上了。
+        let mut blank = first("one");
+        blank.insert(1, LogEvent::SystemReminder(" \n".into()));
+        assert_eq!(send(blank)["messages"], a["messages"]);
 
         // 没有背景：和以前一样，只有 system 和末尾。
         let bare = send(vec![LogEvent::User("hi".into())]);
