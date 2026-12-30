@@ -2398,6 +2398,49 @@ async fn a_rhai_plugin_drives_other_sessions() {
     assert_eq!(s.live_title().as_deref(), Some("job"));
 }
 
+/// 原缺陷：主会话闲着、后台有子代理在干活，用户发一句话（桌面端走的是「马上发」），子代理就被悄悄
+/// 停掉。没有在跑的一轮，就没有什么要停；真有一轮在跑时「停掉再发」照旧连子代理一起停。
+#[tokio::test(flavor = "multi_thread")]
+async fn talking_while_idle_leaves_background_subagents_running() {
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let root = boot_with_llm(Some(std::sync::Arc::new(Held { release }))).await;
+    let sessions = root.get::<Sessions>(SESSIONS).unwrap();
+    sessions.attach_disk();
+    let out = root
+        .get::<Tools>(TOOLS)
+        .unwrap()
+        .execute_on(
+            &root,
+            ToolCall {
+                id: "bg".into(),
+                name: "task".into(),
+                arguments:
+                    r#"{"description":"慢慢查","prompt":"hold 查资料","subagent_type":"review"}"#
+                        .into(),
+            },
+        )
+        .await;
+    let id = out
+        .content
+        .lines()
+        .find_map(|l| l.strip_prefix("agent_id: "))
+        .unwrap_or_else(|| panic!("{}", out.content))
+        .to_string();
+    let subs = root.get::<Subagents>(dock_spine::SUBAGENTS).unwrap();
+    let running = || subs.snapshot(&id).is_some_and(|s| s.running());
+    wait_for("子代理在跑", running).await;
+    let port = root.get::<SessionRef>(SESSION_PORT).unwrap();
+    port.submit("先聊别的".into(), true);
+    wait_for("这句答完了", || answered(&sessions, "先聊别的")).await;
+    wait_for("闲下来", || !port.working()).await;
+    assert!(running(), "没人叫它停：{:?}", subs.snapshot(&id));
+
+    port.submit("hold 主会话也忙起来".into(), true);
+    wait_for("主会话在跑", || port.working()).await;
+    port.submit("停掉，先做这个".into(), true);
+    wait_for("子代理跟着停了", || !running()).await;
+}
+
 /// 停一个会话：排在这一轮后面的消息一起丢掉，停下之后不会接着跑。
 #[tokio::test(flavor = "multi_thread")]
 async fn stopping_drops_what_was_queued_behind_the_turn() {
