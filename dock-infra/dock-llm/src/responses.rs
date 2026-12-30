@@ -252,7 +252,7 @@ pub fn input_items(
         }
     }
     flush_unmatched(&mut out, &mut pending);
-    out
+    super::user_runs::merge(out, super::user_runs::Join::Text("input_text"))
 }
 
 /// 把上一轮的 reasoning item 原样放回 input，排在同一轮的 message /
