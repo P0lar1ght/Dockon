@@ -17,6 +17,7 @@ use crate::handle::GatewayHandle;
 use crate::handlers::browser_view::{self, BrowserViews};
 use crate::handlers::desktop_view::{self, DesktopViews};
 use crate::http::AppState;
+use crate::methods::{GatewayMethods, GATEWAY_METHODS};
 use crate::pairing::IssuedTicket;
 use crate::protocol::{self, RpcError};
 use crate::rpc;
@@ -150,6 +151,16 @@ struct Conn {
     subscribed: crate::handlers::thread::Subscriptions,
 }
 
+impl Conn {
+    fn named_in(&self, leases: &Value) -> bool {
+        self.connection_lease_id.as_deref().is_some_and(|mine| {
+            leases
+                .as_array()
+                .is_some_and(|all| all.iter().any(|l| l.as_str() == Some(mine)))
+        })
+    }
+}
+
 impl Drop for Conn {
     /// 连接没了：它订阅的页少一个看的人（没人要的空页兜底按这个算，见 `reap_drafts`）。
     fn drop(&mut self) {
@@ -217,10 +228,15 @@ async fn handle_socket(socket: WebSocket, gateway: GatewayHandle, origin: String
                                     .as_object_mut()
                                     .and_then(|o| o.remove(crate::methods::TRUSTED_ONLY_MARK))
                                     .is_some();
+                                // 点了名的（App 的推送）：只给开着它的那几条连接。
+                                let leases = notice
+                                    .as_object_mut()
+                                    .and_then(|o| o.remove(crate::methods::LEASES_MARK));
                                 let send = {
                                     let c = conn.lock().await;
                                     c.initialized
                                         && (!trusted_only || c.auth.as_ref().is_some_and(Auth::trusted))
+                                        && leases.is_none_or(|leases| c.named_in(&leases))
                                 };
                                 if send {
                                     let _ = out_tx.send(Outgoing::Text(notice.to_string()));
@@ -289,6 +305,9 @@ async fn handle_socket(socket: WebSocket, gateway: GatewayHandle, origin: String
     if let Some(lease) = conn.lock().await.connection_lease_id.clone() {
         if let Some(views) = gateway.ctx().get::<McpAppViews>(MCP_APP_VIEWS) {
             views.drop_lease(&lease);
+        }
+        if let Some(methods) = gateway.ctx().get::<GatewayMethods>(GATEWAY_METHODS) {
+            methods.disconnected(&lease);
         }
     }
     drop(views);
@@ -389,7 +408,7 @@ async fn dispatch_text(conn: &Arc<Mutex<Conn>>, text: &str) -> Option<String> {
 
 /// 绑在这条连接上的插件方法（如界面工具：断开时收回）：`connectionLeaseId` 由网关按连接填，
 /// 不信客户端给的。方法体还是插件的，这里只改参数；它们不能登记成 detached——那条路拿不到连接。
-const CONNECTION_BOUND: &[&str] = &[protocol::MCP_APP_VIEW_EXPOSE];
+const CONNECTION_BOUND: &[&str] = &[protocol::MCP_APP_VIEW_EXPOSE, protocol::APP_WATCH];
 
 async fn dispatch_locked(
     conn: &mut Conn,

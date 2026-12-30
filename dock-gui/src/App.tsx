@@ -969,7 +969,16 @@ export default function App() {
             />
           )}
           {navPage === "plugins" && (
-            <PluginsPage insetLeft={sidebarCollapsed} cwd={activeSession?.cwd ?? (lastCwd || null)} intent={pluginIntent} />
+            <PluginsPage
+              insetLeft={sidebarCollapsed}
+              cwd={activeSession?.cwd ?? (lastCwd || null)}
+              threadId={activeSessionId}
+              onOpenPanel={(kind) => {
+                setNavPage(null);
+                featureHost.openPanel(kind);
+              }}
+              intent={pluginIntent}
+            />
           )}
           {FeaturePage && (
             <FeaturePage.Page

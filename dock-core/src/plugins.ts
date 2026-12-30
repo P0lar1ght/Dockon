@@ -292,6 +292,8 @@ export interface SurfaceSummary {
   hud: boolean;
   /** 自带 web 界面（`surface/web`）：GUI 用沙箱 iframe 画它。 */
   web: boolean;
+  /** 是 Dock App（`apps.ts`）：网页走 `app/*`。 */
+  app: boolean;
 }
 
 export interface SurfaceAction {
@@ -308,6 +310,8 @@ export interface Surface {
   actions: SurfaceAction[];
   /** 自带 web 界面：GUI 画 `surface/web` 的 HTML，终端照旧画视图 / 正文。 */
   web: boolean;
+  /** 是 Dock App：GUI 画它的网页，终端照旧画正文。 */
+  app: boolean;
 }
 
 export function parseSurfaceList(result: unknown): SurfaceSummary[] {
@@ -316,7 +320,7 @@ export function parseSurfaceList(result: unknown): SurfaceSummary[] {
   return list
     .map(obj)
     .filter((s) => typeof s.id === 'string' && s.id)
-    .map((s) => ({ id: s.id as string, title: textOf(s.title) || (s.id as string), hud: s.hud === true, web: s.web === true }));
+    .map((s) => ({ id: s.id as string, title: textOf(s.title) || (s.id as string), hud: s.hud === true, web: s.web === true, app: s.app === true }));
 }
 
 /** `surface/get` 的 `surface`；不是对象（如 `null`）回 `null`。 */
@@ -335,6 +339,7 @@ export function parseSurface(value: unknown): Surface | null {
     view: s.view == null ? null : parseView(s.view),
     actions: actions.filter((a) => a.id),
     web: s.web === true,
+    app: s.app === true,
   };
 }
 

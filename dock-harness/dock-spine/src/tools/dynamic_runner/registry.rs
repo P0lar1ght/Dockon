@@ -100,9 +100,33 @@ pub struct Surface {
     pub hooks: Vec<String>,
     pub provides: Vec<String>,
     pub settings: bool,
+    /// 登记了网页界面（Dock App）：网页能调的函数名。
+    pub app: Option<Vec<String>>,
+    /// 设过的状态项 id。
+    pub statuses: Vec<String>,
+    /// `host.log` / `print` 最近写的几行：桌面端没有终端可看，`cordis_inspect` 从这里读。
+    pub log: Vec<String>,
 }
 
 impl Surface {
+    /// 最近几行、每行多长：够看出哪一步没走到，不把一份大数据整个塞进上下文。
+    const LOG_LINES: usize = 20;
+    const LOG_CHARS: usize = 500;
+
+    pub(crate) fn logged(&mut self, line: &str) {
+        if self.log.len() == Self::LOG_LINES {
+            self.log.remove(0);
+        }
+        self.log.push(line.chars().take(Self::LOG_CHARS).collect());
+    }
+
+    /// 网页的调用一秒可能好几次：一样的只记一行，别把脚本自己写的挤掉。
+    pub(crate) fn logged_once(&mut self, line: &str) {
+        if !self.log.iter().any(|l| l == line) {
+            self.logged(line);
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.tools.is_empty()
             && self.slash.is_empty()
@@ -110,6 +134,7 @@ impl Surface {
             && self.hooks.is_empty()
             && self.provides.is_empty()
             && !self.settings
+            && self.app.is_none()
     }
 
     pub(crate) fn push(list: &mut Vec<String>, name: &str) {

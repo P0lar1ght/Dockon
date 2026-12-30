@@ -82,6 +82,7 @@ pub(crate) fn rhai_host_inline_too_large() -> &'static str {
 pub use registry::{
     Attempt, AttemptStatus, Fault, Package, PersistScope, PluginOrigin, RunMode, Surface,
 };
+pub(crate) use rhai_host::Trial;
 pub use rhai_host::{builtins_lines, RhaiBag, RhaiBags};
 pub use rhai_secret::{delete_secret, secret_names, set_secret};
 
@@ -204,6 +205,8 @@ pub struct DynamicRunner {
     /// 项目插件的信任记录放哪（`None` = `$DOCK_HOME/plugins-trust.json`）。和 `http_params`
     /// 一样存一份好让测试换掉：测试不碰本机的 `$DOCK_HOME`，又不用抢进程级的 env 锁。
     trust_store: Arc<Mutex<Option<std::path::PathBuf>>>,
+    /// 之后装的插件都算试跑（`dock check plugin`），见 [`rhai_host::Trial`]。
+    trial: Arc<Mutex<Option<rhai_host::Trial>>>,
 }
 
 impl DynamicRunner {
@@ -218,7 +221,17 @@ impl DynamicRunner {
             http_params: Arc::default(),
             trust_asked: Arc::default(),
             trust_store: Arc::default(),
+            trial: Arc::default(),
         }
+    }
+
+    /// 之后装的插件都算试跑：读得到它存过的东西，写不落盘；定时器记在回的这份里，不排时间。
+    pub(crate) fn only_try(&self) -> rhai_host::Trial {
+        self.trial
+            .lock()
+            .unwrap()
+            .get_or_insert_with(Default::default)
+            .clone()
     }
 
     /// 把项目插件的信任记录换到 `path`（测试用；默认 `$DOCK_HOME/plugins-trust.json`）。
@@ -490,6 +503,7 @@ impl DynamicRunner {
         mode: RunMode,
         plan: Plan,
     ) -> Result<RunReceipt, String> {
+        let page = crate::tools::registry::exec_ctx();
         let info = lookup_factory(&plan.factory)
             .ok_or_else(|| format!("factory {} is no longer registered", plan.factory))?;
         // 每次启动一本新账：失败的那次登记了一半的东西已经随 fiber 回滚，不该留在账上。
@@ -518,6 +532,8 @@ impl DynamicRunner {
                     title: plan.name.clone(),
                     surface: surface.clone(),
                     fault: fault.clone(),
+                    page,
+                    trial: self.trial.lock().unwrap().clone(),
                 },
             )?
         } else {

@@ -25,7 +25,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import type { CommandTable, ComposerSettings, ContextBreakdown, ImageInput, SlashResult } from "../model";
 import { useGatewayId, type SendMode, useDockStore } from "../dock/store";
 import { COMING_SOON } from "./chrome";
-import { filterCommands, findOwn, routeCommand } from "./composerCommands";
+import { filterCommands, findOwn, firstPick, routeCommand } from "./composerCommands";
 import { ContextRing } from "./ContextRing";
 import {
   ComposerMentionsContext,
@@ -197,7 +197,8 @@ export function Composer({
   const [preview, setPreview] = useState<ImageInput | null>(null);
   const [table, setTable] = useState<CommandTable | null>(null);
   const features = useFeatureHost();
-  const [pick, setPick] = useState(0);
+  /** 用户自己挪到了哪一行；没挪过就停在该停的那一行（下面的 `first`）。 */
+  const [moved, setMoved] = useState<number | null>(null);
   const [slashClosed, setSlashClosed] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -358,6 +359,7 @@ export function Composer({
     }
   };
   let choices: Choice[] = [];
+  let first = 0;
   if (argMatch) {
     const { command, query } = argMatch;
     choices = (command.options?.(commandHost()) ?? [])
@@ -387,8 +389,13 @@ export function Composer({
       }));
   } else if (slashQuery !== null) {
     const own = commandEntries();
+    const ours = filterCommands(own.filter((c) => !c.hidden), slashQuery);
+    // 和桌面端自己的重名的不列：敲了也是跑自己的。
+    const extensions = filterCommands((table?.extensions ?? []).filter((c) => !findOwn(own, c.name)), slashQuery);
+    // 敲全了 `/db` 就停在它上面，别因为 `/sandbox` 里也有 db、又排在前面，回车跑去开沙箱。
+    first = firstPick([...ours, ...extensions], slashQuery);
     choices = [
-      ...filterCommands(own.filter((c) => !c.hidden), slashQuery).map((c) => ({
+      ...ours.map((c) => ({
         key: `own:${c.name}`,
         label: `/${c.name}`,
         desc: c.description,
@@ -399,8 +406,7 @@ export function Composer({
           else void runCommand(c, "");
         },
       })),
-      // 和桌面端自己的重名的不列：敲了也是跑自己的。
-      ...filterCommands((table?.extensions ?? []).filter((c) => !findOwn(own, c.name)), slashQuery).map((c) => ({
+      ...extensions.map((c) => ({
         key: `ext:${c.name}`,
         label: c.display,
         desc: c.description,
@@ -415,8 +421,9 @@ export function Composer({
     ];
   }
   const slashOpen = choices.length > 0 && !slashClosed;
+  const pick = moved ?? first;
   useEffect(() => {
-    setPick(0);
+    setMoved(null);
     setSlashClosed(false);
   }, [slashQuery, argMatch && text, atMatch?.[0]]);
   useEffect(() => {
@@ -539,7 +546,7 @@ export function Composer({
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
         const step = e.key === "ArrowDown" ? 1 : -1;
-        setPick((p) => (p + step + choices.length) % choices.length);
+        setMoved((pick + step + choices.length) % choices.length);
         return;
       }
       if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
@@ -627,7 +634,7 @@ export function Composer({
                 type="button"
                 role="option"
                 aria-selected={i === pick}
-                onMouseEnter={() => setPick(i)}
+                onMouseEnter={() => setMoved(i)}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={c.run}
                 data-composer-option

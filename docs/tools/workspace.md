@@ -86,6 +86,8 @@ dock 的权限门 / preset allowlist **全是 tool-level 的**：`acp.rs` 的 `g
 
 `replace_all: false` 且多处命中时**报错并回报命中数，文件一个字节不写**。旧实现 `replacen(..., 1)` 静默改第一处——模型以为改的是自己瞄准的那处，实际可能是另一处同名代码。对齐 Grok / DSH。
 
+空串是有意思的：`old_string` 空 = 新建文件（已有内容的不覆盖），`new_string` 空 = 删掉这一段。只有没给才报缺参数。
+
 ### 每轮改动
 
 `host::turn_changes`（插件 `turn-changes`，服务 `"turn-changes"`）记 agent 每轮改了哪些文件。

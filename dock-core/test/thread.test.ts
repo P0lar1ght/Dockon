@@ -109,6 +109,22 @@ test('交互：权限、提问、计划在等用户时进 pendingItems，resolve
   assert.equal(isRunning(s), false, '这一轮只有交互、没有任务在跑：不算运行中');
 });
 
+test('等到那一轮结束之后的批准：网关拿同一个 id 在新的一轮里再报，挪过去，原来那轮不留一条「未处理」', () => {
+  seq = 0;
+  const s = run(
+    note('turn/started'),
+    note('item/message_delta', { delta: '好了' }),
+    note('permission/requested', { requestId: 'p1', toolName: 'bash', summary: 'ls' }),
+    note('turn/completed', { status: 'completed' }),
+    note('turn/started', {}, 't2'),
+    note('permission/requested', { requestId: 'p1', toolName: 'bash', summary: 'ls' }, 't2'),
+  );
+  assert.deepEqual(s.turns.map((t) => t.items.map((i) => i.kind)), [['text'], ['permission']]);
+  assert.deepEqual(pendingItems(s).map((i) => i.id), ['p1']);
+  const done = reduceThread(s, note('permission/resolved', { requestId: 'p1', decision: 'approve', always: false }, 't2'));
+  assert.deepEqual(pendingItems(done), []);
+});
+
 test('pendingItems：别的事（流式增量、旧轮次）不换在等的那条的引用，处理后马上移出', () => {
   seq = 0;
   let s = run(

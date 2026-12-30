@@ -1,14 +1,15 @@
-// 侧栏「插件」整页。左栏按用户级 / 当前项目 / 其他项目 / Dock 自带列目录，右边看状态、改源码、改设置卡。
+// 侧栏「插件」整页。左栏按用户级 / 当前项目 / 其他项目 / Dock 自带列目录，右边看状态、界面、改源码、改设置卡。
+// 有界面的（Dock App、面板）先给看界面：和会话右侧打开的是同一个，会话用正在看的那个。宿主只留位置，画法由功能登记。
 // 启停、删除、重新加载走现成的 plugin/enable、plugin/delete。源码按绝对路径经 fs/read、fs/write 改，
 // 不绑会话（见 files.ts）。设置卡由功能登记的表单画，宿主不认识具体字段。
 // Dock 自带的 harness（系统提示、规约、记忆、循环守卫…）源码随 Dock 更新、启动时重写：这里只读、不能删，
 // 要改就 plugin/customize 复制一份到用户级（同名盖住它，删掉那份自带的又回来）。
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { FolderOpen, LoaderCircle, RotateCw, Search, Trash2 } from "lucide-react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { FolderOpen, LoaderCircle, PanelRight, RotateCw, Search, Trash2 } from "lucide-react";
 import { PluginIcon } from "../icons";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { fileEditorEntry, pluginSettingsPanelEntry } from "../../features/registry";
+import { fileEditorEntry, pluginInterfaceEntry, pluginSettingsPanelEntry } from "../../features/registry";
 import { dock } from "../../dock/client";
 import { useApp } from "../../dock/store";
 import {
@@ -26,12 +27,13 @@ import {
   Loading,
   Modal,
   Pill,
+  Segmented,
   Toggle,
   secondaryButton,
   smallButton,
   useLoad,
 } from "../settings/ui";
-import { canSavePluginFiles, declaredGrants, isConflict, loadPluginFiles, savePluginFile, type PluginFile, type PluginWorkspace } from "./files";
+import { canSavePluginFiles, declaredGrants, isConflict, loadPluginFiles, readPluginFile, savePluginFile, type PluginFile, type PluginWorkspace } from "./files";
 import { HtmlPreview } from "./htmlPreview";
 import { PluginRole } from "./PluginRole";
 import { WorkflowPane, type WorkflowScript } from "./WorkflowFlow";
@@ -62,13 +64,24 @@ function diskState(p: DiskPlugin): { label: string; kind: "green" | "gray" | "or
 
 let lastPath: string | null = null;
 
+const NO_IDS: ReadonlySet<string> = new Set();
+
+/** 右边看什么：插件画出来的界面，还是它的文件。 */
+type Pane = "interface" | "files";
+
 export function PluginsPage({
   insetLeft,
   cwd,
+  threadId,
+  onOpenPanel,
   intent,
 }: {
   insetLeft: boolean;
   cwd: string | null;
+  /** 正在看的会话：界面里的「当前会话」就是它。 */
+  threadId: string | null;
+  /** 离开这一页，回会话右侧打开这个面板。 */
+  onOpenPanel: (kind: string) => void;
   /** 打开时选中谁（按插件 id，选正在跑的那份）；`key` 变了算新的一次。 */
   intent?: { id: string; key: number } | null;
 }) {
@@ -84,6 +97,8 @@ export function PluginsPage({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [guard, setGuard] = useState<{ text: string; run: () => void } | null>(null);
   const dirtyRef = useRef(false);
+  const ui = pluginInterfaceEntry();
+  const withUi = ui ? ui.useIds() : NO_IDS;
 
   useEffect(() => {
     lastPath = selected;
@@ -151,6 +166,10 @@ export function PluginsPage({
       const r = await f();
       list.set(r);
       if (!r.disk.some((p) => p.path === path)) setSelected((cur) => (cur === path ? null : cur));
+    } catch (e) {
+      // 没成也变了：「上次重载失败」和原因记在列表里，切走再回来还看得到。
+      void list.reload();
+      throw e;
     } finally {
       setBusy(null);
     }
@@ -213,6 +232,9 @@ export function PluginsPage({
             plugin={current}
             plugins={plugins}
             remote={remote}
+            hasUi={current.running ? (withUi && withUi.has(current.id)) : false}
+            threadId={threadId}
+            onOpenPanel={onOpenPanel}
             busy={busy === current.path}
             confirmDelete={confirmDelete}
             onConfirmDelete={setConfirmDelete}
@@ -381,6 +403,9 @@ function PluginDetail({
   plugin,
   plugins,
   remote,
+  hasUi,
+  threadId,
+  onOpenPanel,
   busy,
   confirmDelete,
   onConfirmDelete,
@@ -391,6 +416,10 @@ function PluginDetail({
   plugin: DiskPlugin;
   plugins: DiskPlugin[];
   remote: boolean;
+  /** 现在有没有界面能看；还没问到是 `null`。 */
+  hasUi: boolean | null;
+  threadId: string | null;
+  onOpenPanel: (kind: string) => void;
   busy: boolean;
   confirmDelete: boolean;
   onConfirmDelete: (v: boolean) => void;
@@ -402,16 +431,40 @@ function PluginDetail({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [reloadNote, setReloadNote] = useState<string | null>(null);
+  const [dirty, setDirty] = useState(false);
   const Settings = pluginSettingsPanelEntry();
+  const ui = pluginInterfaceEntry();
+  // 刚选中时定一次：有界面先看界面，出了错先看文件。之后插件启停、换版都不替用户翻页。
+  const [pane, setPane] = useState<Pane | null>(null);
+  if (pane === null && hasUi !== null) setPane(hasUi && !plugin.error && !plugin.fault ? "interface" : "files");
+  const shown = hasUi ? pane : pane && "files";
+  // 文件那页打开过就留着（只是藏起来）：没保存的修改不丢。
+  const [filesOpened, setFilesOpened] = useState(false);
+  if (shown === "files" && !filesOpened) setFilesOpened(true);
   const bundled = plugin.scope === "bundled";
   const canLoad = plugin.enabled && !plugin.loaded && !plugin.shadowedBy && !plugin.error;
   const canReload = plugin.enabled && plugin.loaded;
   const owner = plugin.shadowedBy ? plugins.find((p) => norm(p.path) === norm(plugin.shadowedBy!)) : undefined;
 
-  const run = (f: () => Promise<PluginListing>) => {
+  /** 回成没成；没成的原因写在页头。 */
+  const run = async (f: () => Promise<PluginListing>): Promise<boolean> => {
     setActionError(null);
     setReloadNote(null);
-    void onAct(f).catch((e) => setActionError(errorText(e)));
+    try {
+      await onAct(f);
+      return true;
+    } catch (e) {
+      setActionError(errorText(e));
+      return false;
+    }
+  };
+
+  /** 重新加载成功几次了：文件那页跟着重读。 */
+  const [reloads, setReloads] = useState(0);
+  const reload = async () => {
+    if (!(await run(() => pluginEnable(plugin.path, true)))) return;
+    setReloads((n) => n + 1);
+    setReloadNote("已按目录里的最新文件重新加载。");
   };
 
   // 复制到用户级之后选中复制出来的那份：要改的是它。
@@ -457,7 +510,7 @@ function PluginDetail({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => run(() => pluginEnable(plugin.path, true))}
+                onClick={() => void reload()}
                 className={smallButton}
                 title="按目录里最新的文件重新加载。新版跑不起来时上一版照跑"
               >
@@ -510,7 +563,7 @@ function PluginDetail({
             <span className="font-mono whitespace-pre-wrap break-words">{plugin.fault.message}</span>
           </div>
         )}
-        {actionError && <div className="text-xs text-[#d70015]">{actionError}</div>}
+        {actionError && !(plugin.error && actionError.includes(plugin.error)) && <div className="text-xs text-[#d70015]">{actionError}</div>}
         {reloadNote && <div className="text-xs text-[#248a3d]">{reloadNote}</div>}
         {owner && (
           <button type="button" onClick={() => onPick(owner.path)} className="self-start text-[12px] text-accent hover:underline">
@@ -530,35 +583,70 @@ function PluginDetail({
           <span className="text-[12px] text-ink-3">盖住了 Dock 自带的 {plugin.id}。删掉这份，自带的那份就回来。</span>
         )}
         {plugin.untrusted && <span className="text-[12px] text-ink-3">待确认：点「加载」就是同意现在这份文件。之后只改实现不用再点；多挂一个钩子或多声明一个 HTTP 主机要再同意一次。</span>}
-        {Settings && (
-          <button type="button" onClick={() => setSettingsOpen((v) => !v)} className="self-start text-[12px] font-medium text-accent hover:underline">
-            {settingsOpen ? "收起配置" : "配置"}
-          </button>
-        )}
+        <div className="flex min-h-5 items-center gap-3">
+          {hasUi && shown && (
+            <Segmented
+              value={shown}
+              options={[
+                { value: "interface", label: "界面" },
+                { value: "files", label: dirty ? "文件 ·" : "文件", title: dirty ? "有没保存的修改" : undefined },
+              ]}
+              onChange={setPane}
+            />
+          )}
+          {Settings && (
+            <button type="button" onClick={() => setSettingsOpen((v) => !v)} className="text-[12px] font-medium text-accent hover:underline">
+              {settingsOpen ? "收起配置" : "配置"}
+            </button>
+          )}
+          {ui && shown === "interface" && (
+            <button type="button" onClick={() => onOpenPanel(ui.kindOf(plugin.id))} className={`${smallButton} ml-auto`} title="回到会话，在右侧打开它">
+              <PanelRight size={12} />
+              在会话旁打开
+            </button>
+          )}
+        </div>
       </div>
       {Settings && settingsOpen && (
         <div className="thin-scroll max-h-[40%] shrink-0 overflow-y-auto border-b border-line">
           <Settings pluginId={plugin.id} />
         </div>
       )}
-      <SourcePane plugin={plugin} readOnly={bundled} onDirty={onDirty} onReloaded={(msg) => setReloadNote(msg)} onReloadDisk={() => onAct(() => pluginEnable(plugin.path, true))} />
+      {ui && shown === "interface" && <ui.View pluginId={plugin.id} threadId={threadId} />}
+      {filesOpened && (
+        <div className={shown === "files" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+          <SourcePane
+            plugin={plugin}
+            readOnly={bundled}
+            onDirty={(v) => {
+              setDirty(v);
+              onDirty(v);
+            }}
+            reloads={reloads}
+            onReload={() => void reload()}
+          />
+        </div>
+      )}
     </>
   );
 }
+
+const LANGS: Record<string, string> = { rhai: "Rhai", toml: "TOML", html: "HTML", htm: "HTML", md: "Markdown", js: "JavaScript", mjs: "JavaScript", css: "CSS", json: "JSON" };
 
 function SourcePane({
   plugin,
   readOnly = false,
   onDirty,
-  onReloaded,
-  onReloadDisk,
+  reloads,
+  onReload,
 }: {
   plugin: DiskPlugin;
   /** 只看不改（Dock 自带的插件：源码启动时会被重写，改了也留不住）。 */
   readOnly?: boolean;
   onDirty: (v: boolean) => void;
-  onReloaded: (msg: string | null) => void;
-  onReloadDisk: () => Promise<void>;
+  /** 变了就重读文件（插件按盘上的重新加载过）。 */
+  reloads: number;
+  onReload: () => void;
 }) {
   const [workspace, setWorkspace] = useState<PluginWorkspace | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -579,7 +667,7 @@ function SourcePane({
   const load = () => {
     setLoading(true);
     setLoadError(null);
-    loadPluginFiles(plugin.path).then(
+    loadPluginFiles(plugin).then(
       (ws) => {
         setWorkspace(ws);
         setLoading(false);
@@ -597,12 +685,25 @@ function SourcePane({
 
   useEffect(() => {
     fileEditorEntry()?.preload();
-    load();
-    // 只跟这颗插件走。会话列表每条推送都变，不在这里重读。
+    if (!dirty) load();
+    // 只跟这颗插件走（跑起来才列得全网页文件）。会话列表每条推送都变，不在这里重读。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [plugin.path]);
+  }, [plugin.path, plugin.running, reloads]);
 
-  const file = workspace?.files.find((f) => f.name === name) ?? null;
+  const picked = workspace?.files.find((f) => f.name === name) ?? null;
+  const file = picked?.unread ? null : picked;
+  useEffect(() => {
+    if (!picked?.unread) return;
+    let alive = true;
+    setLoadError(null);
+    readPluginFile(picked).then(
+      (read) => alive && setWorkspace((ws) => ws && { ...ws, files: ws.files.map((f) => (f.name === read.name ? read : f)) }),
+      (e) => alive && setLoadError(errorText(e)),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [picked]);
 
   useEffect(() => {
     setDraft(null);
@@ -648,25 +749,16 @@ function SourcePane({
     }
   };
 
-  const reload = async () => {
-    setSaveError(null);
-    try {
-      await onReloadDisk();
-      onReloaded("已按目录里的最新文件重新加载。新版没跑起来的话，上面会留下上一版仍在跑。");
-    } catch (e) {
-      setSaveError(errorText(e));
-      onReloaded(null);
-    }
-  };
-
   const grants = workspace ? declaredGrants(workspace.files) : { hooks: [], http: [] };
   const editor = fileEditorEntry();
   const editable = !readOnly && !!file && !file.binary && !file.truncated && canSavePluginFiles();
   const shown = draft ?? file?.text ?? "";
 
   const lang = file ? file.name.slice(file.name.lastIndexOf(".") + 1).toLowerCase() : "";
-  const langLabel = lang === "rhai" ? "Rhai" : lang === "toml" ? "TOML" : lang === "html" || lang === "htm" ? "HTML" : lang === "md" ? "Markdown" : "";
-  const htmlFile = !!file && !file.binary && (lang === "html" || lang === "htm");
+  const langLabel = LANGS[lang] ?? "";
+  const appDir = workspace?.appDir ?? null;
+  // App 的网页要它目录里别的文件、要 window.dock，单独一个 HTML 画不出来：看「界面」。
+  const htmlFile = !!file && !file.binary && (lang === "html" || lang === "htm") && !(appDir && file.name.startsWith(appDir));
   const rhaiFile = !!file && !file.binary && lang === "rhai";
   const previewing = htmlFile && mode === "preview";
   const showingRole = rhaiFile && mode === "role";
@@ -687,21 +779,28 @@ function SourcePane({
         {loading && <Loading label="读取源码…" />}
         {loadError && <ErrorLine>{loadError}</ErrorLine>}
 
-        {workspace?.files.map((f) => (
-          <button
-            key={f.name}
-            type="button"
-            onClick={() => {
-              if (f.name === name) return;
-              if (dirty) setLeaveFile(f.name);
-              else setName(f.name);
-            }}
-            className={`truncate rounded-md px-2 py-1 text-left font-mono text-[12px] ${f.name === name ? "bg-[#0a84ff14] text-accent" : "text-ink-2 hover:bg-hover"}`}
-          >
-            {f.name}
-            {f.name === name && dirty ? " ·" : ""}
-          </button>
-        ))}
+        {workspace?.files.map((f, i) => {
+          const dir = appDir && f.name.startsWith(appDir) ? appDir : "";
+          return (
+            <Fragment key={f.name}>
+              {dir && !workspace.files[i - 1]?.name.startsWith(dir) && <span className="px-2 pt-2 font-mono text-[11px] text-ink-4">{dir}</span>}
+              <button
+                type="button"
+                title={f.name}
+                onClick={() => {
+                  if (f.name === name) return;
+                  if (dirty) setLeaveFile(f.name);
+                  else setName(f.name);
+                }}
+                className={`shrink-0 truncate rounded-md py-1 pr-2 text-left font-mono text-[12px] ${dir ? "pl-4" : "pl-2"} ${f.name === name ? "bg-[#0a84ff14] text-accent" : "text-ink-2 hover:bg-hover"}`}
+              >
+                {f.name.slice(dir.length)}
+                {f.name === name && dirty ? " ·" : ""}
+              </button>
+            </Fragment>
+          );
+        })}
+        {workspace && !workspace.appListed && <p className="px-2 pt-1 text-[11px] text-ink-4">{appDir} 里别的文件，插件跑起来才列得出。</p>}
         {workspace && workspace.files.length === 0 && !loading && <p className="px-1.5 text-[11.5px] text-ink-4">目录里没有 source.rhai、plugin.toml 或面板文件。</p>}
         {leaveFile && (
           <div className="mt-2 flex flex-col gap-1 px-1.5 text-[11px] text-ink-3">
@@ -777,7 +876,7 @@ function SourcePane({
               </button>
             )}
             {plugin.enabled && (
-              <button type="button" disabled={dirty || saving} onClick={() => void reload()} className={smallButton} title={dirty ? "先保存，再按磁盘上的文件重新加载" : "按目录里最新的文件重新加载"}>
+              <button type="button" disabled={dirty || saving} onClick={onReload} className={smallButton} title={dirty ? "先保存，再按磁盘上的文件重新加载" : "按目录里最新的文件重新加载"}>
                 <RotateCw size={11} />
                 重新加载
               </button>
@@ -831,7 +930,12 @@ function SourcePane({
           {!previewing && !showingRole && file && !file.binary && (!editor || !editable) && (
             <pre className="thin-scroll min-h-0 flex-1 overflow-auto px-4 py-3 font-mono text-[12.5px] leading-[21px] whitespace-pre-wrap text-ink">{file.text}</pre>
           )}
-          {!file && !loading && !loadError && (workspace?.files.length ?? 0) > 0 && <div className="px-4 py-6 text-[12.5px] text-ink-4">选左边一个文件。</div>}
+          {file?.image && (
+            <div className="thin-scroll flex min-h-0 flex-1 overflow-auto p-6">
+              <img src={file.image} alt={file.name} className="theme-keep m-auto max-w-full" />
+            </div>
+          )}
+          {!picked && !loading && !loadError && (workspace?.files.length ?? 0) > 0 && <div className="px-4 py-6 text-[12.5px] text-ink-4">选左边一个文件。</div>}
         </div>
       </div>
     </div>

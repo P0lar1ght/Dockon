@@ -153,6 +153,24 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "AAA beta AAA");
     }
 
+    /// 原缺陷：空串一律当成没传。说明里写着「`old_string` 空 = 新建文件」，照做却报「old_string is
+    /// required」；要删掉一段（`new_string` 空）也报缺参数，模型只好改用 shell。
+    #[tokio::test]
+    async fn search_replace_takes_empty_strings_for_create_and_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub/new.txt");
+        let out = replace(&path, "", "一\n二\n", false).await;
+        assert!(out.contains("created"), "{out}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "一\n二\n");
+        let out = replace(&path, "一\n", "", false).await;
+        assert!(out.contains("updated"), "{out}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "二\n");
+        // 已经有内容的文件不会被「新建」盖掉。
+        let out = replace(&path, "", "盖掉", false).await;
+        assert!(out.contains("already exists"), "{out}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "二\n");
+    }
+
     #[tokio::test]
     async fn search_replace_missing_old_string_errors() {
         let dir = tempfile::tempdir().unwrap();

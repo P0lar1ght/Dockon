@@ -33,10 +33,13 @@ pub fn gateway_turn_cards() -> Plugin {
                         thread,
                         method(|gw, params| async move { list(&gw, params) }),
                     ),
+                    // 回调是插件脚本：可能跑几秒，也可能停下来要用户点头。占着连接的话，那句
+                    // 「允许」就排在它后面，谁也等不到谁。
                     (
                         protocol::TURN_CARDS_ACTION,
                         MethodPolicy {
                             trusted_only: true,
+                            detached: true,
                             ..thread
                         },
                         method(|gw, params| async move { action(&gw, params).await }),

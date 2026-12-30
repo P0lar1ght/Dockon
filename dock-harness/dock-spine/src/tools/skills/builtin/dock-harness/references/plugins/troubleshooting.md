@@ -16,6 +16,11 @@ reload 回执里已经带了原因和「下一步」；照它做。这张表是�
 | 回执「在等依赖」 | `inject` 的名字还没挂上（合法状态）。写了没有的名字就删掉再 reload |
 | 回执「上一版仍在运行（已自动回滚）」 | 新版没起来，用户手上还是旧版；按错误改，再 reload |
 | `Function not found: …` | 见 `rhai-pitfalls.md`；带 `(())` 说明参数是空值 |
+| `Expecting name of a variable` | 变量名撞了保留字（`until`、`call`、`default`…），见 `rhai-pitfalls.md` |
+| `no page to send to`；定时器里 `not a git repository` | 还没有会话可算（用户级插件、Dock 刚启动），见 `host-api.md`「你的代码在替哪个会话跑」 |
+| 装上了却没动静 | `cordis_inspect plugin: "<id>"`：`callback error` 是没接住的错，`log` 是自己用 `host.log` 写的 |
+| 每点一下、每隔一会儿就弹确认 | 跑的不是只读命令，见 `host-api.md`「哪些命令不弹确认」 |
+| `json` 是 `()`、内容只有开头一截 | `bash` 一次最多 20 KB，见 `host-api.md` |
 | `密钥不存在：…` | 让用户在设置页或 `/cordis set` 填；插件里用 `try` 兜住并返回提示（`host-api.md`） |
 | HTTP 403 / 401 | 多半是密钥无效或没开通权限，告诉用户，别改代码重试 |
 | 请求被拦（内网 / 回环） | SSRF 规则，见 `http.md` |

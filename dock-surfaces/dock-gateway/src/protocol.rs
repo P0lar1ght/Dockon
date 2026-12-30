@@ -127,6 +127,9 @@ pub const CAPABILITIES: &[(&str, bool)] = &[
     // `surface/web { id }` → `{ html }`：面板自带的 web 界面（`surface/list` / `get` 带 `web`）。
     // GUI 放进沙箱 iframe，经窄桥读会话数据。只认受信连接。
     ("surfaceWeb", true),
+    // `app/files` / `read` / `call` / `watch` + 推送 `app/events` / `app/open`：Dock App，插件自己的
+    // 网页界面（`surface/list` / `get` 带 `app`）。只认受信连接。
+    ("dockApps", true),
     // `status/list` + 连接级推送 `status/changed { id }`：插件的状态项（短文字 + 色调，
     // 点它开插件面板）；`hud` 插槽也在里面。只认受信连接。
     ("statusItems", true),
@@ -233,6 +236,15 @@ pub const SURFACE_LIST: &str = "surface/list";
 pub const SURFACE_GET: &str = "surface/get";
 pub const SURFACE_ACTION: &str = "surface/action";
 pub const SURFACE_WEB: &str = "surface/web";
+/// Dock App（docs/DOCK-APP.md）：网页文件清单 / 分块读 / 调插件的函数 / 要不要收推送。
+pub const APP_FILES: &str = "app/files";
+pub const APP_READ: &str = "app/read";
+pub const APP_CALL: &str = "app/call";
+pub const APP_WATCH: &str = "app/watch";
+/// 推送：插件推给网页的一批，只发给 `app/watch` 过的连接。
+pub const APP_EVENTS: &str = "app/events";
+/// 推送：插件请桌面端打开它的 App（`{ id, threadId }`）。
+pub const APP_OPEN: &str = "app/open";
 /// 连接级推送：插件面板增删了、被操作了或正文要重画（`{ id }`），重拉 `surface/get`。
 pub const SURFACE_CHANGED: &str = "surface/changed";
 pub const STATUS_LIST: &str = "status/list";

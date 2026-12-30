@@ -3,7 +3,8 @@
 //! 面板不分端：正文是一段文本，动作是按钮。终端里按键、GUI 里点按钮都落到插件的
 //! `on_key`（动作 id 就是那个键）。
 //!
-//! - `surface/list {}` → `{ surfaces: [{ id, title, hud, web }] }`：谁都能看（只有 id 和标题）。
+//! - `surface/list {}` → `{ surfaces: [{ id, title, hud, web, app }] }`：谁都能看（只有 id 和标题）。
+//!   `app` = 它是 Dock App，网页走 `app/*`（[`super::app`]）。
 //! - `surface/get { id }` → `{ surface: { id, title, body, actions: [{ id, label }] } }`：
 //!   画正文要跑插件脚本，正文也可能带本机信息，只给受信连接（同设置页）。
 //! - `surface/action { id, action }` → `{ closed, surface }`：只认面板声明过的动作，
@@ -22,6 +23,22 @@ use crate::handle::GatewayHandle;
 use crate::methods::{method, register_methods, GatewayMethods, MethodPolicy, GATEWAY_METHODS};
 use crate::protocol::{self, RpcError};
 
+/// 画面板、点它的按钮都是在跑插件脚本：可能慢，也可能停下来要用户点头。占着连接的话，那句
+/// 「允许」就排在它后面，谁也等不到谁。
+const SCRIPT: MethodPolicy = MethodPolicy {
+    trusted_only: true,
+    detached: true,
+    opens_thread: false,
+};
+
+async fn run_script(
+    f: impl FnOnce() -> Result<Value, RpcError> + Send + 'static,
+) -> Result<Value, RpcError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .unwrap_or_else(|e| Err(RpcError::app("plugin_failed", e.to_string())))
+}
+
 /// 插件面板这一块：`surface/*` 与推送 `surface/changed`。
 pub fn gateway_surfaces() -> Plugin {
     plugin(
@@ -38,19 +55,13 @@ pub fn gateway_surfaces() -> Plugin {
                     ),
                     (
                         protocol::SURFACE_GET,
-                        MethodPolicy {
-                            trusted_only: true,
-                            ..MethodPolicy::default()
-                        },
-                        method(|gw, params| async move { get(&gw, params) }),
+                        SCRIPT,
+                        method(|gw, params| run_script(move || get(&gw, params))),
                     ),
                     (
                         protocol::SURFACE_ACTION,
-                        MethodPolicy {
-                            trusted_only: true,
-                            ..MethodPolicy::default()
-                        },
-                        method(|gw, params| async move { action(&gw, params) }),
+                        SCRIPT,
+                        method(|gw, params| run_script(move || action(&gw, params))),
                     ),
                     (
                         protocol::SURFACE_WEB,
@@ -100,7 +111,15 @@ fn list(gateway: &GatewayHandle) -> Result<Value, RpcError> {
     let surfaces: Vec<Value> = slots
         .list()
         .into_iter()
-        .map(|s| json!({ "id": s.id, "title": s.title, "hud": s.hud, "web": slots.has_web(&s.id) }))
+        .map(|s| {
+            json!({
+                "id": s.id,
+                "title": s.title,
+                "hud": s.hud,
+                "web": slots.has_web(&s.id),
+                "app": slots.app(&s.id).is_some(),
+            })
+        })
         .collect();
     Ok(json!({ "surfaces": surfaces }))
 }
@@ -127,6 +146,7 @@ fn snapshot(slots: &TuiSlots, id: &str) -> Result<Value, RpcError> {
         "view": view.map(|v| v.to_value()),
         "actions": actions,
         "web": handler.has_web(),
+        "app": handler.app().is_some(),
     }))
 }
 

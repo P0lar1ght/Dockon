@@ -7,6 +7,8 @@
     e2e.py down <目录>           关掉并删掉那套环境
 """
 import argparse
+import asyncio
+import base64
 import contextlib
 import hashlib
 import importlib.util
@@ -19,6 +21,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -28,7 +31,7 @@ REPO = HERE.parents[3]
 GUI = REPO / "dock-gui"
 PREFIX = "dock-gui-e2e."
 
-BRIDGE = """({ ws, token, storage }) => {
+BRIDGE = """({ ws, token, storage, remote, remoteWs }) => {
   if (window !== window.top) return;  // 会进所有 iframe，只在主页面塞假桥
   for (const [k, v] of Object.entries(storage))
     if (localStorage.getItem(k) === null) localStorage.setItem(k, typeof v === "string" ? v : JSON.stringify(v));
@@ -38,9 +41,10 @@ BRIDGE = """({ ws, token, storage }) => {
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
     transformCallback: (f) => { const id = next++; window[`_${id}`] = f; return id; },
     convertFileSrc: (p) => p,
-    invoke: async (cmd) => {
-      if (cmd === "dock_connection") return { ws, token };
-      if (cmd === "remote_list") return { opened: [], foreground: null, remotes: [] };
+    invoke: async (cmd, args) => {
+      if (cmd === "dock_connection") return { ws: args.id ? remoteWs : ws, token };
+      if (cmd === "remote_list") return remote ? { opened: [remote.id], foreground: remote.id, remotes: [remote] } : { opened: [], foreground: null, remotes: [] };
+      if (cmd === "dock_app_put" || cmd === "dock_app_open") return window.__e2eShell(cmd, args);
       if (cmd.startsWith("plugin:event|")) return 1;
       window.__e2eInvokes.push(cmd);  // 没接的原生命令：回 null，记下来好查
       return null;
@@ -85,7 +89,8 @@ class Env:
         return env
 
     def _start(self, binary):
-        for d in (self.home, self.proj, self.out):
+        app = self.root / "app"  # 桌面端拉起 Dock 的目录不是项目（dock.rs）：第 1 页在那儿，没有当前会话时的活也在那儿跑
+        for d in (self.home, self.proj, self.out, app):
             d.mkdir()
         (self.proj / "hello.txt").write_text("hello\n")
         model, dock, self.web = free_port(), free_port(), free_port()
@@ -113,7 +118,7 @@ class Env:
             f"  server: {{ ...b.server, port: {self.web}, strictPort: true, host: '127.0.0.1', hmr: false }} }};\n"
         )
         self._spawn("model", [sys.executable, "-I", HERE / "fake_model.py", str(model), str(self.root / "scripts")], self.root, os.environ, model)
-        self._spawn("dock", [binary, "serve", "--remote", "--bind", f"127.0.0.1:{dock}"], self.proj, scoped, dock)
+        self._spawn("dock", [binary, "serve", "--remote", "--bind", f"127.0.0.1:{dock}"], app, scoped, dock)
         self._spawn("vite", [GUI / "node_modules/.bin/vite", "--config", config], GUI, os.environ, self.web)
         state = {"ws": self.ws, "web": self.web, "procs": self.procs}
         (self.root / "env.json").write_text(json.dumps(state))
@@ -168,11 +173,92 @@ class Env:
             return False
 
 
+class Link:
+    """GUI 和 Dock 之间的一条「线」，模拟连着远程：能断开（合上盖子、换网络），能加延迟、限速。"""
+
+    def __init__(self, port, delay=0.0, rate=0):
+        self.target, self.delay, self.rate, self.up = port, delay, rate, True
+        self.port, self.wires = free_port(), set()
+        self.loop, ready = asyncio.new_event_loop(), threading.Event()
+
+        async def serve():
+            await asyncio.start_server(self._accept, "127.0.0.1", self.port)
+            ready.set()
+
+        threading.Thread(target=lambda: (self.loop.create_task(serve()), self.loop.run_forever()), daemon=True).start()
+        ready.wait(5)
+
+    async def _accept(self, reader, writer):
+        if not self.up:
+            return writer.close()
+        far_reader, far_writer = await asyncio.open_connection("127.0.0.1", self.target)
+        self.wires |= {writer, far_writer}
+        await asyncio.gather(self._pump(reader, far_writer), self._pump(far_reader, writer))
+        self.wires -= {writer, far_writer}
+
+    async def _pump(self, reader, writer):
+        queue = asyncio.Queue()
+
+        async def deliver():
+            while (item := await queue.get()) is not None:
+                at, data = item
+                await asyncio.sleep(max(0, at - self.loop.time()))
+                with contextlib.suppress(ConnectionError):
+                    writer.write(data)
+                    await writer.drain()
+                if self.rate:
+                    await asyncio.sleep(len(data) / self.rate)
+            writer.close()
+
+        task = asyncio.create_task(deliver())
+        with contextlib.suppress(ConnectionError):
+            while data := await reader.read(16384):
+                queue.put_nowait((self.loop.time() + self.delay, data))
+        queue.put_nowait(None)
+        await task
+
+    def cut(self):
+        """断线：现在的连接全断，之后连不上，直到 restore。"""
+        self.up = False
+        self.loop.call_soon_threadsafe(lambda: [w.transport.abort() for w in self.wires])
+
+    def restore(self):
+        self.up = True
+
+
+class Shell:
+    """外壳里吐 Dock App 网页的那一小块（dock_app.rs）：文件存着，按地址给。"""
+
+    HOST = "http://dockapp.localhost"
+
+    def __init__(self, page):
+        self.sites = {}
+        page.expose_function("__e2eShell", self.invoke)
+        page.route(f"{self.HOST}/**", self.serve)
+
+    def invoke(self, cmd, args):
+        key = f'{args["origin"]}/{args["rev"]}'
+        site = self.sites.setdefault(key, {"files": {}, "csp": ""})
+        if cmd == "dock_app_put":
+            site["files"][args["path"]] = (args["mime"], base64.b64decode(args["data"]))
+            return None
+        site["csp"] = args["csp"]
+        return f'{self.HOST}/{key}/{args["entry"]}'
+
+    def serve(self, route):
+        origin, rev, path = route.request.url[len(self.HOST) + 1:].split("?")[0].split("/", 2)
+        site = self.sites.get(f"{origin}/{rev}", {"files": {}, "csp": ""})
+        if path not in site["files"]:
+            return route.fulfill(status=404, body="not found")
+        mime, body = site["files"][path]
+        route.fulfill(body=body, headers={"content-type": mime, "content-security-policy": site["csp"]})
+
+
 class Gui:
     """连着隔离 Dock 的一页 GUI。`page` 是 Playwright 的 Page，界面操作直接用它。"""
 
-    def __init__(self, env, page, errors):
-        self.env, self.page, self.errors = env, page, errors
+    def __init__(self, env, page, errors, link=None):
+        self.env, self.page, self.errors, self.link = env, page, errors, link
 
     def store(self, body, arg=None):
         """在页面里跑一段 JS，里面能用 `store`（src/dock/store.ts 那一份）和 `arg`。"""
@@ -254,8 +340,9 @@ class Gui:
 
 
 @contextlib.contextmanager
-def open_gui(env, prefs=None, storage=None, size=(1440, 900), headed=False):
-    """开一页 GUI。prefs 盖 dock-gui.prefs（如 {"theme": "dark", "approval": "auto"}），storage 是别的 localStorage 键。"""
+def open_gui(env, prefs=None, storage=None, size=(1440, 900), headed=False, remote=None):
+    """开一页 GUI。prefs 盖 dock-gui.prefs（如 {"theme": "dark", "approval": "auto"}），storage 是别的 localStorage 键。
+    remote：当成连着远程的 Dock，如 {"name": "我的服务器", "delay": 0.08, "rate": 500_000}；`g.link` 能断线、恢复。"""
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
@@ -268,9 +355,16 @@ def open_gui(env, prefs=None, storage=None, size=(1440, 900), headed=False):
         page.set_default_timeout(10_000)
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
-        arg = json.dumps({"ws": env.ws, "token": env.token, "storage": storage})
+        link, options = None, {"ws": env.ws, "token": env.token, "storage": storage}
+        if remote:
+            port = int(re.search(r":(\d+)/", env.ws)[1])
+            link = Link(port, remote.get("delay", 0), remote.get("rate", 0))
+            options["remoteWs"] = env.ws.replace(f":{port}/", f":{link.port}/")
+            options["remote"] = {"id": "e2e-remote", "name": remote.get("name", "远程 Dock"), "url": "https://dock.example.com"}
+        arg = json.dumps(options)
+        Shell(page)
         page.add_init_script(f"({BRIDGE})({arg})")
-        g = Gui(env, page, errors)
+        g = Gui(env, page, errors, link)
         url = f"http://127.0.0.1:{env.web}/"
         # vite 第一次会现场预构建依赖、整页重载：连上之后再重载一次，后面就稳了。
         for _ in range(2):

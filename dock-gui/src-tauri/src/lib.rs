@@ -3,6 +3,7 @@ mod app_icon;
 mod cua_pip;
 mod dictation;
 mod dock;
+mod dock_app;
 mod mcp_app;
 mod pty;
 mod remote;
@@ -895,6 +896,9 @@ pub fn run() {
         // MCP App 界面的独立源（mcp_app.rs）：iframe 拿真实源，才能给 allow-same-origin。
         .manage(mcp_app::AppDocs::default())
         .register_uri_scheme_protocol(mcp_app::SCHEME, mcp_app::protocol)
+        // Dock App（插件自己的网页）：同样一个 App 一个源，文件由前端从那台 Dock 取来存着（dock_app.rs）。
+        .manage(dock_app::Sites::default())
+        .register_uri_scheme_protocol(dock_app::SCHEME, dock_app::protocol)
         .manage(tunnels.clone())
         .setup(|app| {
             // 主窗口照 tauri.conf.json 的那份配置建（"create": false），macOS 上带 webkit.rs 的配置：
@@ -953,6 +957,8 @@ pub fn run() {
             dictation_start,
             dictation_stop,
             dictation_cancel,
+            dock_app::dock_app_put,
+            dock_app::dock_app_open,
             mcp_app::mcp_app_doc
         ])
         .build(tauri::generate_context!())

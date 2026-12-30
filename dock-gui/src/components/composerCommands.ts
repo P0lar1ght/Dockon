@@ -67,3 +67,8 @@ export function filterCommands<T extends OwnCommand>(commands: readonly T[], que
   const rest = commands.filter((c) => !c.name.startsWith(q) && [c.name, ...(c.aliases ?? [])].some((n) => n.includes(q)));
   return [...starts, ...rest];
 }
+
+/** 菜单刚出来时选中第几行：名字（别名也算）敲全了的那个，没有就第一行。 */
+export function firstPick(rows: readonly OwnCommand[], query: string): number {
+  return Math.max(0, rows.findIndex((c) => named(c, query.toLowerCase())));
+}

@@ -145,6 +145,9 @@ pub async fn dispatch_detached(
     method: &str,
     params: Value,
 ) -> Result<Value, RpcError> {
+    if methods::policy_of(&gateway, method).opens_thread {
+        thread::open_on_demand(&gateway, &params).await?;
+    }
     match method {
         protocol::THREAD_REWIND => thread::rewind(&gateway, params).await,
         _ => methods::call(gateway, method, params).await,

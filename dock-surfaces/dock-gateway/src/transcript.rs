@@ -155,9 +155,10 @@ struct Projector {
     sample_error: Option<String>,
     /// 上一条投过的系统提示：前缀字节稳定，没变就不重复投（省历史体积）。
     last_prompt: Option<String>,
-    perm_id: Option<String>,
-    ask_id: Option<String>,
-    elicit_id: Option<String>,
+    /// 报出去、还等着用户处理的（各一条：队列一次只报队首）。
+    perm: Option<Asked>,
+    ask: Option<Asked>,
+    elicit: Option<Asked>,
     /// 已经报过 requested 的队首序号（`front_seq`）。同一条还挂着时再来事件不重报。
     perm_seq: Option<u64>,
     ask_seq: Option<u64>,
@@ -165,6 +166,15 @@ struct Projector {
     /// 正在收的这条事件是 [`Sessions::insert_preamble`] 插到首条用户消息之前的
     /// （实时：[`dock_spine::PageLogEvent::preamble`]；回放：按它在日志里的位置）。
     preamble: bool,
+}
+
+/// 报给客户端的一条交互（批准 / 提问 / MCP elicitation）。
+struct Asked {
+    id: String,
+    /// 报在哪一轮里：那一轮收掉，客户端就当它作废了。
+    turn: String,
+    method: &'static str,
+    payload: Value,
 }
 
 /// 一页的投影。各页的 `Transcript` 共用网关的一条 broadcast，事件上带着页身份。
@@ -314,6 +324,11 @@ impl Transcript {
     /// 收一条事件。用户消息带的图直接从事件里取（[`LogEvent::User`] 自带像素），
     /// 实时推送和回放走同一条路。
     pub fn ingest_log_with(&mut self, event: LogEvent) {
+        self.project(event);
+        self.carry_over();
+    }
+
+    fn project(&mut self, event: LogEvent) {
         match event {
             LogEvent::User(msg) => {
                 let text = msg.text.clone();
@@ -622,28 +637,65 @@ impl Transcript {
         }
     }
 
-    pub fn permission_requested(&mut self, prompt: &PermissionPrompt) {
-        if !self.projector.turn_open {
-            self.ensure_turn();
+    /// 报一条等用户处理的交互。没有开着的轮就单开一轮挂它。
+    fn announce(
+        &mut self,
+        method: &'static str,
+        id_key: &str,
+        prefix: &str,
+        mut payload: Value,
+    ) -> Asked {
+        self.ensure_turn();
+        let id = format!("{prefix}-{}", self.projector.seq + 1);
+        payload[id_key] = json!(id);
+        self.push(method, payload.clone());
+        Asked {
+            id,
+            turn: self.projector.turn_id.clone(),
+            method,
+            payload,
         }
-        let id = format!("perm-{}", self.projector.seq + 1);
-        self.projector.perm_id = Some(id.clone());
-        self.push(
-            "permission/requested",
-            json!({
-                "requestId": id,
-                "toolName": prompt.tool,
-                "title": prompt.tool,
-                "summary": prompt.summary,
-                "reason": prompt.summary,
-                // 子代理发的请求带它的 agent id（客户端标「来自子代理」）；主会话发的是 null。
-                "agentId": prompt.agent_id
-            }),
-        );
+    }
+
+    /// 一轮收掉，客户端就把里面没处理的交互当作废：这一轮自己发起的，确实跟着撤出队列了。
+    /// 还挂着的不归这一轮管（Dock App 的网页点出来的、定时器里的、后台子代理的）：在现在这一轮
+    /// 里再报一次，不然谁也看不见它，发起的一方一直等下去。id 不变：客户端据此把它挪过来。
+    fn carry_over(&mut self) {
+        let mut slots = [
+            self.projector.perm.take(),
+            self.projector.ask.take(),
+            self.projector.elicit.take(),
+        ];
+        for slot in &mut slots {
+            let Some(asked) = slot else { continue };
+            if self.projector.turn_open && asked.turn == self.projector.turn_id {
+                continue;
+            }
+            self.ensure_turn();
+            asked.turn.clone_from(&self.projector.turn_id);
+            self.push(asked.method, asked.payload.clone());
+        }
+        let [perm, ask, elicit] = slots;
+        self.projector.perm = perm;
+        self.projector.ask = ask;
+        self.projector.elicit = elicit;
+    }
+
+    pub fn permission_requested(&mut self, prompt: &PermissionPrompt) {
+        let payload = json!({
+            "toolName": prompt.tool,
+            "title": prompt.tool,
+            "summary": prompt.summary,
+            "reason": prompt.summary,
+            // 子代理发的请求带它的 agent id（客户端标「来自子代理」）；主会话发的是 null。
+            "agentId": prompt.agent_id
+        });
+        self.projector.perm =
+            Some(self.announce("permission/requested", "requestId", "perm", payload));
     }
 
     pub fn permission_resolved(&mut self, kind: PermissionOptionKind) {
-        let Some(id) = self.projector.perm_id.take() else {
+        let Some(Asked { id, .. }) = self.projector.perm.take() else {
             return;
         };
         let decision = if kind.is_allow() { "approve" } else { "deny" };
@@ -661,11 +713,6 @@ impl Transcript {
         let Some(front) = ask.front() else {
             return;
         };
-        if !self.projector.turn_open {
-            self.ensure_turn();
-        }
-        let id = format!("ask-{}", self.projector.seq + 1);
-        self.projector.ask_id = Some(id.clone());
         let questions: Vec<Value> = front
             .questions
             .iter()
@@ -692,7 +739,6 @@ impl Transcript {
             })
             .collect();
         let mut payload = json!({
-            "interactionId": id,
             "kind": "user_input",
             "questions": questions
         });
@@ -705,11 +751,12 @@ impl Transcript {
         {
             payload["browserHandoff"] = json!(true);
         }
-        self.push("interaction/requested", payload);
+        self.projector.ask =
+            Some(self.announce("interaction/requested", "interactionId", "ask", payload));
     }
 
     pub fn interaction_resolved(&mut self) {
-        let Some(id) = self.projector.ask_id.take() else {
+        let Some(Asked { id, .. }) = self.projector.ask.take() else {
             return;
         };
         self.push(
@@ -719,28 +766,21 @@ impl Transcript {
     }
 
     pub fn elicit_requested(&mut self, prompt: &ElicitPrompt) {
-        if !self.projector.turn_open {
-            self.ensure_turn();
-        }
-        let id = format!("elicit-{}", self.projector.seq + 1);
-        self.projector.elicit_id = Some(id.clone());
-        self.push(
-            "elicit/requested",
-            json!({
-                "elicitId": id,
-                "server": prompt.server,
-                "message": prompt.message,
-                "heading": prompt.heading,
-                // URL 模式：完整地址 + 域名 + 可疑警告（规范要求客户端展示目标域名）。
-                "url": prompt.url,
-                "urlDomain": prompt.url_domain,
-                "urlWarning": prompt.url_warning
-            }),
-        );
+        let payload = json!({
+            "server": prompt.server,
+            "message": prompt.message,
+            "heading": prompt.heading,
+            // URL 模式：完整地址 + 域名 + 可疑警告（规范要求客户端展示目标域名）。
+            "url": prompt.url,
+            "urlDomain": prompt.url_domain,
+            "urlWarning": prompt.url_warning
+        });
+        self.projector.elicit =
+            Some(self.announce("elicit/requested", "elicitId", "elicit", payload));
     }
 
     pub fn elicit_resolved(&mut self) {
-        let Some(id) = self.projector.elicit_id.take() else {
+        let Some(Asked { id, .. }) = self.projector.elicit.take() else {
             return;
         };
         self.push("elicit/resolved", json!({ "elicitId": id, "ok": true }));
@@ -1923,6 +1963,49 @@ mod tests {
                 "permission/resolved"
             ]
         );
+    }
+
+    /// 回归：请求不是这一轮发起的（Dock App 的网页一打开就取数据、后台子代理）：一轮说完时它还在
+    /// 队列里等着。客户端把收掉的那一轮里没处理的都当作废，以前批准框就此消失，对方一直等。
+    #[test]
+    fn a_request_that_outlives_its_turn_is_reported_again() {
+        let mut t = Transcript::new();
+        t.ingest_log(LogEvent::User("看看".into()));
+        t.sync_permission(Some((1, prompt("ls"))), None);
+        t.ingest_log(LogEvent::TurnEnd(TurnEndStatus::Completed));
+        assert_eq!(
+            methods(&t)[2..],
+            [
+                "permission/requested",
+                "turn/completed",
+                "turn/started",
+                "permission/requested"
+            ]
+        );
+        // 用户没理它、接着说话：跟到新的一轮里。
+        t.ingest_log(LogEvent::User("先干别的".into()));
+        t.sync_permission(None, Some(PermissionOptionKind::AllowOnce));
+        t.ingest_log(LogEvent::TurnEnd(TurnEndStatus::Completed));
+        let events = t.history_since(0);
+        let asked: Vec<_> = events
+            .iter()
+            .filter(|e| e.method == "permission/requested")
+            .collect();
+        assert_eq!(
+            asked.iter().map(|e| &*e.turn_id).collect::<Vec<_>>(),
+            ["t1", "t2", "t3"]
+        );
+        assert!(asked.iter().all(|e| e.payload["summary"] == "ls"));
+        // 从头到尾是同一条：id 不变，处理结果报在它现在挂着的那一轮；处理完不再报。
+        let resolved = events
+            .iter()
+            .find(|e| e.method == "permission/resolved")
+            .unwrap();
+        assert_eq!(resolved.turn_id, "t3");
+        for e in &asked {
+            assert_eq!(e.payload["requestId"], resolved.payload["requestId"]);
+        }
+        assert_eq!(events.last().unwrap().method, "turn/completed");
     }
 
     /// 回归：翻题、作答也会发 `ask/pending`；以前每翻一次就重报一次

@@ -33,7 +33,7 @@ dock-harness/                Harness：agent 循环 + 提示词 / 上下文工�
     src/llm/                 sampler（`"llm"`）、http/（接 dock-llm 的采样器）、compact/
     src/prompt/              assemble、context_book、listing、project_instructions、context_usage
     src/tools/               registry（那张唯一的 "tools" 表）+ 全部工具插件
-    src/host/                宿主 live-look 的表：settings、permissions（+ approval：智能授权的规则与判断模型）、slash、tui_slots、user_edits；
+    src/host/                宿主 live-look 的表：settings、permissions（+ approval：智能授权的规则与判断模型）、slash、tui_slots（+ apps：插件自己的网页界面，docs/DOCK-APP.md）、user_edits；
                              宿主之间的契约：session_port、tabs（分页）、gateway_port（配对）
     presets/                 内置 agent，一个文件一个（code / explore / review / minimal / cordis / master）
     tests/                   round.rs（install_app_registers）、dynamic.rs、subagents.rs

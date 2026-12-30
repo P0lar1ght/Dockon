@@ -51,7 +51,18 @@ host.on("session/event", |line| {
 | `turn-end` | `status`、`error` |
 
 每条都有 `identity`、`main`、`replay`（打开旧会话时回放的那些是 `true`，统计时跳过）。
-`assistant` 一次采样只来一条（采样收尾时），流式中途不发。做成本 / 缓存命中统计、复盘每一步用它。
+`assistant` 一次采样只来一条（采样收尾时），流式中途不发；`elapsed_ms` 是这一次请求花的毫秒数。
+做成本 / 缓存命中统计、复盘每一步用它。
+
+- `usage` 各家模型算法一样：`prompt_tokens` 是全部输入，命中缓存的和写缓存的**已经含在里面**；
+  `completion_tokens` 含思考的（`reasoning_tokens`）。没命中缓存的输入 =
+  `prompt_tokens - cached_prompt_tokens - cache_creation_prompt_tokens`。`cost_usd` 没有价格时是 `()`。
+- 只有对话里的请求：起标题、压缩、`host.llm` 的不在这里，加起来会比账单少一点。
+- 处理器里 `host.view` / `host.history` 读的、`host.call_tool` 跑在的，都是**这一条所在的那个会话**
+  （`host.view("session").session` 是它的会话 id，名字在 `host.session_list()` 的 `title`）。
+- 「今天开过哪些会话」没有现成的：`host.session_list()` 只有开着的，也不带时间。要就在这里自己记。
+- 子代理的条目 `main` 是 `false`，没有自己的页：视图是 `()`，历史是空的，查不出是哪个会话、哪个项目的。
+  只记本项目的账时单独列一行「子代理」，别悄悄丢掉。
 
 ### `agent/step-start`
 
@@ -259,6 +270,9 @@ host.on("tools/pre-execute", |c| {
   `ask` 也一样：第一个理由生效；任何处理器拒了，`ask` 就作废。
 - 改道之后按**新名字**重过允许名单、权限门 —— 改道不能绕过门。
 - 拒绝发生在权限门**之前**：脚本不让跑的东西，模型连问都不会问用户。
+- **守 `git commit`**：`git add a.js && git commit` 写在一条里时，钩子跑的那一刻 `a.js` 还没进暂存区，`git diff --cached`
+  看不到它；`commit -a`、`commit 文件名` 也一样。最省事的是拒绝这几种，让 AI 把 `git add` 和 `git commit` 分两次跑。
+  认命令前先去掉引号里和 heredoc 里的内容，不然 `echo "git commit"`、写在提交说明里的也会被拦。
 
 ### `tools/execute` —— 事后改结果
 
@@ -302,13 +316,20 @@ host.on("llm/stream", |o| {
 
 ## 全部钩子的规矩
 
-- 它们在回合里**同步**执行，会卡住采样直到返回；写短，别在里面 `host.call_tool`。
+- **对所有会话都跑，包括别的项目的**：放在项目里只决定从哪儿装（定时器和面板只认自己项目的会话，那是另一回事）。
+  只想管自己项目：`apply` 里存一份 `let home = host.view("session").home;`，钩子里
+  `if (host.view("session")?.home ?? home) != home { return; }`——认不出是哪个项目的照管，别放过去。
+  要拦的规矩写成「和项目无关也成立」的更省事。
+- **只管得到 AI 的调用**：用户自己在终端里敲的 `git commit` 不经过这里，要连它一起管就写 git 钩子。
+- 它们在回合里**同步**执行，会卡住采样直到返回：写短，能不调工具就不调。
+- 守门要看仓库就得调（`git diff --cached`）：可以，只用不弹确认的命令（`host-api.md`「哪些命令不弹确认」）。
+  你调的工具**也会经过你自己的 `tools/pre-execute`**：先判断是不是要管的，再调；不然就是自己拦自己、一直套下去。
 - **等的时间有上限**：一次钩子里问模型、调工具、发 HTTP 加起来最多等 60 秒（`agent/turn-end` 是 10 分钟，
   在那里跑验收用），到了就抛错，算插件出错。等用户点批准、回答问题的时间不算；用户按停止立刻中断，不算出错。
 - 抛错或返回类型不对（数字、没有认得的键的 map）：回合照常，这个钩子当没意见；效果 map 里写错的单条条目跳过。
   **`tools/pre-execute` 例外**：守门的坏了不能当放行，会改东西的调用（平常要过权限门的）一律先问用户，
   自动批准也问；只读的照常。
-- 出错看得见：`cordis_inspect id: "<id>"` 有 `callback error: 钩子 ×次数` 和报错原文；桌面端在输入框和插件页报警，
+- 出错看得见：`cordis_inspect plugin: "<id>"` 有 `callback error: 钩子 ×次数` 和报错原文；桌面端在输入框和插件页报警，
   终端在底栏。修好 reload 就清掉。
 - 链由宿主往下传，脚本吞不掉；脚本也不能自己往会话里写，只能返回条目 / 文字由循环写入。
 - 先后看槽位：`agent/step-start` 上内置的规约 5、记忆 7、待办 10、目标 20，脚本回字符串时是 50，回条目时自己定 `order`。`agent/turn-end` 上任何续跑票都排在记账票前面；同类里 order 小的赢（`tool-goal` 20，脚本默认 50）。要让内置的别出声，用 `suppress`，不用抢槽位。
@@ -319,7 +340,7 @@ host.on("llm/stream", |o| {
 以下是在真实 dock（完整应用树 + 磁盘插件 autoload）上验出来的，写脚本前先看一遍：
 
 - **插件明明写了却不生效**：多半是钩子在抛错（函数名写错、类型不匹配），先
-  `cordis_inspect id: "<id>"` 看 `callback error`。字符串截取用 `sub_string(start, len)`，
+  `cordis_inspect plugin: "<id>"` 看 `callback error`。字符串截取用 `sub_string(start, len)`，
   **Rhai 没有 `slice`**。
 - **`tools/pre-execute` 对每颗工具都跑**，参数形状各不相同：先判 `c.name`，再取这颗才有的参数。
   直接写 `c.args.command.contains(…)`，轮到 `write_file` 时取到的是 `()`，一抛错就变成每次写文件都弹框。

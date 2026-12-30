@@ -336,20 +336,10 @@ impl OutputBuf {
 /// 任务条摘要里单行输出的字节上限。再长也没地方画。
 pub(crate) const TAIL_LINE_BYTES: usize = 200;
 
-/// 裁掉结尾被切断的 UTF-8 序列，避免 `from_utf8_lossy` 在拼接处吐替换字符。
+/// 裁掉结尾被切断的 UTF-8 序列，避免 `from_utf8_lossy` 在拼接处吐替换字符。只看结尾那一个字：
+/// 中间不是 UTF-8 的字节（GBK 文件、二进制）照样留着，它后面的输出不能跟着没了。
 fn trim_trailing_partial(bytes: &[u8]) -> &[u8] {
-    // 一个 UTF-8 序列最长 4 字节，往回找不超过 3 个续接字节。
-    let mut cut = bytes.len();
-    for _ in 0..3 {
-        if cut == 0 {
-            break;
-        }
-        match std::str::from_utf8(&bytes[..cut]) {
-            Ok(_) => return &bytes[..cut],
-            Err(e) => cut = e.valid_up_to(),
-        }
-    }
-    &bytes[..cut]
+    &bytes[..whole_chars(bytes)]
 }
 
 /// 裁掉开头的续接字节（`0b10xx_xxxx`）—— 尾部缓冲是按字节滚动的，起点可能落在
@@ -1739,6 +1729,29 @@ mod tests {
             "没有文件可读时不该缩成预览：{}",
             rendered.len()
         );
+    }
+
+    /// 原缺陷：输出里夹了一个不是 UTF-8 的字节（GBK 文件、二进制），从那里往后全没了，也不说：
+    /// 裁「结尾被切断的字」时一路裁到了第一个坏字节。只有结尾真被切断的那一个字才该裁。
+    #[test]
+    fn a_stray_byte_does_not_swallow_the_rest() {
+        for (raw, want) in [
+            (
+                &b"one\ncaf\xe9 two\nthree\n"[..],
+                "one\ncaf\u{fffd} two\nthree\n",
+            ),
+            (
+                &b"\xff\xfe first\nsecond\n"[..],
+                "\u{fffd}\u{fffd} first\nsecond\n",
+            ),
+            ("写到一".as_bytes(), "写到一"),
+            (&"写到一半".as_bytes()[..11], "写到一"),
+        ] {
+            let mut buf = OutputBuf::default();
+            buf.push(raw);
+            assert_eq!(buf.render_for_model(), want);
+            assert_eq!(buf.render(), want);
+        }
     }
 
     /// 没超预算就不该建落盘文件——绝大多数命令都在这条路径上，

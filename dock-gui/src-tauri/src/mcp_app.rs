@@ -39,7 +39,7 @@ pub struct AppDocs {
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 /// 源键：小写字母数字和 `-`，1–63 个字符（要能当主机名的一段）。
-fn valid_origin(origin: &str) -> bool {
+pub(crate) fn valid_origin(origin: &str) -> bool {
     !origin.is_empty()
         && origin.len() <= 63
         && origin
@@ -50,7 +50,7 @@ fn valid_origin(origin: &str) -> bool {
 }
 
 /// CSP 进响应头：不能带换行（会拆出别的头）。
-fn valid_csp(csp: &str) -> bool {
+pub(crate) fn valid_csp(csp: &str) -> bool {
     !csp.contains(['\r', '\n']) && csp.len() <= 16 * 1024
 }
 

@@ -44,6 +44,9 @@ def run(g):
 - `g.one_d(t)`：把会话摆上 Spatial 画布、双击进它的 1D 视图（会重载页面）。
 - `g.store("return store.getApp().presets.map((p) => p.id)")`：直接读写 GUI 的 store（字段见 `src/dock/store.ts` 的 `AppState`）。
 - `g.env.proj` 是样例项目目录，先往里写文件就能测编辑、diff。
+- `GUI = {"remote": {"name": "我的服务器", "delay": 0.08, "rate": 500_000}}`：当成连着远程的 Dock，延迟 80 毫秒、
+  每秒 500 KB。`g.link.cut()` 断线，`g.link.restore()` 恢复；延迟、限速随时能改（`g.link.rate = 0`）。
+- Dock App 的网页（`docs/DOCK-APP.md`）能真的打开：假外壳按地址吐文件，`g.page.frame_locator("iframe")` 找里面的东西。
 - 页面有未捕获异常会算失败（`g.errors`）。
 - 要测输入框本身（粘贴、快捷键、补全）就用 `g.page` 真打字，别用 `g.send`，它绕过输入框。
 

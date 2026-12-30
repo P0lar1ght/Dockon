@@ -19,17 +19,19 @@ use std::sync::Arc;
 use cordis::{plugin, Context, Inject, Plugin};
 use serde_json::Value;
 
-use crate::names::{DYNAMIC_CORDIS_RUNNER, PRE_STEP, SESSIONS, TOOLS};
+use crate::host::turn_cards::TurnCards;
+use crate::names::{DYNAMIC_CORDIS_RUNNER, PRE_STEP, SESSIONS, SUBAGENTS, TOOLS, TURN_CARDS};
 use crate::session::log::Sessions;
 use crate::tools::dynamic_runner::{
     project_root, DiskGrants, DiskSpec, DynamicRunner, PersistScope, ReloadReceipt, ReloadStatus,
     Surface,
 };
 use crate::tools::registry::{exec_ctx, own_registered, tool_result, ToolBody, Tools};
+use crate::tools::task::Subagents;
 use dock_base::config::dock_home;
-use dock_base::types::{LogEvent, PreStep, ToolCall, ToolResult, ToolSpec};
+use dock_base::types::{LogEvent, PreStep, ToolCall, ToolResult, ToolSpec, ROOT_IDENTITY};
 
-use inspect::{render_inspect, render_overview, render_plugin};
+use inspect::{plugin_now, render_inspect, render_overview, render_plugin};
 
 type ExecFut = Pin<Box<dyn Future<Output = ToolResult> + Send + 'static>>;
 
@@ -142,7 +144,7 @@ fn inspect_tool(ctx: Context, call: ToolCall) -> ExecFut {
         let page = page(&ctx);
         let roots = roots_for(&page);
         if let Some(id) = text_arg(&v, "plugin").or_else(|| text_arg(&v, "pluginId")) {
-            return match render_plugin(&runner, &roots, &id) {
+            return match render_plugin(&page, &runner, &roots, &id) {
                 Ok(text) => tool_result(call, text),
                 Err(e) => error_result(call, e),
             };
@@ -250,6 +252,7 @@ fn plugin_tool(ctx: Context, call: ToolCall) -> ExecFut {
 /// `dock check plugin` 的结果。
 #[derive(Clone, Debug)]
 pub struct PluginCheck {
+    pub id: String,
     /// 编译通过、`apply` 跑完、要的服务都在。
     pub ok: bool,
     /// 同 `cordis_plugin reload` 的回执（状态、登记了什么、报错与行号、下一步）。
@@ -258,13 +261,87 @@ pub struct PluginCheck {
     pub tools: Vec<String>,
     /// 挂上的钩子。
     pub hooks: Vec<String>,
+    timers: crate::tools::dynamic_runner::Trial,
+}
+
+impl PluginCheck {
+    /// 起了的定时器各跑一次，不等时间；存的东西不落盘。回跑了几个，出错就说是哪一个。
+    pub fn run_timers(&self) -> Result<usize, String> {
+        self.timers.run_timers()
+    }
+
+    /// 点插件挂的一张卡片上的按钮（`card`、`action` 都是插件自己起的 id）。回它给用户的提示。
+    pub async fn click(
+        &self,
+        ctx: &Context,
+        card: &str,
+        action: &str,
+    ) -> Result<Option<String>, String> {
+        let cards = ctx
+            .get::<TurnCards>(TURN_CARDS)
+            .ok_or("turnCards is not mounted")?;
+        let list = cards.list(ROOT_IDENTITY);
+        let Some(found) = list.iter().rev().find(|c| c.id == card) else {
+            let known: Vec<&str> = list.iter().map(|c| c.id.as_str()).collect();
+            return Err(format!("没有卡片 {card}（挂着的：{}）", known.join("、")));
+        };
+        cards.action(ROOT_IDENTITY, &found.key, action).await
+    }
+
+    /// 试过之后留下了什么：挂的卡片、要送给 AI 的话（报过就取走），面板和状态项此刻写着什么，最近的日志。
+    pub fn left_behind(&self, ctx: &Context) -> String {
+        let mut lines = Vec::new();
+        for card in ctx
+            .get::<TurnCards>(TURN_CARDS)
+            .map(|cards| cards.list(ROOT_IDENTITY))
+            .unwrap_or_default()
+        {
+            let spec = &card.spec;
+            let text = spec.text.replace('\n', "\n  ");
+            lines.push(format!("card {}: {} | {text}", card.id, spec.title));
+            for (id, label) in &spec.actions {
+                lines.push(format!("  [{label}] --action {} {id}", card.id));
+            }
+        }
+        for text in ctx
+            .get::<Subagents>(SUBAGENTS)
+            .map(|subs| subs.drain_parent_notices(ROOT_IDENTITY))
+            .unwrap_or_default()
+        {
+            let text = text
+                .trim_start_matches("<system-reminder>")
+                .trim_end_matches("</system-reminder>");
+            lines.push(format!("to the AI: {}", text.trim().replace('\n', "\n  ")));
+        }
+        if let Some(runner) = ctx.get::<DynamicRunner>(DYNAMIC_CORDIS_RUNNER) {
+            lines.push(plugin_now(ctx, &runner, &self.id));
+        }
+        lines.retain(|l| !l.is_empty());
+        lines.join("\n")
+    }
+}
+
+/// 检查时没有真会话，给一个假的：说过一句话。不然 `host.card`、`host.followup` 一律报错，插件只好为了
+/// 过检查到处包 `try`，主流程也试不到。项目里的插件，会话就开在那个项目。
+fn pretend_session(ctx: &Context, dir: &std::path::Path, scope: PersistScope) {
+    let Some(sessions) = ctx.get::<Sessions>(SESSIONS) else {
+        return;
+    };
+    let project = dir
+        .parent()
+        .filter(|root| scope == PersistScope::Project && root.ends_with(".dock/plugins"))
+        .and_then(|root| root.ancestors().nth(2));
+    if let Some(project) = project {
+        sessions.pin_workspace_cwd(project);
+    }
+    sessions.append(LogEvent::User("（离线检查）".into()));
 }
 
 /// 按 `cordis_plugin reload` 的同一条路把插件目录 `dir` 装到 `ctx` 上（一棵离线树，
 /// 见 [`crate::install_offline`]）：读 `plugin.toml`、拍快照、编译、跑 `apply`，回执
 /// 和 reload 一样。不写信任记录（用一份临时的）、不改 `enabled`，所以检查不会让项目插件
-/// 下次免确认、也不会悄悄启用一个停用的插件。`apply` 真的会跑：它往插件存储里写的东西
-/// （`host.save`）会落盘。
+/// 下次免确认、也不会悄悄启用一个停用的插件。`apply` 真的会跑，但它存的东西（`host.save`）
+/// 只留在内存里，不动用户真的那份。
 pub async fn check_plugin_dir(ctx: &Context, dir: &std::path::Path) -> Result<PluginCheck, String> {
     let runner = ctx
         .get::<DynamicRunner>(DYNAMIC_CORDIS_RUNNER)
@@ -285,6 +362,7 @@ pub async fn check_plugin_dir(ctx: &Context, dir: &std::path::Path) -> Result<Pl
     let trust =
         std::env::temp_dir().join(format!("dock-check-trust-{}-{id}.json", std::process::id()));
     runner.set_trust_store(&trust);
+    let timers = runner.only_try();
     // 按它实际所在的那一层报（回执里写「用户级 / 项目级」）；信任记录写的是上面那份临时的。
     let user_root = dock_home().join("plugins");
     let scope = if user_root
@@ -299,7 +377,9 @@ pub async fn check_plugin_dir(ctx: &Context, dir: &std::path::Path) -> Result<Pl
         .map_err(|e| format!("{}: {e}", dir.display()))?;
     let was_disabled = !spec.enabled;
     spec.enabled = true;
-    let receipt = runner.reload_disk(&spec).await;
+    pretend_session(ctx, &dir, scope);
+    let receipt =
+        crate::tools::registry::with_exec_ctx_async(ctx.clone(), runner.reload_disk(&spec)).await;
     let _ = std::fs::remove_file(&trust);
     let r = receipt?;
     let mut report = render_reload(&spec, &r, None);
@@ -307,10 +387,12 @@ pub async fn check_plugin_dir(ctx: &Context, dir: &std::path::Path) -> Result<Pl
         report.push_str("\n注意：plugin.toml 写着 enabled = false，检查时照样装了一次；文件没改。");
     }
     Ok(PluginCheck {
+        id,
         ok: r.status == ReloadStatus::Running,
         report,
         tools: r.surface.tools.clone(),
         hooks: r.surface.hooks.clone(),
+        timers,
     })
 }
 
@@ -436,6 +518,11 @@ pub(crate) fn surface_line(s: &Surface) -> String {
     push("服务", &s.provides, "");
     if s.settings {
         parts.push("设置卡".into());
+    }
+    match s.app.as_deref() {
+        None => {}
+        Some([]) => parts.push("网页界面".into()),
+        Some(functions) => parts.push(format!("网页界面（能调 {}）", functions.join("、"))),
     }
     parts.join("；")
 }
@@ -728,5 +815,14 @@ mod tests {
             "工具 fofa_info；斜杠 /cyber；钩子 tools/pre-execute；设置卡"
         );
         assert_eq!(surface_line(&Surface::default()), "（没有）");
+        let app = |functions: &[&str]| Surface {
+            app: Some(functions.iter().map(|f| f.to_string()).collect()),
+            ..Surface::default()
+        };
+        assert_eq!(
+            surface_line(&app(&["status", "restart"])),
+            "网页界面（能调 status、restart）"
+        );
+        assert_eq!(surface_line(&app(&[])), "网页界面");
     }
 }

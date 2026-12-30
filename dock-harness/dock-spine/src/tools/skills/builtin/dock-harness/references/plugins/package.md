@@ -7,7 +7,8 @@
 ```
 .dock/plugins/<id>/source.rhai    项目级（覆盖同名用户级）
 .dock/plugins/<id>/plugin.toml    可选
-.dock/plugins/<id>/panel.html     可选：web 面板（见 ui.md）
+.dock/plugins/<id>/app/…          可选：网页界面（见 app.md）
+.dock/plugins/<id>/query.py …     可选：自己带的脚本，经 bash 跑（见 host-api.md「插件带自己的脚本」）
 ~/.dock/plugins/<id>/…            用户级，所有项目都加载
 ```
 
@@ -46,6 +47,7 @@ http = ["api.github.com"]
 - 顶层不能调 `http_request` / `host.secret` / 编解码函数：编译检查时的引擎没有它们。
   放进 `apply` 或 `execute` 里。
 - reload 时先编译并求值一次顶层（拿到那张 map），再调 `apply`。
+- `apply` 里也能读 `host.view`、调工具（算装上它的那个会话），但每次启动都跑一遍：只做一眨眼的事，别跑要确认的命令。
 
 ## `inject` 是启动闸门，不是授权
 
@@ -56,7 +58,7 @@ http = ["api.github.com"]
 | --- | --- |
 | `tools` | `register_tool` / `call_tool` |
 | `slash` | `register_slash` |
-| `tui.slots` | `register_slot` / `open_slot` / `slot_changed` |
+| `tui.slots` | `register_slot` / `open_slot` / `slot_changed`；`register_app` / `app_emit` / `open_app` |
 | `tool.views` | `register_tool_view` |
 | `plugin.settings` | `register_settings` / `setting` |
 | `status.items` | `set_status` / `clear_status` |
@@ -81,7 +83,7 @@ apply: |host| {
 - 闭包按引用共享，改了大家都看得见。
 - `host.provide(name, map)` 只是把一份快照挂出去给别的包读，`host.get` 拿到的是拷贝，写不回去。
 - 状态只活在这次运行里；reload / disable / 重启都会清掉。
-  要跨重启，写文件或用设置卡（`ui.md`）。
+  要跨重启用 `host.save` / `host.load`（`host-api.md`）。
 
 ## 预置工厂
 

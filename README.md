@@ -104,7 +104,7 @@
 
 另外可以登记工具、斜杠、面板、状态项、设置卡。不知道从哪下手就 `/dock 写个插件：…`：内置技能 `dock-harness` 会先问清楚、起草给你看、用 `dock check` 离线检查过再装。目录是项目 `.dock/plugins/<id>/`（覆盖用户级 `~/.dock/plugins/<id>/`），`cordis_plugin reload` 热装；新版跑不起来时上一版照跑。写法见技能 `cordis-plugin-development`。
 
-界面边界：视图树（面板、工具卡、状态项、设置卡）TUI 和桌面端都会画；**web 面板**（插件自带 HTML）只在桌面端，终端退回普通视图。
+界面边界：视图树（面板、工具卡、状态项、设置卡）TUI 和桌面端都会画；**网页界面**（[Dock App](docs/DOCK-APP.md)，插件自带网页）只在桌面端，终端显示一段文字。
 
 改道逃不出预设工具集：`tools/pre-execute` 之后权限门读的是**改写后的名字**。
 
@@ -368,7 +368,7 @@ dock/
 ├── dock-core/            # dock.1 协议核心（TS）：类型化线程事件 + reducer，无 DOM
 ├── dock-gui/             # 桌面 GUI（Tauri 2 + React）
 ├── embed-sdk/            # 宿主页 JS 注入（dock-embed.js）
-├── examples/             # 插件示例：activity / trajectory
+├── examples/             # 插件示例：activity / trajectory / deploy-board
 ├── vendor/               # 冻结副本：只剩 grok-tools 对照源
 ├── skills/               # 通用技能（mcp-builder 等），不进二进制
 ├── .agents/skills/       # 仓库流程 skills（Agents scope）

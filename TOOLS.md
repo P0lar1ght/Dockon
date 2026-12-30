@@ -37,7 +37,7 @@
 | `tool-monitor` | → `"tools"`（live `"jobs"`） | `monitor`（按需） | 长命令 stdout 每行一个事件推给起它的那段会话，会到期 | [jobs](docs/tools/jobs.md) |
 | `job-notify` | —（听 `job/finished`） | — | 后台任务跑完通知起它的那段会话（不在场就先收着），闲着就叫醒 | [jobs](docs/tools/jobs.md) |
 | `slash` | `"slash"` | — | 斜杠命令表：各功能插件 `register_command` 登记命令（宿主无关的带 handler，TUI / 网关共用），附加命令不能盖掉它们。`kind`：`prompt` / `overlay` / `slot`（开已登记的 `tui.slots` id）/ `tool`（`text`=工具名，直接 `Tools::execute`，结果 Notice，权限门仍生效） | — |
-| `tui.slots` | `"tui.slots"` | — | 动态包登记的插槽（数据+回调，不是 ratatui widget），不分端：TUI 画成通用 `Overlay::Slot`，GUI 经网关 `surface/*` 拿正文与动作按钮；可交视图树（`docs/PLUGIN-VIEWS.md`），两端按视图画；动作点击即 `on_key(动作 id)`，增删 / 操作 / `host.slot_changed` 发 `tui.slots/changed` | — |
+| `tui.slots` | `"tui.slots"` | — | 动态包登记的插槽（数据+回调，不是 ratatui widget），不分端：TUI 画成通用 `Overlay::Slot`，GUI 经网关 `surface/*` 拿正文与动作按钮；可交视图树（`docs/PLUGIN-VIEWS.md`），两端按视图画；动作点击即 `on_key(动作 id)`，增删 / 操作 / `host.slot_changed` 发 `tui.slots/changed`。插件自己的网页界面（Dock App，`host.register_app`）也挂在这里，桌面端画网页、终端显示一段文字 | [DOCK-APP](docs/DOCK-APP.md) |
 | `skills` | `"skills"` | — | 发现 `SKILL.md`，登记 slash extras；目录由 `harness` 插件的 `listings` 部分放进对话（视图 `skills`） | [skills](docs/tools/skills.md) |
 | `tool-skills` | → `"tools"`（live `"skills"`） | `skill` | 按需读 `SKILL.md` 正文 | [skills](docs/tools/skills.md) |
 | `harness`（自带插件，Rhai） | → `system-prompt/assemble` `agent/step-start` `agent/step-end` `agent/turn-end` `session/spawn` | — | 系统提示、`AGENTS.md` / 记忆 / 目录 / 名册 / MCP 清单 / 日常聊天背景、代码检查、循环守卫、工作区都在 `dynamic_runner/builtin/harness/source.rhai` 里，读视图（`host.view`）拼；每一部分有开关，同名插件盖得住，预设名单管不住 | [project-instructions](docs/tools/project-instructions.md)、[HARNESS-POLICY](docs/HARNESS-POLICY.md) |

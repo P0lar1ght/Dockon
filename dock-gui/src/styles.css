@@ -218,17 +218,26 @@ body {
   }
 }
 
+/* 最外层窗口一动不动。hidden 挡不住 focus() / scrollIntoView 把它滚走（输入框的星空画布就探出底边 29px），
+   滚走了顶栏被切掉、也滚不回来；clip 没有滚动这回事。老 WebKit 不认 clip，就还是类名上的 hidden。 */
+.glass-window {
+  overflow: clip;
+}
+
 /* 折叠 / 展开：grid 行高 0fr ↔ 1fr，不动 height。 */
+/* 收起后 visibility: hidden：里面的按钮不再被 Tab 选中（收起的过程中仍看得见）。 */
 .fold {
   display: grid;
   grid-template-rows: 0fr;
   opacity: 0;
+  visibility: hidden;
   transition: grid-template-rows var(--dur-base) var(--ease-out),
-    opacity var(--dur-base) var(--ease-out);
+    opacity var(--dur-base) var(--ease-out), visibility var(--dur-base);
 }
 .fold[data-open="true"] {
   grid-template-rows: 1fr;
   opacity: 1;
+  visibility: inherit; /* 不写 visible：外层收起时，里面开着的也得跟着藏 */
 }
 .fold > * {
   min-height: 0;

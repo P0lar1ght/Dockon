@@ -57,12 +57,14 @@ metadata:
 3. **起草给用户看，点头才写盘**。贴完整草稿（预设全部 YAML、工作流整段脚本、插件 `source.rhai`），
    说清取舍，然后**停下来等用户回话**。用户回答了你的问题 ≠ 同意了草稿：问完问题之后还要贴一次
    草稿。用户要改就改草稿再贴；写盘的内容和确认的一字不差。（草稿可以先在 `/tmp` 里检查过再贴。）
+   用户明说「不用给我看，直接做」就照办，做完说清写了什么。
 4. **用骨架起步**：`python3 $SKILL_DIR/scripts/scaffold.py <preset|workflow|plugin|skill> <id> --scope project|user`
-   在约定位置生成能通过检查的最小版本；目标已存在就拒绝，不覆盖。再照草稿填内容。
+   在约定位置生成能通过检查的最小版本；目标已存在就拒绝，不覆盖。再照草稿填内容。带网页界面的插件加 `--app`。
 5. **写完自检，不要靠肉眼**：`sh $SKILL_DIR/scripts/check.sh <plugin|workflow|preset> <路径> [...]`。
    它调 Dock 自己的检查（`dock check`），规则和真加载时一样：
    - 插件：编译 + 跑一次 `apply`，列出登记了什么；`--call <工具> '<JSON>'` 再真调一次工具，
-     `--pre-execute <工具> '<JSON>'` 看钩子对一次调用的裁决（不执行）。过了再 `cordis_plugin reload`
+     `--api <函数> '<JSON>'` 调网页用的函数，`--pre-execute <工具> '<JSON>'` 看钩子对一次调用的裁决
+     （不执行），`--tick` 试定时器，`--action <卡片> <按钮>` 点卡片，`--set <设置>=<值>` 当用户填了设置。过了再 `cordis_plugin reload`
      装进用户的会话（它平时按需，用 `search_tool` 找；真没有再看 `references/plugins.md`）。
    - 工作流：同 `workflow` 工具的 `validate_only`，`--args '<JSON>'` 选路径；换几组参数多跑几次。
      另外列出流程图、运行卡缺的展示说明（`title`、阶段的 `detail` 等），补到一条不剩。
@@ -78,7 +80,7 @@ metadata:
 | 脚本 | 做什么 |
 | --- | --- |
 | `dock-env.sh` | 只读快照：工作区、`$DOCK_HOME`、各层预设 / 工作流 / 插件 / 技能、模型 id、MCP 服务名 |
-| `scaffold.py <kind> <id> [--scope project\|user] [--dir <项目根>]` | 生成骨架（预设 / 工作流 / 插件 / 技能），不覆盖已有 |
+| `scaffold.py <kind> <id> [--scope project\|user] [--dir <项目根>]` | 生成骨架（预设 / 工作流 / 插件 / 技能），不覆盖已有；插件加 `--app` 带网页界面 |
 | `check.sh <plugin\|workflow\|preset> <路径> [...]` | 调 `$DOCK_BIN check …`（Dock 自己这个二进制），找不到就用 PATH 上的 `dock` |
 
 跑脚本走 `bash` 的权限门，和别的命令一样；用户拒了就别再要。

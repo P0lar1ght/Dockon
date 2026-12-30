@@ -81,6 +81,51 @@ pub const DENIED: &str = "只读模式：这条命令可能改动文件或环境
 mod tests {
     use super::quiet_bash;
 
+    /// 插件手册（`references/plugins/host-api.md`「哪些命令不弹确认」）照着写的：说不弹的真不弹，
+    /// 说要确认的真要。改了判定就去改手册。
+    #[test]
+    fn the_plugin_manual_is_right_about_which_commands_ask() {
+        let args = |c: &str| serde_json::json!({ "command": c }).to_string();
+        for quiet in [
+            "cat a | head -5 | tail -1 | wc -l",
+            "stat a && du -sh .",
+            "find . -name '*.md'",
+            "grep -n x a | sort | uniq | cut -f1 | tr a b",
+            "rg x; jq . a.json; diff a b; date; ps; shasum a",
+            "cd '/a b' && git -C sub diff --cached --name-only",
+            "git branch --show-current && git log -1 && git rev-parse HEAD",
+            "gh run list --limit 1 --json conclusion",
+            "gh run view 1 --log-failed 2>&1 | tail -c 6000",
+            "gh pr checks 1; gh issue view 2; gh release list",
+            "docker ps; docker logs x; docker inspect x",
+            "ls -i 'logs/app.log' && wc -l 'logs/app.log'",
+            "tail -n +14 'logs/app.log' | head -n 20 | cut -b1-900",
+            "git rev-parse --is-inside-work-tree >/dev/null",
+            "git ls-files -z | tr '\\0' '\\n'; git grep -nz TODO | tr '\\0' '\\t'",
+            "date '+%F %T %z'",
+            "grep -h '^\\[model' \"${DOCK_HOME:-$HOME/.dock}/config.toml\"",
+        ] {
+            assert!(quiet_bash(&args(quiet)), "{quiet}");
+        }
+        for asks in [
+            "python3 x.py",
+            "node -e 1",
+            "sqlite3 -readonly a.db .tables",
+            "curl https://example.com",
+            "npm run test",
+            "echo hi > a",
+            "echo $(date)",
+            "echo `date`",
+            "FOO=1 ls",
+            "git -c core.quotepath=off diff",
+            "cat .env",
+            "ls ~/.ssh",
+            "find . -exec ls {} +",
+        ] {
+            assert!(!quiet_bash(&args(asks)), "{asks}");
+        }
+    }
+
     /// 描述里教模型用的那几条看目录的命令都得免问；改东西、碰密钥的照问。
     #[test]
     fn listing_commands_are_quiet_and_the_rest_are_not() {

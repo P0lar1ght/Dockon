@@ -17,8 +17,10 @@ use crate::host::slash::{slash_entry_from_define, SlashEntry};
 use crate::names::PERMISSIONS;
 use crate::tools::dynamic_runner::factories::RHAI_FACTORY;
 use crate::tools::dynamic_runner::rhai_host::{FILE_TOO_LARGE, MAX_FILE_SOURCE};
+use crate::tools::registry::with_exec_ctx_async;
 use cordis::Context;
 use dock_base::config::dock_home;
+use dock_base::trust::one_line;
 
 /// Session id of autoloaded disk plugins. Visible to every chat session.
 pub const PERSIST_SESSION: &str = "*";
@@ -555,12 +557,17 @@ impl DiskGrants {
 
     /// 批准框里的附加行（每样一行，前面带换行）；两样都空的是空串。
     pub fn describe(&self) -> String {
+        // 别人写的内容一项项转义：里面藏的换行变不成确认框里的一行。
+        let list = |items: &[String]| -> String {
+            let items: Vec<String> = items.iter().map(|i| one_line(i)).collect();
+            items.join("、")
+        };
         let mut out = String::new();
         if !self.hooks.is_empty() {
-            out.push_str(&format!("\n钩子：{}", self.hooks.join("、")));
+            out.push_str(&format!("\n钩子：{}", list(&self.hooks)));
         }
         if !self.http.is_empty() {
-            out.push_str(&format!("\nHTTP 免逐次确认：{}", self.http.join("、")));
+            out.push_str(&format!("\nHTTP 免逐次确认：{}", list(&self.http)));
         }
         out
     }
@@ -981,7 +988,7 @@ impl DynamicRunner {
             if spec.enabled && !self.disk_plugin_trusted(&spec) {
                 untrusted.push(spec);
             } else {
-                self.boot_one(&spec).await;
+                with_exec_ctx_async(page.clone(), self.boot_one(&spec)).await;
             }
         }
         for spec in untrusted {
@@ -1012,7 +1019,7 @@ impl DynamicRunner {
                         continue;
                     }
                 }
-                self.boot_one(&spec).await;
+                with_exec_ctx_async(page.clone(), self.boot_one(&spec)).await;
                 if replaces_bundled && !self.loaded_from(&spec.id, &spec.path) {
                     // 项目那份没装上：别让这项策略空着。
                     self.boot_bundled_id(&spec.id).await;
@@ -1044,11 +1051,10 @@ impl DynamicRunner {
         let summary = format!(
             "加载项目自带的插件 {}（{}）：以宿主权限运行它的代码，对所有会话生效。这个项目的插件还没确认过，或者文件改过了。{}",
             spec.id,
-            spec.path.display(),
+            one_line(&spec.path.display().to_string()),
             DiskGrants::of(spec).describe()
         );
         let tool = format!("cordis_plugin {}", spec.id);
-        let summary = crate::host::hooks_bridge::trust::one_line(&summary);
         let answer = crate::host::project_trust::ask_trust(page, &tool, &summary).await;
         if answer.is_none() {
             // 没人理就翻篇了：下次打开这个项目再问。

@@ -321,9 +321,7 @@ fn dynamic_text(value: &Dynamic) -> String {
 
 /// Rhai 是同步的，这里和 `host.call_tool` 用同一套桥（[`super::wait::block`]）。
 ///
-/// 确认框弹在**发起这次调用的那一页**（脚本跑在工具体里时，那一页已经挂在
-/// 当前线程上）。插件 fiber 挂在根上，拿根的权限队列会把框弹到第 1 页——GUI
-/// 里那一页多半没人看，请求就一直挂着。不在任何一轮里（面板、斜杠）才退回根。
+/// 确认框弹在哪一页见 [`super::rhai_host::page_in_charge`]。
 fn run_blocking(
     ctx: &Context,
     plugin_id: &str,
@@ -331,7 +329,7 @@ fn run_blocking(
     params: &WebFetchParams,
     spec: RequestSpec,
 ) -> Result<Map, String> {
-    let page = crate::tools::registry::exec_ctx().unwrap_or_else(|| ctx.clone());
+    let page = super::rhai_host::page_in_charge(ctx);
     // 请求自己的 `timeout_secs` 由 HTTP 客户端管；这里管「在钩子里一共等多久」和停止。
     super::wait::block(
         &page,

@@ -894,7 +894,7 @@ agent 一轮里改了哪些文件，不管用的是编辑工具、命令、插�
 | `turn/changes/revert { threadId, turnId }` | 只认受信连接。撤销这一轮：`{ restored, conflicts: [{ path, reason }], changes }` |
 | 推送 `turn/changes/updated { turnId, changes }` | 这一轮又改了 / 撤销了；只推不记，`seq` 为 0 |
 | `turn/cards/list { threadId }` | 插件挂在各轮回答下面的卡片 `{ turns: [{ turnId, cards }] }`（见 `docs/PLUGIN-VIEWS.md`「回答下面的卡片」） |
-| `turn/cards/action { threadId, cardId, action }` | 只认受信连接。点卡片上的按钮：在那一页上跑插件的回调，`{ toast }` |
+| `turn/cards/action { threadId, cardId, action }` | 只认受信连接。点卡片上的按钮：在那一页上跑插件的回调，`{ toast }`。不占着连接跑：回调里要用户点头时，`permission/resolve` 照样进得来 |
 | 推送 `turn/cards/updated { turnId, cards }` | 这一轮的卡片变了（发了、改了、摘了、插件停了）；整轮换掉，只推不记 |
 
 - `Changes`：`turnId`、`files`、`added`、`removed`、`reverted`、`git`、`omitted`。
@@ -1140,11 +1140,12 @@ agent 一轮里改了哪些文件，不管用的是编辑工具、命令、插�
 
 插件（Rhai `host.register_slot`）登记的面板，不分端：正文是文本，动作是按钮。
 
-- `surface/list {}` → `{ surfaces: [{ id, title, hud, web }] }`。
+- `surface/list {}` → `{ surfaces: [{ id, title, hud, web, app }] }`。`app` = 它是 Dock App，网页走 `app/*`（见下）。
 - `surface/get { id }` → `{ surface: { id, title, body, view, actions: [{ id, label }], web } }`：
   - `view`：插件给了视图树就是规范化的 dock.view.1（`docs/PLUGIN-VIEWS.md`），否则 `null`；
   - 有视图时 `body` 是视图的纯文本降级，不再跑插件的 `render()`；
   画正文要跑插件脚本、正文可能带本机信息，只给受信连接。
+- `surface/get`、`surface/action` 跑的是插件脚本，不占着连接（同上）：回包和 `surface/changed` 谁先到不一定。
 - `surface/action { id, action }` → `{ closed, surface }`：
   - 只认面板声明过的动作或视图里的按钮 / 列表行动作，否则 `invalid_params`；
   - 动作会跑插件脚本，只给受信连接（`forbidden`，同设置页）；
@@ -1153,6 +1154,25 @@ agent 一轮里改了哪些文件，不管用的是编辑工具、命令、插�
   - GUI 放进沙箱 iframe（不同源、不许联网），只经窄桥读会话数据（`docs/PLUGIN-VIEWS.md` web 面板）；
   - 插件写的代码，只给受信连接；没有 web 界面的面板回 `unavailable`，没有这个面板回 `not_found`。
 - 推送 `surface/changed { id }`：连接级。增删、被操作、插件 `host.slot_changed` 时到。
+
+### Dock App（能力 `dockApps`，`handlers/app.rs`）
+
+插件自己的网页界面（Rhai `host.register_app`，[docs/DOCK-APP.md](../../docs/DOCK-APP.md)）。桌面端可能连着远程的 Dock，
+网页要的一切都走这条连接。都只给受信连接。
+
+- `app/files { id }` → `{ entry, files: [{ path, size, hash, mime }] }`：网页目录的清单，`hash` 没变就不用再取。
+- `app/read { id, path, offset?, length? }` → `{ data, eof }`：base64，默认一块 256 KB，最多 1 MB。
+- `app/call { id, name, args?, threadId?, clicked? }` → `{ result }`：替 `threadId` 那个会话跑，脚本里的工具照样过那一页的权限门。
+  - `threadId` 那个会话关着就先打开，没有这个会话报 `not_found`，不会换到别的会话里跑；
+    不带就按插件最近打过交道的那一页算（独立窗里没有会话）。
+  - `clicked: false`：网页自己调的（打开时、定时），里面的 `host.followup` 照样 5 秒最多叫醒一次；不带当成用户点的。
+  - 错误码：`app_error`（插件抛的，`message` 是原话）、`no_function`、`too_large`（参数或结果超过 1 MB）、
+    `busy`（排满了）、`not_found`。
+  - 一个 App 同时最多跑 8 次，多的排队，最多排 64 次。
+- `app/watch { id, on }`：这条连接要不要收这个 App 的推送；断开自动取消。
+- 推送 `app/events { id, events: [{ name, data }], dropped }`：只给 `app/watch` 过的连接，攒 100 毫秒一批；
+  攒太多丢最早的，`dropped` 是丢了几条。
+- 推送 `app/open { id, threadId }`：插件请桌面端打开它，正看着那个会话的窗口认领。
 
 ### 插件状态项（能力 `statusItems`，`handlers/status.rs`）
 

@@ -2,10 +2,11 @@
 // 经典界面和 Spatial 共用这一份：谁的栏、多宽、开着哪些由外面定（panes.ts），这里只管画。
 // 面板里调的是前台网关：Spatial 开别的主机上的会话的面板前先把前台切过去。
 
-import { useState, type ReactNode } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import { PanelRight } from "lucide-react";
 import type { SessionSummary } from "../model";
-import { useSubagents } from "../dock/store";
+import type { DockClient } from "../dock/client";
+import { useDockClient, useSubagents } from "../dock/store";
 import { panelFor } from "../features/registry";
 import type { PathTarget } from "./markdown/pathLink";
 import { BrowserPanel } from "./BrowserPanel";
@@ -57,6 +58,8 @@ export function SidePanels({
   /** 正在拖出窗口的那一栏（描蓝 + 提示）。 */
   const [popping, setPopping] = useState<SidePanel | null>(null);
   const sessionId = session?.id ?? null;
+  const client = useDockClient();
+  const meta = useCallback((kind: SidePanel) => panelMeta(kind, client), [client]);
   const subagents = useSubagents(sessionId);
   const subagentsRunning = subagents.order.filter((id) => subagents.byId[id].info.status === "running").length;
   const badge = (kind: SidePanel) => (kind === "subagents" ? subagentsRunning : 0);
@@ -104,7 +107,7 @@ export function SidePanels({
       <SideTabs
         kinds={panes.kinds}
         active={active}
-        meta={panelMeta}
+        meta={meta}
         badge={badge}
         hovered={hovered}
         onHover={setHovered}
@@ -127,11 +130,11 @@ export function SidePanels({
         onHover={setHovered}
         // 每个面板各包一层：一个面板抛错只换掉那一页（还能关），不连累对话区和别的面板。
         render={(kind) => (
-          <ErrorBoundary label={panelMeta(kind).label} resetKey={`${kind}\n${sessionId ?? ""}`} onClose={() => onClose(kind)}>
+          <ErrorBoundary label={meta(kind).label} resetKey={`${kind}\n${sessionId ?? ""}`} onClose={() => onClose(kind)}>
             {body(kind)}
           </ErrorBoundary>
         )}
-        meta={panelMeta}
+        meta={meta}
         badge={badge}
         overlay={(kind) => (popping === kind ? <PoppingOverlay /> : null)}
         onFront={onFront}
@@ -140,12 +143,12 @@ export function SidePanels({
   );
 }
 
-/** 标签行上的名字和图标：内置面板查 PANELS，功能面板查它登记的 label / icon。 */
-function panelMeta(kind: SidePanel): SideTabMeta {
+/** 标签行上的名字和图标：内置面板查 PANELS，功能面板查它登记的 label / icon（插件面板的名字各台 Dock 不同）。 */
+function panelMeta(kind: SidePanel, client: DockClient): SideTabMeta {
   const builtin = PANELS.find((p) => p.kind === kind);
   if (builtin) return { label: builtin.label, icon: builtin.icon };
   const feature = panelFor(kind);
-  const label = typeof feature?.label === "function" ? feature.label(kind) : feature?.label;
+  const label = typeof feature?.label === "function" ? feature.label(kind, client) : feature?.label;
   return { label: label || kind.split(":")[0], icon: feature?.icon ?? PanelRight };
 }
 

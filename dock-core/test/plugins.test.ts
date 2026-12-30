@@ -109,9 +109,10 @@ test('面板底部按钮：根 stack 的最后一行全是按钮才固定到底�
 });
 
 test('插件面板：列表、单个面板、动作结果', () => {
-  assert.deepEqual(parseSurfaceList({ surfaces: [{ id: 'memo', title: '便签', hud: true }, { id: 'traj', title: '轨迹', web: true }, { title: '没 id' }] }), [
-    { id: 'memo', title: '便签', hud: true, web: false },
-    { id: 'traj', title: '轨迹', hud: false, web: true },
+  assert.deepEqual(parseSurfaceList({ surfaces: [{ id: 'memo', title: '便签', hud: true }, { id: 'traj', title: '轨迹', web: true }, { id: 'board', title: '看板', app: true }, { title: '没 id' }] }), [
+    { id: 'memo', title: '便签', hud: true, web: false, app: false },
+    { id: 'traj', title: '轨迹', hud: false, web: true, app: false },
+    { id: 'board', title: '看板', hud: false, web: false, app: true },
   ]);
   assert.equal(parseSurfaceWeb({ html: '<p>x</p>' }), '<p>x</p>');
   assert.equal(parseSurfaceWeb({}), null);

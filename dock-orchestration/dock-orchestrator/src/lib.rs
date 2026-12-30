@@ -271,7 +271,11 @@ impl Orchestrator {
                 let totals = sessions.ledger().totals;
                 Some(SessionInfo {
                     identity: sessions.identity().to_string(),
-                    title: sessions.live_title().unwrap_or_default(),
+                    // 和侧栏一样：没起过名字的用第一句话。
+                    title: sessions
+                        .live_title()
+                        .or_else(|| dock_spine::first_user_title(&sessions.events()))
+                        .unwrap_or_default(),
                     parent: lineage.as_ref().map(|l| l.parent.clone()),
                     root: lineage
                         .as_ref()

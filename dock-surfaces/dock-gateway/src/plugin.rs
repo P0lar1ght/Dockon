@@ -136,6 +136,7 @@ pub fn features() -> Vec<Plugin> {
         crate::handlers::schedule::gateway_schedule(),
         crate::handlers::side_chat::gateway_side_chat(),
         crate::handlers::surface::gateway_surfaces(),
+        crate::handlers::app::gateway_apps(),
         crate::handlers::status::gateway_status(),
         crate::handlers::tool_view::gateway_tool_views(),
         crate::handlers::plugin_settings::gateway_plugin_settings(),

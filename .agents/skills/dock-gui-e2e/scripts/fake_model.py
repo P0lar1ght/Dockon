@@ -78,6 +78,24 @@ def call_of(arg, offered):
     return "use_tool", {"tool_name": name, "tool_input": args}
 
 
+SEEN = set()
+
+
+def usage_of(body, said):
+    """估的用量：约 4 个字符一个 token；开头和以前某次请求一模一样的那一段算命中缓存。"""
+    prompt = cached = 0
+    head, hit = hashlib.sha256(), True
+    for part in [body.get("tools") or [], *body.get("messages", [])]:
+        raw = json.dumps(part, ensure_ascii=False)
+        head.update(raw.encode())
+        prompt += len(raw) // 4 + 1
+        hit = hit and head.hexdigest() in SEEN
+        cached = prompt if hit else cached
+        SEEN.add(head.hexdigest())
+    return {"prompt_tokens": prompt, "completion_tokens": said // 4 + 1, "total_tokens": prompt + said // 4 + 1,
+            "prompt_tokens_details": {"cached_tokens": cached}}
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -138,11 +156,15 @@ class Handler(BaseHTTPRequestHandler):
                     time.sleep(pace)
                 finish = "tool_calls"
         self.chunk({}, finish)
+        said = sum(len(arg) for kind, arg in todo if kind in ("SAY", "THINK", "CALL"))
+        self.send({"choices": [], "usage": usage_of(body, said)})
         self.wfile.write(b"data: [DONE]\n\n")
 
     def chunk(self, delta, finish=None):
-        event = {"id": "fake", "object": "chat.completion.chunk", "model": "fake",
-                 "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+        self.send({"choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
+
+    def send(self, body):
+        event = {"id": "fake", "object": "chat.completion.chunk", "model": "fake", **body}
         self.wfile.write(b"data: " + json.dumps(event, ensure_ascii=False).encode() + b"\n\n")
         self.wfile.flush()
 

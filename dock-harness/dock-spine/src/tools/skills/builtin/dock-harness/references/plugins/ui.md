@@ -23,6 +23,8 @@ host.register_slash(#{ command: "memo", kind: "slot", text: "memo", description:
 
 ## 面板 `host.register_slot` — `inject: "tui.slots"`
 
+画几行字、几个按钮用它，终端和桌面端都能看。要图表、拖拽、自己排版就写网页，见 `app.md`。
+
 ```rhai
 host.register_slot(#{
     id: "memo",                    // 1–32 字符，a-z 开头，之后 a-z0-9_-
@@ -45,10 +47,25 @@ host.register_slot(#{
 ### 视图树 `view`
 
 有 `view` 时终端和 GUI 都画它，不画 `render()`。返回 `()` 表示这次用 `render()`。
-节点类型：`text` / `markdown` / `kv` / `table` / `list` / `badge` / `progress` /
-`button` / `link` / `section` / `row` / `stack` / `empty` 等，完整字段见仓库
-`docs/PLUGIN-VIEWS.md`（dock.view.1）。`button` 的 `action` 会调 `on_key(action)`，
-终端里用数字键 1–9。
+面板、工具卡、`host.card` 用的是同一种树，每个节点是 `#{ type, … }`：
+
+| `type` | 字段（带 `?` 的可省） |
+| --- | --- |
+| `stack` / `row` | `children`；`gap?` = `s` `m` `l` / `align?` = `start` `between` |
+| `section` | `title`、`children`、`collapsed?` |
+| `text` | `text`、`tone?`、`weight?` = `bold`、`size?` = `s` `m` `l` |
+| `markdown` / `code` | `text`；`code` 可带 `lang?` |
+| `kv` | `items: [#{ label, value, tone? }]` |
+| `table` | `columns: ["…"]`、`rows: [["…"]]`，格子都是字符串 |
+| `list` | `items: [#{ title, subtitle?, badge?: #{ text, tone }, action? }]`，`action` = 点这一行 |
+| `badge` / `progress` | `text`、`tone` / `value?`（0–1，省了就是转圈）、`label?` |
+| `button` | `label`、`action`、`style?` = `primary` `secondary` `danger` |
+| `link` / `divider` | `label`、`url`（http / https / mailto）/ 无 |
+| `empty` | `title`、`text?`、`action?`、`label?` |
+
+- `tone`：`default` `muted` `accent` `success` `warning` `danger`。
+- 点按钮、点列表行都调 `on_key(action)`；终端里用数字键 1–9。根是 `stack` 且最后一行全是按钮时，按钮固定在面板底部。
+- 最多 8 层、500 个节点（`kv` / `table` / `list` 的每一条也算一个），一段字最长 20000。
 
 ```rhai
 view: || #{ type: "stack", children: [
@@ -80,11 +97,13 @@ let limit = host.setting("limit");
 ```
 
 - GUI 设置页和终端 `/cordis set <插件 id> <key> <值>` 按它生成表单并校验。
-- `type`：`string` `text` `number`（`min` `max`）`boolean` `select`（`options`）`secret`。
+- `type`：`string` `text`（多行）`number`（`min` `max`）`boolean` `select`（`options`）`secret`。
+  每个字段都能带 `description`：写在输入框下面的一句说明。
+- 试某个值不用改 `default`：`check.sh plugin <目录> --set limit=20 --call …`，只在这次检查里生效。
 - `default` 是 Rhai 关键字，**要加引号**写成 `"default"`。
 - `secret` 字段存进 `secrets.json`、键名是 `key`，用 `host.secret(key)` 读，`host.setting` 读不到。
 - `host.setting(key)`：已存的值 → 否则 `default` → 否则 `()`。
-- 每个插件一张卡。
+- 每个插件一张卡。脚本和网页都改不了它的值：要在自己的网页上能改，就只用 `host.save` 存，不再登记设置卡。
 
 ## 状态栏 `host.set_status` — `inject: "status.items"`
 
@@ -99,7 +118,7 @@ host.clear_status("memo-count");
   所有会话看，写 `scope: "all"`——它会盖掉之前各会话自己的。
 - `clear_status` 同理：在回合里只去掉那个会话看到的那份。
 - `tone`：`default` `muted` `accent` `success` `warning` `danger`。
-- `surface`：点击时打开的面板 id。`tooltip` 可选。
+- `surface`：点击时打开的面板 id；有网页界面的写插件 id。`tooltip` 可选。
 - `text` 要短，客户端只截断不改写。
 - 桌面端平时把它写在右侧工具面板那个插件的那一行上；只有 `warning` / `danger` 才出现在输入框里，
   要人马上看一眼的才用这两种。「还没查过」这类用 `muted`，或者干脆不登记。
@@ -131,6 +150,9 @@ host.remove_card("tests");
 
 - GUI 画在那一轮回答下面；终端在发的时候记一条通知（只给人看，跟着会话落盘）。
 - 卡片只在内存里：页关了、Dock 重启就没了。插件停了 / 换版了卡片留着，按钮失效。
-- 只能挂在主会话页：在钩子、工具里调，或者之前已经有一轮跑过（定时器里用的是最近那一页）。
+  `update_card` 没写的字段留着旧的，要去掉 `view` 写 `view: ()`。更新、删除一张已经不在的会抛错：包一层 `try`。
+  再 `host.card` 同一个 id，只有在同一轮里才是更新；换了一轮就是新的一张，旧的还停在原来的样子。
+- 只能挂在主会话页，而且用户得说过话（没说过抛 `这一页还没有用户消息…`）：在钩子、工具里调，或者之前已经有一轮
+  跑过（定时器里用的是最近那一页）。
 - 一页最多 50 张，多了丢最早的。
 

@@ -549,6 +549,12 @@ const TurnView = memo(function TurnView({
   let trailing: TurnItem[] = [];
   let afterReply = work.length;
   while (afterReply > 0 && work[afterReply - 1].kind === "systemReminder") afterReply--;
+  // 说完了才来要批准的不是这一轮的命令（插件的网页、定时器、后台子代理）：批准记录同样不算回复之后的过程。
+  if (work[afterReply - 1]?.kind === "permission") {
+    let end = afterReply;
+    while (end > 0 && (work[end - 1].kind === "permission" || work[end - 1].kind === "systemReminder")) end--;
+    if (work[end - 1]?.kind === "text") afterReply = end;
+  }
   if (afterReply < work.length && work.slice(0, afterReply).some((i) => i.kind === "text")) {
     trailing = work.splice(afterReply);
     if (stage || !done) {
@@ -579,6 +585,8 @@ const TurnView = memo(function TurnView({
   const artifacts = work.slice(0, cut).filter((i) => (done ? isOutcome(i) : isPinned(i)));
   // 空闲时手动压缩单独成一轮，里面只有压缩标记（或一张侧边聊天笔记）：不配「用时」行。
   const onlyCompaction = users.length === 0 && all.length > 0 && work.every((i) => i.kind === "compaction");
+  // 闲着时插件来要批准：单独成一轮，里面只有批准记录。收成一行，不配「用时」，也不摊开占地方。
+  const onlyAsked = users.length === 0 && work.length > 0 && !turnHasActivity(turn) && !onlyCompaction;
   const reply = work.slice(cut);
   const turnFooters = useTurnFooters();
   const replyText = reply
@@ -606,7 +614,7 @@ const TurnView = memo(function TurnView({
           <UserBubble key={u.id} item={u} turnId={turn.id} confirmRewind={!last || work.length > 0} />
         ))}
         <Items items={incoming} />
-        {done && turn.endedAt && !onlyCompaction && (
+        {(onlyAsked || (done && turn.endedAt && turn.items.length > 0 && !onlyCompaction)) && (
           <div className="relative flex flex-col">
             <button
               type="button"
@@ -614,7 +622,7 @@ const TurnView = memo(function TurnView({
               onClick={() => setOpen((o) => !o)}
               className="enter-fade group flex items-center gap-1 border-b border-line pb-2 pt-1 text-left text-[14px] text-ink-4 enabled:hover:text-ink-2"
             >
-              用时 {formatElapsed(turn.endedAt - turn.startedAt)}
+              {onlyAsked ? `处理了 ${work.length} 个请求` : `用时 ${formatElapsed((turn.endedAt ?? 0) - turn.startedAt)}`}
               {turn.steered ? <span> · 收到插话，接着往下</span> : END_NOTE[turn.status] && <span>{END_NOTE[turn.status]}</span>}
               {process.length > 0 && <ChevronRight size={15} className="rotate-open" data-open={open} />}
             </button>
@@ -626,7 +634,7 @@ const TurnView = memo(function TurnView({
           </div>
         )}
         {process.length > 0 && (
-          <div className="fold" data-open={!done || open} aria-hidden={done && !open}>
+          <div className="fold" data-open={(!done && !onlyAsked) || open} aria-hidden={(done || onlyAsked) && !open}>
             <div>
               <div className="flex flex-col gap-2 pb-1">
                 {processMounted && (
@@ -685,7 +693,7 @@ const TurnView = memo(function TurnView({
             </div>
           </div>
         )}
-        {turn.status === "completed" && work.length === 0 && notes.length === 0 && incoming.length === 0 && (
+        {turn.status === "completed" && turn.items.length > 0 && work.length === 0 && notes.length === 0 && incoming.length === 0 && (
           <div className="enter-fade text-[13px] text-ink-4">这一轮没有回复。</div>
         )}
       </div>

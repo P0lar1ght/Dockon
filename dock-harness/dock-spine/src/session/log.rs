@@ -456,7 +456,7 @@ pub struct LlmFinished {
     pub model: String,
     /// 上游没报用量时为 `None`。
     pub usage: Option<CallUsage>,
-    /// 这一轮开始到这次采样收尾的毫秒数。
+    /// 这次采样花的毫秒数：从开始请求（[`Sessions::begin_llm`]）到收尾。
     pub elapsed_ms: Option<u64>,
     /// 上游报的或按单价估的费用（USD ticks，1e10 = 1 美元）。
     pub cost_usd_ticks: Option<i64>,

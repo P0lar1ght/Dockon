@@ -23,6 +23,7 @@ import { createContext, useContext, useSyncExternalStore, type ComponentType, ty
 import type { LucideIcon } from "lucide-react";
 import type { DiffFile, ToolStatus, TurnChanges } from "dock-core";
 import type { ComposerSettings, ImageInput, SessionSummary } from "../model";
+import type { DockClient } from "../dock/client";
 import type { DockStore, SendMode } from "../dock/store";
 import type { PathTarget } from "../components/markdown/pathLink";
 import type { MediaItem, MediaLayout } from "../components/markdown/media";
@@ -198,7 +199,7 @@ interface PanelEntry {
   /** 同前缀只留一页：再开一个同前缀的 kind 就换掉原来那页（面板自己有切换）。 */
   single?: boolean;
   /** 压在下面时页边上的名字和图标（面板叠放，见 components/PanelStack.tsx）。 */
-  label?: string | ((kind: string) => string);
+  label?: string | ((kind: string, client: DockClient) => string);
   icon?: LucideIcon;
 }
 
@@ -367,6 +368,24 @@ export function registerPluginSettingsPanel(Panel: ComponentType<{ pluginId: str
 }
 
 export const pluginSettingsPanelEntry = () => pluginSettingsPanel;
+
+/** 插件页里的「界面」：这颗插件在桌面端画出来的样子（Dock App 的网页、面板）。 */
+export interface PluginInterfaceEntry {
+  /** 现在有界面的插件 id；还没问到是 `null`。是 hook，宿主每次都调（登记在启动时就定了）。 */
+  useIds: () => ReadonlySet<string> | null;
+  /** `threadId`：主窗口正在看的会话。 */
+  View: ComponentType<{ pluginId: string; threadId: string | null }>;
+  /** 在会话右侧打开它时的面板 kind。 */
+  kindOf: (pluginId: string) => string;
+}
+
+let pluginInterface: PluginInterfaceEntry | null = null;
+
+export function registerPluginInterface(entry: PluginInterfaceEntry) {
+  pluginInterface = entry;
+}
+
+export const pluginInterfaceEntry = () => pluginInterface;
 
 // ---- 轮次脚注 ----
 

@@ -409,9 +409,12 @@ fn apply_cmd(
             };
             if send_now {
                 queue.push_front(next);
-                // 先 cancel（cancel_all 会关掉 spawn admission），再重开，
-                // 这一轮才有 spawn 面 —— 顺序反了会让本轮一直 spawn_blocked。
-                request_cancel(ctx);
+                // 闲着的时候没有哪一轮要停：后台跑着的子代理是之前派的活，用户说句话不该把它们停掉。
+                if busy {
+                    // 先 cancel（cancel_all 会关掉 spawn admission），再重开，
+                    // 这一轮才有 spawn 面 —— 顺序反了会让本轮一直 spawn_blocked。
+                    request_cancel(ctx);
+                }
                 open_subagent_admission(ctx);
             } else {
                 open_subagent_admission(ctx);

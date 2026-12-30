@@ -2,6 +2,7 @@ export * from './events.ts';
 export * from './thread.ts';
 export * from './subagents.ts';
 export * from './plugins.ts';
+export * from './apps.ts';
 export * from './pluginSettings.ts';
 export * from './mcpApps.ts';
 export * from './toolInput.ts';

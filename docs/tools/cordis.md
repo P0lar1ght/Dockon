@@ -65,7 +65,8 @@ reload 回执会提醒。
 - 不带参数：这个会话的两个插件根，以及每个插件的状态（`running` / `running (last reload
   failed)` / `failed` / `disabled` / `shadowed` / `not loaded`）和第一行错误。
 - `plugin: "<id>"`：目录、开关、正在跑的那一版（Package / Run id）和它登记了什么、
-  在等哪些依赖、声明的 HTTP host、最近的错误、被盖住的同名目录、`plugin.toml` 警告。
+  在等哪些依赖、声明的 HTTP host、最近的错误、被盖住的同名目录、`plugin.toml` 警告；面板和
+  状态项此刻的内容、最近 20 行日志（`host.log` / `print`、网页调函数成没成）：模型看不到屏幕，靠它验证。
   不回源码（就在目录里，用 `read_file`）。
 - `what`：`plugins` / `services`（脚本够得着的 `tools` / `slash` / `tui.slots` + 活着的
   bag，与只是挂着的名字分两段）/ `tools` / `builtins`（Rhai host API 签名）/ `events`
@@ -103,14 +104,16 @@ MCP 要等模型来调；插件包在模型外面，每一次调用、每一轮�
 | 驱动别的会话（多会话原语） | `host.session_start(spec)` / `session_send(id, text)` / `session_list()` / `session_stop(id[, tree])` / `session_max_running(n)` | 机制在 `dock-orchestration/dock-orchestrator`（`"orchestrator"`，`dock-cli` 挂；绑定经 spine 的 `"rhaiExtensions"` 扩展点登记）。起平级独立会话（来源 `by: plugin` + 插件 id，过 `session/spawn`；fork 冻结来源的请求头；不弹用户确认，信任边界在插件安装）；经这里起的会话同时在跑有上限（默认 4），满了先开页、第一条排着，`session/turn-end` 腾出名额再送；`send` 是排队（`submit(_, false)`），不打断；`stop` 停这一轮、丢掉排着的、`tree` 顺着来源连带停；`tokens` 只报不管。只认开着的会话，所有插件都能用 |
 | 插件 goal（平台自己的目标流程） | `host.on("agent/step-start")` + `host.on("agent/turn-end")` + `host.goal_claim([目标])` / `goal_release` | 只靠循环的环节就够：一轮开头提醒目标，想收尾时问平台、没过返回意见让循环同一轮里接着跑。`goal_claim` 占住那一页（会话 id 或页身份，默认这一页）：占着时内置 `/goal`、网关 `turn/start` 的 goal 意图和 `environment/goal/set` 都拒绝（`goal_conflict`），内置目标在跑时也占不了；插件停了自动放开，重启时从落盘状态重新占。样例见 `dock-cli/tests/fixtures/platform-goal/` |
 | 给 `host` 加函数（spine 之外的 crate） | `RhaiExtensions::add(RhaiExtension { register, builtins })` | `"rhaiExtensions"`（`tools/dynamic_runner/extend.rs`，`install_core` 挂）：扩展方登记 `engine.register_fn("name", \|host: &mut RhaiHost, ..\| ..)`，跑插件时注册进引擎；`RhaiHost` 给 `plugin_id` / `plugin_ctx` / `page`（替哪一页跑）/ `own_disposable`。说明并进 `cordis_inspect builtins` |
-| 主动找 agent | `host.followup(text)` / `host.followup(identity, text)` | 进那一页的信箱（`ParentNotice::Plugin`，同后台任务跑完通知）：在跑就下一步带上，闲着的主会话页叫醒开一轮；一页 5 秒内最多叫醒一次。默认送给「这段代码在替谁跑」的那一页：发起调用的页（工具、钩子、卡片按钮）→ 正在处理的 `session/entry` 那一页 → 最近一次跑过钩子的页（定时器）。指定 `identity` 也只能落在那一页的会话树里（它自己和它派出的子代理，顺着 `parent` 认），别的会话、认不得的 id 报错——插件是进程级装的，不能往同一进程里别的会话塞话 |
-| 定时器 | `host.every(秒, f)` / `host.after(秒, f)` | `every` ≥5 秒、`after` ≥1 秒，都支持小数秒且 ≤2592000 秒（30 天）；超限返回脚本错误，不占名额；一次运行最多 16 个，随运行取消 |
+| 主动找 agent | `host.followup(text)` / `host.followup(identity, text)` | 进那一页的信箱（`ParentNotice::Plugin`，同后台任务跑完通知）：在跑就下一步带上，闲着的主会话页叫醒开一轮；一页 5 秒内最多叫醒一次，用户点出来的（在网页上点了之后调的函数、卡片和面板按钮，`CLICKED`）不受限。默认送给「这段代码在替谁跑」的那一页：发起调用的页（工具、钩子、卡片按钮）→ 正在处理的 `session/entry` 那一页 → 最近一次跑过钩子的页（定时器）。指定 `identity` 也只能落在那一页的会话树里（它自己和它派出的子代理，顺着 `parent` 认），别的会话、认不得的 id 报错——插件是进程级装的，不能往同一进程里别的会话塞话 |
+| 定时器 | `host.every(秒, f)` / `host.after(秒, f)` | `every` ≥5 秒、`after` ≥1 秒，都支持小数秒且 ≤2592000 秒（30 天）；超限返回脚本错误，不占名额；一次运行同时最多 16 个，`after` 跑完就让出名额，随运行取消。`dock check plugin` 里不排时间，`--tick` 才各跑一次（`Trial::run_timers`） |
 | 问模型一句 | `host.llm(prompt)` / `host.llm(#{ system, prompt })` | 这一页的模型，不带工具，不进会话日志、不计入 `/usage`，阻塞调用方 |
-| 小存储 | `host.load` / `host.save` / `host.forget` | `$DOCK_HOME/plugin-state/<id>-<目录指纹>.json`，≤1 MiB，跨 reload 和重启 |
+| 小存储 | `host.load` / `host.save` / `host.forget` | `$DOCK_HOME/plugin-state/<id>-<目录指纹>.json`，≤1 MiB，跨 reload 和重启；`dock check plugin` 里只读不写（`Trial`） |
 | 回答下面的卡片 | `host.card` / `update_card` / `remove_card` | named service `"turnCards"`，GUI `turn/cards/*`，见 [PLUGIN-VIEWS](../PLUGIN-VIEWS.md#回答下面的卡片) |
 
-脚本里的「当前页」：工具体、钩子里是发起这一步的那一页；定时器、卡片按钮这类不在任何一轮里
-的回调，用这颗插件最近打过交道的那一页（卡片按钮用卡片所在的那一页）。
+脚本里的「当前页」（跑命令的目录、确认弹在哪、`host.view` 读谁的）：工具体、钩子里是发起这一步的
+那一页；卡片按钮用卡片所在的那一页；定时器、面板按钮这类不在任何一轮里的回调，用这颗插件最近打过交道的
+那一页（`LastPage`）：先是装上它的那一页，之后跟着用户说话、调它的那一页走，项目插件只认自己项目的会话；
+手上一个都没有（在插件页打开的开关、打过交道的那个关掉了）时，用这个项目里开着的、最近有动静的那个（`open_here`）。
 
 技能 `dock-harness` 带三个行为插件例子，都有测试：`guard.rhai`（项目规约守门）、
 `done-check.rhai`（改了 `.rs` 没跑测试不许收尾 + 卡片）、`trim-output.rhai`（去 ANSI、裁头尾）。
@@ -145,9 +148,9 @@ MCP 要等模型来调；插件包在模型外面，每一次调用、每一轮�
 随二进制发，启动物化到 `$DOCK_HOME/bundled/skills/`，任何项目都能加载（`/dock`、`/dock-harness`）。
 写插件的部分在 `dock-harness/dock-spine/src/tools/skills/builtin/dock-harness/` 下：
 - `references/plugins.md`：选载体、插件目录、标准流程（含离线检查）、两颗工具、路由表、交付规矩。
-- `references/plugins/*.md`：package / host-api / ui / hooks / http / lifecycle / rhai-pitfalls / troubleshooting，按需 `read_file`。
-- `examples/plugins/`：`plugin.toml`、`ping.rhai`、`memo.rhai`、`api-tool.rhai` 和三个行为插件。
-- `scripts/check.sh plugin <目录> [--call …]`：调 `dock check plugin`，和 reload 同一条路离线编译、跑 `apply`、试调工具。
+- `references/plugins/*.md`：package / host-api / agents / ui / hooks / http / lifecycle / rhai-pitfalls / troubleshooting，按需 `read_file`。
+- `examples/plugins/`：`plugin.toml`、`ping.rhai`、`memo.rhai`、`api-tool.rhai`、三个行为插件，和带网页界面的 `app/`（`scaffold.py plugin <id> --app` 拷的就是它）。
+- `scripts/check.sh plugin <目录> [--set …] [--call …] [--api …] [--tick] [--action …]`：调 `dock check plugin`，和 reload 同一条路离线编译、跑 `apply`、试调工具和网页用的函数。
 加文件要登记进 `builtin.rs` 的 `BUILTIN_FILES`（`shipped_skills_conform_to_spec` 会查）。
 模型可见文字（工具描述、技能全部文件）只许点名活着的 `cordis_*` 工具、不许提退役的那几个：
 `every_cordis_name_in_model_text_is_a_live_tool` 守着。

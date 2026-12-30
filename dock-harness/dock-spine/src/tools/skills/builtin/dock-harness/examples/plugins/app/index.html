@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh">
+  <head>
+    <meta charset="utf-8" />
+    <title>读书清单</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header class="bar">
+      <h1>读书清单</h1>
+      <span id="count" class="muted"></span>
+      <form id="add" class="bar push">
+        <input id="title" placeholder="加一本，回车" aria-label="书名" />
+        <button class="primary">加上</button>
+      </form>
+    </header>
+    <p id="error" class="error" role="alert" hidden></p>
+    <div class="table"><table><tbody id="list"></tbody></table></div>
+    <p id="empty" class="empty" hidden>还没有书。在上面加一本，或者让 AI 加。</p>
+    <script type="module" src="main.js"></script>
+  </body>
+</html>

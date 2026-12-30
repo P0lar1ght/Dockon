@@ -180,7 +180,12 @@ export function reduceThread(state: ThreadState, event: DockEvent): ThreadState 
     return progress.status === 'completed' ? withLastCompaction(next, progress) : next;
   }
 
-  const nextState = withTurn({ ...state, seq }, event, (turn) => {
+  // 等用户处理的交互等到了那一轮结束之后（网页、定时器、后台子代理要的）：网关拿同一个 id 在新的一轮里
+  // 再报一次。挪过来，原来那一轮不留一条「未处理」。
+  const asked = event.method === 'permission/requested' ? event.requestId : event.method === 'interaction/requested' ? event.interactionId : event.method === 'elicit/requested' ? event.elicitId : null;
+  const base = asked === null ? state : withoutItem(state, asked);
+
+  const nextState = withTurn({ ...base, seq }, event, (turn) => {
     switch (event.method) {
       case 'turn/completed':
         return {
@@ -352,6 +357,15 @@ export function reduceThread(state: ThreadState, event: DockEvent): ThreadState 
     return { ...nextState, retryStatus: null };
   }
   return nextState;
+}
+
+function withoutItem(state: ThreadState, id: string): ThreadState {
+  let at = state.turns.length - 1;
+  while (at >= 0 && !state.turns[at].items.some((i) => i.id === id)) at--;
+  if (at < 0) return state;
+  const turns = [...state.turns];
+  turns[at] = { ...turns[at], items: turns[at].items.filter((i) => i.id !== id) };
+  return { ...state, turns };
 }
 
 /**
