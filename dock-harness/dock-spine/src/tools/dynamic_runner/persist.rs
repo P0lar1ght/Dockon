@@ -106,82 +106,60 @@ pub fn project_root(project: &Path) -> PathBuf {
 /// Dock 自带的插件（编译期嵌入，启动时物化到 `$DOCK_HOME/bundled/plugins/`），按用户级信任，
 /// 优先级最低：同 id 的用户级 / 项目级插件盖住它。
 ///
-/// harness 自己的策略都在这里（docs/HARNESS-POLICY.md）：系统提示怎么拼、规约 / 记忆 /
-/// 目录 / 名册 / MCP 工具清单怎么进对话、循环什么时候算卡住、分出 agent 时的工作区。Rust 只给机制和
-/// 视图（`host.view`）。
+/// 现在只有一颗：[`HARNESS`]。
 ///
 /// 开发时设 `DOCK_BUNDLED_DIR` 指向这份源码目录：同名文件盖住下面嵌入的副本，
 /// `cordis_plugin reload` 会重新物化再读，改 `.rhai` 不用重编。见 [`bundled_payload`]。
 pub(crate) const BUILTIN_FILES: &[(&str, &str)] = &[
     (
-        "system-prompt/plugin.toml",
-        include_str!("builtin/system-prompt/plugin.toml"),
+        "harness/plugin.toml",
+        include_str!("builtin/harness/plugin.toml"),
     ),
     (
-        "system-prompt/source.rhai",
-        include_str!("builtin/system-prompt/source.rhai"),
-    ),
-    (
-        "instructions/plugin.toml",
-        include_str!("builtin/instructions/plugin.toml"),
-    ),
-    (
-        "instructions/source.rhai",
-        include_str!("builtin/instructions/source.rhai"),
-    ),
-    (
-        "memory/plugin.toml",
-        include_str!("builtin/memory/plugin.toml"),
-    ),
-    (
-        "memory/source.rhai",
-        include_str!("builtin/memory/source.rhai"),
-    ),
-    ("chat/plugin.toml", include_str!("builtin/chat/plugin.toml")),
-    ("chat/source.rhai", include_str!("builtin/chat/source.rhai")),
-    (
-        "listings/plugin.toml",
-        include_str!("builtin/listings/plugin.toml"),
-    ),
-    (
-        "listings/source.rhai",
-        include_str!("builtin/listings/source.rhai"),
-    ),
-    (
-        "roster/plugin.toml",
-        include_str!("builtin/roster/plugin.toml"),
-    ),
-    (
-        "roster/source.rhai",
-        include_str!("builtin/roster/source.rhai"),
-    ),
-    ("mcp/plugin.toml", include_str!("builtin/mcp/plugin.toml")),
-    ("mcp/source.rhai", include_str!("builtin/mcp/source.rhai")),
-    (
-        "diagnostics/plugin.toml",
-        include_str!("builtin/diagnostics/plugin.toml"),
-    ),
-    (
-        "diagnostics/source.rhai",
-        include_str!("builtin/diagnostics/source.rhai"),
-    ),
-    (
-        "loop-guard/plugin.toml",
-        include_str!("builtin/loop-guard/plugin.toml"),
-    ),
-    (
-        "loop-guard/source.rhai",
-        include_str!("builtin/loop-guard/source.rhai"),
-    ),
-    (
-        "workspace/plugin.toml",
-        include_str!("builtin/workspace/plugin.toml"),
-    ),
-    (
-        "workspace/source.rhai",
-        include_str!("builtin/workspace/source.rhai"),
+        "harness/source.rhai",
+        include_str!("builtin/harness/source.rhai"),
     ),
 ];
+
+/// Dock 的默认行为都在这一颗自带插件里（docs/HARNESS-POLICY.md）：系统提示怎么拼，规约 / 记忆 /
+/// 目录 / 名册 / MCP 工具清单怎么进对话，改完代码报错，循环什么时候算卡住，分出 agent 时的工作区。
+/// Rust 只给机制和视图（`host.view`）。
+pub(crate) const HARNESS: &str = "harness";
+
+/// [`HARNESS`] 的各部分，也是它设置卡里开关的 key。0.4.0 里每一部分各是一颗自带插件，名字没变。
+const HARNESS_PARTS: &[&str] = &[
+    "system-prompt",
+    "instructions",
+    "memory",
+    "listings",
+    "roster",
+    "chat",
+    "mcp",
+    "diagnostics",
+    "loop-guard",
+    "workspace",
+];
+
+/// 从 0.4.0 升上来：旧的自带插件里停用过的、用户级有同名插件盖着的，把 [`HARNESS`] 里那一部分
+/// 关掉——不然停用的又冒出来，盖住的变成两份同时在跑。回旧目录能不能删了：删了就不再搬，所以
+/// 设置没写成时留着，下次再搬（它不在自带清单里，留着也不会被装上）。
+fn carry_over(id: &str, old: &Path) -> bool {
+    if !HARNESS_PARTS.contains(&id) {
+        return true;
+    }
+    let disabled = load_dir(old, id, PersistScope::User).is_ok_and(|spec| !spec.enabled);
+    // 读得起来的才算盖住，0.4.0 也是这么挑的：只剩一个 plugin.toml 的目录盖不住自带的。
+    let mine = persist_root(PersistScope::User).join(id);
+    let replaced = load_dir(&mine, id, PersistScope::User).is_ok();
+    if !disabled && !replaced {
+        return true;
+    }
+    let saved = crate::host::plugin_settings::turn_off(HARNESS, id);
+    if let Err(e) = &saved {
+        eprintln!("[cordis] 没能关掉 {HARNESS} 的 {id}：{e}");
+    }
+    saved.is_ok()
+}
 
 /// `dir` 是不是自带插件根（`$DOCK_HOME/bundled/plugins/`）下的一个插件目录。
 pub fn is_bundled_dir(dir: &Path) -> bool {
@@ -442,7 +420,7 @@ pub fn bundled_root() -> PathBuf {
                 let known = files
                     .iter()
                     .any(|(rel, _)| rel.split('/').next() == Some(name.as_str()));
-                if !known && entry.path().is_dir() {
+                if !known && entry.path().is_dir() && carry_over(&name, &entry.path()) {
                     let _ = std::fs::remove_dir_all(entry.path());
                 }
             }
@@ -933,13 +911,13 @@ impl DynamicRunner {
         }
     }
 
-    /// 先把自带策略那几个 id 装上：系统提示、规约、记忆、循环守卫……都是它们给的
+    /// 先把自带插件装上：系统提示、规约、记忆、循环守卫……都是 [`HARNESS`] 给的
     /// （docs/HARNESS-POLICY.md），要在第一轮之前就位——[`Self::boot_disk`] 在后台跑。
     /// 装的是每个 id 的**赢家**：自带那份，或盖住它的同名用户级插件 / 已确认过的项目级
     /// 插件（先装了自带的，盖住它的那份就装不上了：同名已装的会跳过）。没确认过的项目级
-    /// 同名插件留给 [`Self::boot_disk`] 去问；问之前这个 id 没有策略在跑。
+    /// 同名插件留给 [`Self::boot_disk`] 去问；问之前跑的是自带那份。
     ///
-    /// 自带插件 `inject: []`、只挂钩子，装起来是毫秒级。
+    /// 自带插件只挂钩子和一张设置卡，装起来是毫秒级。
     pub async fn boot_bundled(&self) {
         let roots = plugin_roots();
         for id in bundled_ids() {
@@ -1552,7 +1530,7 @@ impl DynamicRunner {
             self.inner.lock().unwrap().registry.delete(&id);
         }
         std::fs::remove_dir_all(dir).map_err(|e| format!("删除 {} 失败：{e}", dir.display()))?;
-        // 删的是盖住自带策略的那份：把自带的装回来，这项策略不能一直缺到下次重启。
+        // 删的是盖住自带的那份：把自带的装回来，不能一直缺到下次重启。
         if ours && is_bundled_id(&id) {
             self.boot_bundled_id(&id).await;
         }
@@ -1871,47 +1849,53 @@ mod tests {
         let _env = dock_base::test_env::scoped()
             .set("DOCK_HOME", home.path())
             .set("DOCK_BUNDLED_DIR", dev.path());
-        write(dev.path(), "memory/plugin.toml", "enabled = true\n");
-        write(dev.path(), "memory/source.rhai", "DEV-COPY-1");
+        write(dev.path(), "harness/plugin.toml", "enabled = true\n");
+        write(dev.path(), "harness/source.rhai", "DEV-COPY-1");
         write(dev.path(), "devhook/plugin.toml", "name = \"devhook\"\n");
         write(dev.path(), "devhook/source.rhai", "DEV-HOOK");
         // 非法目录名、符号链接文件都不进物化结果。
         write(dev.path(), "NotAPlugin/source.rhai", "NO");
-        let link = dev.path().join("memory/linked.rhai");
-        std::os::unix::fs::symlink(dev.path().join("memory/source.rhai"), &link).unwrap();
+        let link = dev.path().join("harness/linked.rhai");
+        std::os::unix::fs::symlink(dev.path().join("harness/source.rhai"), &link).unwrap();
 
         let root = bundled_root();
         assert_eq!(
-            std::fs::read_to_string(root.join("memory/source.rhai")).unwrap(),
+            std::fs::read_to_string(root.join("harness/source.rhai")).unwrap(),
             "DEV-COPY-1"
         );
-        assert!(root.join("workspace/source.rhai").is_file());
         assert_eq!(
             std::fs::read_to_string(root.join("devhook/source.rhai")).unwrap(),
             "DEV-HOOK"
         );
         assert!(!root.join("NotAPlugin").exists());
-        assert!(!root.join("memory/linked.rhai").exists());
+        assert!(!root.join("harness/linked.rhai").exists());
         assert!(is_bundled_id("devhook"));
-        assert!(is_bundled_id("memory"));
+        assert!(is_bundled_id("harness"));
 
-        std::fs::write(root.join("memory/plugin.toml"), "enabled = false\n").unwrap();
-        write(dev.path(), "memory/source.rhai", "DEV-COPY-2");
-        write(dev.path(), "memory/plugin.toml", "enabled = true\n");
+        std::fs::write(root.join("harness/plugin.toml"), "enabled = false\n").unwrap();
+        write(dev.path(), "harness/source.rhai", "DEV-COPY-2");
+        write(dev.path(), "harness/plugin.toml", "enabled = true\n");
         let root = bundled_root();
         assert_eq!(
-            std::fs::read_to_string(root.join("memory/source.rhai")).unwrap(),
+            std::fs::read_to_string(root.join("harness/source.rhai")).unwrap(),
             "DEV-COPY-2"
         );
         assert_eq!(
-            std::fs::read_to_string(root.join("memory/plugin.toml")).unwrap(),
+            std::fs::read_to_string(root.join("harness/plugin.toml")).unwrap(),
             "enabled = false\n"
         );
 
-        std::fs::remove_dir_all(dev.path().join("devhook")).unwrap();
+        // 开发目录里拿掉：多出来的那颗从物化目录删掉，自带的回到嵌入的那份。
+        for id in ["devhook", "harness"] {
+            std::fs::remove_dir_all(dev.path().join(id)).unwrap();
+        }
+        write(dev.path(), "other/source.rhai", "OTHER");
         let root = bundled_root();
         assert!(!root.join("devhook").exists());
-        assert!(root.join("workspace/source.rhai").is_file());
+        assert_eq!(
+            std::fs::read_to_string(root.join("harness/source.rhai")).unwrap(),
+            include_str!("builtin/harness/source.rhai")
+        );
     }
 
     #[test]
@@ -1921,8 +1905,8 @@ mod tests {
         let _env = dock_base::test_env::scoped()
             .set("DOCK_HOME", home.path())
             .set("DOCK_BUNDLED_DIR", dev.path());
-        write(dev.path(), "memory/plugin.toml", "enabled = true\n");
-        write(dev.path(), "memory/source.rhai", "DEV-COPY");
+        write(dev.path(), "harness/plugin.toml", "enabled = true\n");
+        write(dev.path(), "harness/source.rhai", "DEV-COPY");
         write(dev.path(), "devhook/plugin.toml", "name = \"devhook\"\n");
         write(dev.path(), "devhook/source.rhai", "DEV-HOOK");
 
@@ -1932,7 +1916,7 @@ mod tests {
 
         let root = bundled_root();
         assert!(root.join("devhook/source.rhai").is_file());
-        assert!(root.join("memory/source.rhai").is_file());
+        assert!(root.join("harness/source.rhai").is_file());
         let roots = [(PersistScope::User, root.clone())];
         assert!(!scan(&roots).iter().any(|spec| spec.id == "devhook"));
         assert!(find_disk("devhook", None, &roots).is_err());
@@ -1955,7 +1939,7 @@ mod tests {
         write(&root, "retired/source.rhai", "OLD");
         let root = bundled_root();
         assert!(!root.join("retired").exists());
-        assert!(root.join("memory/source.rhai").is_file());
+        assert!(root.join("harness/source.rhai").is_file());
     }
 
     #[test]
@@ -1965,9 +1949,117 @@ mod tests {
             .set("DOCK_HOME", home.path())
             .set("DOCK_BUNDLED_DIR", home.path().join("no-such-dir"));
         let root = bundled_root();
-        assert!(root.join("memory/source.rhai").is_file());
-        assert!(root.join("workspace/source.rhai").is_file());
-        assert!(is_bundled_id("loop-guard"));
+        assert!(root.join("harness/source.rhai").is_file());
+        assert!(is_bundled_id("harness"));
         assert!(!is_bundled_id("devhook"));
+    }
+
+    /// 从 0.4.0 升上来：停用过的、用户级有同名插件盖着的，`harness` 里那一部分关着，别的照常开。
+    /// 旧目录删掉了，所以之后用户自己打开的开关不会又被关上。
+    #[test]
+    fn switches_of_the_old_bundled_plugins_carry_over() {
+        let home = tempfile::tempdir().unwrap();
+        let _env = dock_base::test_env::scoped()
+            .set("DOCK_HOME", home.path())
+            .remove("DOCK_BUNDLED_DIR");
+        let old = home.path().join("bundled/plugins");
+        let source = "#{ inject: [], apply: |host| {} }";
+        for (id, manifest) in [
+            ("memory", "name = \"长期记忆\"\nenabled = false\n"),
+            ("roster", "name = \"子代理名册\"\n"),
+            ("chat", "name = \"日常聊天背景\"\n"),
+            ("listings", "name = \"目录\"\n"),
+            ("retired", "enabled = false\n"),
+        ] {
+            write(&old, &format!("{id}/plugin.toml"), manifest);
+            write(&old, &format!("{id}/source.rhai"), source);
+        }
+        write(home.path(), "plugins/roster/source.rhai", source);
+        // 没有源码的空壳：0.4.0 里盖不住自带的，自带的一直在跑，所以不关。
+        write(
+            home.path(),
+            "plugins/listings/plugin.toml",
+            "enabled = true\n",
+        );
+        let file = home.path().join("plugin-settings.json");
+        write(
+            home.path(),
+            "plugin-settings.json",
+            r#"{"deploy":{"region":"us"}}"#,
+        );
+        let saved = || -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap()
+        };
+
+        bundled_root();
+        assert_eq!(
+            saved(),
+            serde_json::json!({
+                "deploy": { "region": "us" },
+                "harness": { "memory": false, "roster": false },
+            })
+        );
+        let left: Vec<_> = std::fs::read_dir(&old)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["harness"]);
+
+        std::fs::write(&file, r#"{"harness":{"memory":true}}"#).unwrap();
+        bundled_root();
+        assert_eq!(
+            saved(),
+            serde_json::json!({ "harness": { "memory": true } })
+        );
+    }
+
+    /// 设置写不进去：旧目录留着（不会被装上），能写了再搬，停用过的不会就这么丢了。
+    #[test]
+    fn an_old_switch_waits_until_the_settings_can_be_written() {
+        let home = tempfile::tempdir().unwrap();
+        let _env = dock_base::test_env::scoped()
+            .set("DOCK_HOME", home.path())
+            .remove("DOCK_BUNDLED_DIR");
+        let old = home.path().join("bundled/plugins/memory");
+        write(&old, "plugin.toml", "enabled = false\n");
+        write(&old, "source.rhai", "#{ inject: [], apply: |host| {} }");
+        let file = home.path().join("plugin-settings.json");
+        std::fs::create_dir(&file).unwrap();
+
+        let root = bundled_root();
+        assert!(old.is_dir());
+        let ids: Vec<String> = scan(&[(PersistScope::User, root)])
+            .into_iter()
+            .map(|spec| spec.id)
+            .collect();
+        assert_eq!(ids, ["harness"]);
+
+        std::fs::remove_dir(&file).unwrap();
+        bundled_root();
+        assert!(!old.exists());
+        assert_eq!(
+            std::fs::read_to_string(&file)
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()),
+            Some(serde_json::json!({ "harness": { "memory": false } }))
+        );
+    }
+
+    /// 设置卡里的开关就是 [`HARNESS_PARTS`]：升级时写进去的 key 对得上，默认都开着。
+    #[tokio::test]
+    async fn every_harness_part_has_a_switch() {
+        let _env = dock_base::test_env::scoped().home();
+        let root = Context::new();
+        crate::install_without_llm(&root).await.unwrap();
+        crate::install_policies(&root).await.unwrap();
+        let settings = root
+            .require::<crate::PluginSettings>(crate::PLUGIN_SETTINGS)
+            .unwrap();
+        let card = settings.schema(HARNESS).expect("装上就有设置卡");
+        let keys: Vec<&str> = card.fields.iter().map(|f| f.key.as_str()).collect();
+        assert_eq!(keys, HARNESS_PARTS);
+        for part in HARNESS_PARTS {
+            assert_eq!(settings.get(HARNESS, part), Some(true.into()), "{part}");
+        }
     }
 }

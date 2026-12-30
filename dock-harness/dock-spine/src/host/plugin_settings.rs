@@ -98,6 +98,19 @@ impl PluginSettings {
             .unwrap_or_default()
     }
 
+    /// 换掉一颗插件存的值，别的插件的不动。
+    fn store(&self, plugin_id: &str, values: Map<String, Value>) -> std::io::Result<()> {
+        let mut all = self.load();
+        all.insert(plugin_id.to_string(), Value::Object(values));
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(
+            &self.path,
+            serde_json::to_string_pretty(&Value::Object(all))?,
+        )
+    }
+
     /// 普通字段 `key` 的当前值：写过的，否则 schema 的 `default`；密钥字段与没有的字段回 `None`。
     pub fn get(&self, plugin_id: &str, key: &str) -> Option<Value> {
         let schema = self.schema(plugin_id)?;
@@ -159,12 +172,7 @@ impl PluginSettings {
             .collect();
         let ok = schema.validate(&values)?;
         let _guard = self.write.lock().unwrap();
-        let mut all = self.load();
-        let mut mine = all
-            .get(plugin_id)
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
+        let mut mine = self.stored(plugin_id);
         for (key, value) in ok {
             let secret = schema
                 .field(&key)
@@ -190,18 +198,20 @@ impl PluginSettings {
                 return Err(vec![(key, e)]);
             }
         }
-        all.insert(plugin_id.to_string(), Value::Object(mine));
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| vec![(String::new(), e.to_string())])?;
-        }
-        let text = serde_json::to_string_pretty(&Value::Object(all))
-            .map_err(|e| vec![(String::new(), e.to_string())])?;
-        std::fs::write(&self.path, text)
+        self.store(plugin_id, mine)
             .map_err(|e| vec![(String::new(), format!("写 {FILE} 失败：{e}"))])?;
         drop(_guard);
         self.changed(plugin_id);
         Ok(())
     }
+}
+
+/// 把插件的一个开关写成关。插件还没登记设置卡时用（升级搬旧设置），所以不按 schema 校验。
+pub(crate) fn turn_off(plugin_id: &str, key: &str) -> std::io::Result<()> {
+    let settings = PluginSettings::at(dock_base::config::dock_home().join(FILE));
+    let mut values = settings.stored(plugin_id);
+    values.insert(key.to_string(), json!(false));
+    settings.store(plugin_id, values)
 }
 
 pub fn plugin_settings() -> Plugin {

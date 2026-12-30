@@ -651,7 +651,7 @@ fn roster_body(exec: &Context) -> Option<String> {
 }
 
 /// `host.view("roster")`：`body`（名册，含角色说明与写路径；`null` = 不适用）、`marker`。
-/// 怎么进对话是自带插件 `roster` 的策略（前导 13、`changed`）。
+/// 怎么进对话是 `harness` 插件的 `roster` 部分的策略（前导 13、`changed`）。
 pub(crate) fn roster_view(exec: &Context) -> Option<serde_json::Value> {
     Some(serde_json::json!({
         "marker": ROSTER_MARKER,
@@ -692,7 +692,7 @@ fn team_roster(exec: &Context, sub: &Subagents) -> Option<(String, bool)> {
 }
 
 /// `host.view("team")`：`body`（组员名册；不在组里是 `null`）、`alone`（组里只剩自己）、
-/// `marker`。怎么进对话是自带插件 `roster` 的策略（尾部 13；有组员 `changed`，只剩自己
+/// `marker`。怎么进对话是 `harness` 插件的 `roster` 部分的策略（尾部 13；有组员 `changed`，只剩自己
 /// `replace`：发过名册才补一句）。
 pub(crate) fn team_view(exec: &Context) -> Option<serde_json::Value> {
     let sub = exec.get::<Subagents>(SUBAGENTS)?;
@@ -1144,7 +1144,7 @@ mod reminder_tests {
     use dock_base::types::{LogEvent, Refresh, ToolSpec};
     use std::sync::Arc;
 
-    /// 自带插件 `roster` 会排的名册（前导 13、`changed`），经循环同一个解析。
+    /// `harness` 插件的 `roster` 部分会排的名册（前导 13、`changed`），经循环同一个解析。
     fn roster_reminder(exec: &Context) -> Option<String> {
         let sessions = exec.get::<Sessions>(SESSIONS)?;
         let item = ContextItem::preamble("subagents.roster", 13, roster_body(exec)?)
@@ -1211,7 +1211,7 @@ mod team_roster_tests {
     use super::*;
     use dock_base::types::{LogEvent, Refresh};
 
-    /// 自带插件 `roster` 会排的组员名册（尾部 13；只剩自己 `replace`，否则 `changed`），
+    /// `harness` 插件的 `roster` 部分会排的组员名册（尾部 13；只剩自己 `replace`，否则 `changed`），
     /// 经循环同一个解析。
     fn team_roster_reminder(exec: &Context, sub: &Subagents) -> Option<String> {
         let sessions = exec.get::<Sessions>(SESSIONS)?;

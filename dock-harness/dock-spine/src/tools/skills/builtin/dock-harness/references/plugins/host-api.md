@@ -103,7 +103,7 @@ let notes = host.history(#{
 | `reminder` | `text` |
 
 过滤字段类型不对、`kind` 为空或写了别的值都会抛错。用来「只发变了的部分」或「这段对话里说过没有」——自己不记状态。
-自带插件 `memory` 就是这样还原模型眼里的索引的，`mcp` 也这样还原模型眼里的 MCP 工具清单。
+自带插件 `harness` 就是这样还原模型眼里的记忆索引和 MCP 工具清单的。
 
 ## `host.secret(name)`
 

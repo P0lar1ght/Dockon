@@ -88,7 +88,7 @@ pub fn session_key(sessions: &Sessions) -> String {
     }
 }
 
-/// `host.view("mcp")`：这一页的模型能看到的 MCP 工具和服务器 instructions，自带插件 `mcp`
+/// `host.view("mcp")`：这一页的模型能看到的 MCP 工具和服务器 instructions，`harness` 插件的 `mcp` 部分
 /// 拿它拼工具清单、补 instructions（docs/HARNESS-POLICY.md）。
 ///
 /// - `servers`：已启用、已连上、这一页的预设准用（预设的 `mcp_servers`）的服务器，按配置
@@ -470,7 +470,7 @@ impl Mcp {
 
     /// 重读配置文件并与当前 slots 对账：新增 / 移除 / 改动 / 禁用都就地生效，
     /// 配置一致且连着的服务器一个字节都不碰。模型那边的工具清单不在这里发：
-    /// 自带插件 `mcp` 每一步开头读 `host.view("mcp")`，只补变了的部分，模型下一步就知道
+    /// `harness` 插件的 `mcp` 部分每一步开头读 `host.view("mcp")`，只补变了的部分，模型下一步就知道
     /// 它刚配的服务器上线了。
     ///
     /// 同时只允许一个重载在跑；第二个调用立刻拿到 `Err`。
@@ -1065,7 +1065,7 @@ pub fn mcp_client() -> Plugin {
                 .collect();
             // 后台并发连：握手慢的服务器（远程 HTTP 常要好几秒）不拖住整棵树挂载，
             // `dock serve` / TUI 马上就绪。连上的工具随到随登记，模型那边的工具清单
-            // 由自带插件 `mcp` 在下一步开头补增量（`host.view("mcp")`），没连完时 `search_tool` 报 `partial`。
+            // 由 `harness` 插件的 `mcp` 部分在下一步开头补增量（`host.view("mcp")`），没连完时 `search_tool` 报 `partial`。
             let connecting = {
                 let mcp = mcp.clone();
                 tokio::spawn(async move {
@@ -1545,8 +1545,8 @@ startup_timeout_sec = 1
         (ctx, mcp, tools)
     }
 
-    /// [`boot`] + 产品同款的自带策略（含 `mcp` 清单插件），`mcp` 挂成 named `"mcp"`：每一步
-    /// 开头给模型的工具清单由 Rhai 插件读 `host.view("mcp")` 拼。自带插件物化在
+    /// [`boot`] + 产品同款的自带插件 `harness`，`mcp` 挂成 named `"mcp"`：每一步
+    /// 开头给模型的工具清单由它读 `host.view("mcp")` 拼。自带插件物化在
     /// `DOCK_HOME` 下：调用方先持着 [`isolated_config`] 的 guard。
     async fn boot_with_policies() -> (cordis::Context, Mcp) {
         let (ctx, mcp, _tools) = boot().await;

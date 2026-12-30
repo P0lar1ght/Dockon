@@ -38,10 +38,10 @@
 | `job-notify` | —（听 `job/finished`） | — | 后台任务跑完通知起它的那段会话（不在场就先收着），闲着就叫醒 | [jobs](docs/tools/jobs.md) |
 | `slash` | `"slash"` | — | 斜杠命令表：各功能插件 `register_command` 登记命令（宿主无关的带 handler，TUI / 网关共用），附加命令不能盖掉它们。`kind`：`prompt` / `overlay` / `slot`（开已登记的 `tui.slots` id）/ `tool`（`text`=工具名，直接 `Tools::execute`，结果 Notice，权限门仍生效） | — |
 | `tui.slots` | `"tui.slots"` | — | 动态包登记的插槽（数据+回调，不是 ratatui widget），不分端：TUI 画成通用 `Overlay::Slot`，GUI 经网关 `surface/*` 拿正文与动作按钮；可交视图树（`docs/PLUGIN-VIEWS.md`），两端按视图画；动作点击即 `on_key(动作 id)`，增删 / 操作 / `host.slot_changed` 发 `tui.slots/changed` | — |
-| `skills` | `"skills"` | — | 发现 `SKILL.md`，登记 slash extras；目录由自带插件 `listings` 放进对话（视图 `skills`） | [skills](docs/tools/skills.md) |
+| `skills` | `"skills"` | — | 发现 `SKILL.md`，登记 slash extras；目录由 `harness` 插件的 `listings` 部分放进对话（视图 `skills`） | [skills](docs/tools/skills.md) |
 | `tool-skills` | → `"tools"`（live `"skills"`） | `skill` | 按需读 `SKILL.md` 正文 | [skills](docs/tools/skills.md) |
-| 自带策略插件（Rhai） | → `system-prompt/assemble` `agent/step-start` `agent/step-end` | — | 系统提示、`AGENTS.md` / 记忆 / 目录 / 名册 / 日常聊天背景、循环守卫都是 `dynamic_runner/builtin/` 下的 Rhai 脚本，读视图（`host.view`）拼；同名插件盖得住，预设名单管不住 | [project-instructions](docs/tools/project-instructions.md)、[HARNESS-POLICY](docs/HARNESS-POLICY.md) |
-| `agent-presets` | `"agentPresets"` | — | YAML 人设 + 工具允许名单 + 技能 / MCP / 插件范围 + 分组 / 共享状态（经视图 `preset` 由自带插件 `system-prompt` 写进人设段与协作段）；`task` 的 `subagent_type` enum 来源 | [agent-presets](docs/tools/agent-presets.md) |
+| `harness`（自带插件，Rhai） | → `system-prompt/assemble` `agent/step-start` `agent/step-end` `agent/turn-end` `session/spawn` | — | 系统提示、`AGENTS.md` / 记忆 / 目录 / 名册 / MCP 清单 / 日常聊天背景、代码检查、循环守卫、工作区都在 `dynamic_runner/builtin/harness/source.rhai` 里，读视图（`host.view`）拼；每一部分有开关，同名插件盖得住，预设名单管不住 | [project-instructions](docs/tools/project-instructions.md)、[HARNESS-POLICY](docs/HARNESS-POLICY.md) |
+| `agent-presets` | `"agentPresets"` | — | YAML 人设 + 工具允许名单 + 技能 / MCP / 插件范围 + 分组 / 共享状态（经视图 `preset` 由 `harness` 插件的 `system-prompt` 部分写进人设段与协作段）；`task` 的 `subagent_type` enum 来源 | [agent-presets](docs/tools/agent-presets.md) |
 | `tool-web` | → `"tools"` | `web_fetch` `web_search` `x_search`（登录了 Grok 才有）；「编码」里按需，调查 / 审查 / Master 里常驻 | 引擎在 `dock-web`。取网页：SSRF 检查、只跟同 host 重定向、转 markdown。搜索：Kimi / MiniMax 套餐 → Exa → Grok 订阅，限流或出错自动换下一个。`x_search` 搜 X 上的帖子 | [web_fetch](docs/tools/web_fetch.md) |
 | `tool-browser` | `"browser"` | —（工具在内置 MCP `browser`，见下） | `/browser` 薄驾驶舱 | [browser](docs/tools/browser.md) |
 | `tool-computer` | `"computer"` | — | CUA C0 薄驾驶舱；桌面键鼠经 `cua-driver` MCP | [computer](docs/tools/computer.md) |
@@ -52,7 +52,7 @@
 | `tool-project-task`（dock-orchestrator） | → `"tools"`（live `"tabs"` `"subagents"` `"roster"`） | `project_task`（Master 常驻） | 在项目里开会话或接着已有会话跑任务、`list` 看各项目在干嘛；那一轮结束时把回复送回派活的会话并叫醒它；Master 驱动项目用 | [project-task](docs/tools/project-task.md) |
 | `tool-memory` | `"memory"` + `"tools"`；`MEMORY.md` 注入挂 `agent/step-start`（order 7，不进系统提示） | `memory_search` `memory_get`（启用时常驻） | `$DOCK_HOME/memory/{global,workspace-<slug>}/{topics,observations}/` + FTS `search.sqlite` + 可选 sqlite-vec hybrid（crate `dock-memory`）。默认关；`[memory] enabled` / `DOCK_MEMORY=1`。启用时 `register` 进 sampler；关则从表移除。旧 `~/.dock/memory` 只读兼容。笔记之间用 `[[文件名]]` 链接，GUI 有关系图，见 [docs/tools/memory.md](docs/tools/memory.md) | `/flush` `/dream` `/memory` `/remember` |
 | `tool-goal` | `"goal"` + `"tools"` | `update_goal`（按需） | Grok oneshot ack + drain，带续跑 waterfall | [goal](docs/tools/goal.md) |
-| `tool-lsp` | `"lsp"` + `"tools"` | `lsp`（按需） | 查定义、引用、符号；改完代码自动报新错误（自带插件 `diagnostics`）。没服务器时 fail-open | [lsp](docs/tools/lsp.md) |
+| `tool-lsp` | `"lsp"` + `"tools"` | `lsp`（按需） | 查定义、引用、符号；改完代码自动报新错误（`harness` 插件的 `diagnostics` 部分）。没服务器时 fail-open | [lsp](docs/tools/lsp.md) |
 | `tool-workflow` | `"workflows"` + `"tools"` | `workflow`（按需） | JS 工作流引擎 + 目录 reminder | [workflow](docs/tools/workflow.md) |
 | `mcp-client` | `"mcp"` + `"tools"` | `search_tool` `use_tool` `list_resources` `read_resource`（后两颗按需） | stdio + Streamable HTTP；BM25 检索、schema 去重、15KB 预算；Resources（任意 URI scheme，含 `skill://`）；SEP-2640 skills；MCP Server instructions 去重注入；MCP Apps 界面 | [mcp](docs/tools/mcp.md) |
 | `dynamic-runner` | `"dynamicCordisRunner"` | — | 插件目录 `.dock/plugins/<id>/` 的装载、快照、热换与失败回滚 | [cordis](docs/tools/cordis.md) |

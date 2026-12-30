@@ -924,7 +924,7 @@ fn known_projects(gateway: &GatewayHandle) -> Vec<std::path::PathBuf> {
 }
 
 /// Dock 自带 + 用户级 + 每个已知项目的插件根。自带那层（`$DOCK_HOME/bundled/plugins`）是
-/// harness 自己的策略插件（docs/HARNESS-POLICY.md）：能看、能启停、能复制到用户级去改，不能删。
+/// Dock 的默认行为（`harness`，docs/HARNESS-POLICY.md）：能看、能启停、能复制到用户级去改，不能删。
 fn plugin_roots_all(gateway: &GatewayHandle) -> Vec<(PersistScope, std::path::PathBuf)> {
     let mut roots = vec![
         (PersistScope::User, dock_spine::bundled_root()),
@@ -961,7 +961,7 @@ fn plugin_dir(gateway: &GatewayHandle, params: &Value) -> Result<std::path::Path
 }
 
 /// `plugin/list`：插件目录（Dock 自带 + 用户级 + 每个已知项目，按根分组、按目录认）。
-/// `scope` 是 `bundled` / `user` / `project`；`policy` = 这个 id 是 Dock 自带的策略（不论现在
+/// `scope` 是 `bundled` / `user` / `project`；`policy` = 这个 id 是 Dock 自带的（不论现在
 /// 这份是自带的还是盖住它的同名插件）：预设的 `plugins` 名单管不住它。
 pub fn plugin_list(gateway: &GatewayHandle) -> Result<Value, RpcError> {
     let runner = runner(gateway)?;

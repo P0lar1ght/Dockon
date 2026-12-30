@@ -346,7 +346,7 @@ fn error_text(err: &Value) -> String {
 }
 
 /// 服务器 instructions 正文里伪造 / 提前闭合框架的标签（`<system-reminder>`、
-/// `<mcp-server-instructions>`）转义掉：正文是服务器给的，自带插件 `mcp` 把它包在这两层里。
+/// `<mcp-server-instructions>`）转义掉：正文是服务器给的，`harness` 插件的 `mcp` 部分把它包在这两层里。
 pub(crate) fn neutralize_instructions(body: &str) -> String {
     static FRAME_TAG_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(&format!(r"(?i)<(\s*/?\s*{INSTRUCTIONS_TAG}\b)")).unwrap()

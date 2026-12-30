@@ -2,7 +2,7 @@
 //!
 //! 告诉模型这里没有项目、要在某个项目里动手就用 `project_task`，并列出认识的项目——
 //! 不说的话模型不知道有这颗按需工具，会拿 bash 直接跨目录去改别的项目（实测）。
-//! 怎么进对话是自带插件 `chat` 的策略（前导 14、`once`：这段会话里发过就不再发）。
+//! 怎么进对话是 `harness` 插件的 `chat` 部分的策略（前导 14、`once`：这段会话里发过就不再发）。
 //! `project_task` 本身在 `dock-orchestrator`（跨会话的能力归 Orchestration），这里只认名字。
 
 use std::path::{Path, PathBuf};

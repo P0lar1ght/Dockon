@@ -117,14 +117,18 @@ async fn boot_with_llm(sampler: Option<std::sync::Arc<dyn dock_spine::Sampler>>)
         .await
         .unwrap();
     root.plugin(agent_loop(), ()).unwrap().wait().await.unwrap();
-    // 系统提示、规约、日常聊天背景……是自带策略插件给的，和 `install_app` 一样装上。
+    // 系统提示、规约、日常聊天背景……是自带插件 `harness` 给的，和 `install_app` 一样装上。
     dock_spine::install_policies(&root).await.unwrap();
-    // 但不要自带的工作区策略：测试进程的 cwd 在 Dock 仓库里，它会给能写的子代理在这个仓库
-    // 建隔离工作树和分支（真跑出来过）。这里的用例本来就不测隔离（隔离在 spine 里测）。
-    root.require::<dock_spine::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
+    // 但关掉工作区隔离：测试进程的 cwd 在 Dock 仓库里，它会给能写的子代理在这个仓库建隔离
+    // 工作树和分支（真跑出来过）。这里的用例本来就不测隔离（隔离在 spine 里测）。
+    root.require::<dock_spine::PluginSettings>(dock_spine::PLUGIN_SETTINGS)
         .unwrap()
-        .set_disk_enabled_at(&dock_spine::bundled_root().join("workspace"), false)
-        .await
+        .set(
+            "harness",
+            serde_json::json!({ "workspace": false })
+                .as_object()
+                .unwrap(),
+        )
         .unwrap();
     root.plugin(session_actor(), ())
         .unwrap()

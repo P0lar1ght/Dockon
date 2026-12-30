@@ -144,7 +144,7 @@ pub(crate) fn render<E: ListEntry>(header: &str, entries: &[&E], budget_chars: u
 }
 
 /// 一个条目在目录里的两种写法：带说明的整行，和预算不够时只剩名字的那行。目录之后才
-/// 可用的条目（自带插件 `listings` 发的增量）用同样的写法。
+/// 可用的条目（`harness` 插件的 `listings` 部分发的增量）用同样的写法。
 pub(crate) fn entry_rows<E: ListEntry>(entry: &E) -> (String, String) {
     (
         format_entry(entry, Some(MAX_ENTRY_DESC)),

@@ -1,5 +1,5 @@
 //! 连续相同步**检测**：数这一步和前面连着几步一模一样。要不要提醒、到几次停下是
-//! 策略，在 `agent/step-end` 上（内置的是自带插件 `loop-guard`，插件可以按 id 换掉）。
+//! 策略，在 `agent/step-end` 上（内置的是自带插件 `harness` 的 `loop-guard` 部分，插件可以按 id 换掉）。
 //!
 //! 循环本身没有步数上限：grok-build 的 `max_turns` 默认不限，Codex 也不设。兜底的
 //! 是这里，照 grok-build 的 `IdenticalToolCallRun`

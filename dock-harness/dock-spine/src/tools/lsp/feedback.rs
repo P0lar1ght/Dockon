@@ -1,8 +1,9 @@
 //! 改完代码自动报错：编辑工具跑完告诉语言服务器，下一步采样前问它多出了哪些错。
 //!
-//! 这里只收集事实，摆在只读视图 `diagnostics` 里；说不说、怎么说是自带策略插件 `diagnostics`
-//! 的事（docs/HARNESS-POLICY.md）。那颗插件用 `host.provide("lspDiagnostics", #{ wait_ms })`
-//! 声明自己在；停掉它，这里就什么都不做：不起服务器、不等。
+//! 这里只收集事实，摆在只读视图 `diagnostics` 里；说不说、怎么说是 `harness` 插件的
+//! `diagnostics` 部分的事（docs/HARNESS-POLICY.md）。别的插件想自己来说，就用
+//! `host.provide("lspDiagnostics", #{ wait_ms })` 声明要。那一部分关着、也没有别人要，这里就什么都
+//! 不做：不起服务器、不等。
 //!
 //! 两个时机，都赶在插件的钩子之前（先算好再调 `args.next()`）：
 //!
@@ -19,16 +20,19 @@ use dock_base::types::{StepStart, ToolResult, TurnEnd};
 use dock_lsp::{LspBackendAdapter, LspHub, Problem};
 use serde_json::{json, Value};
 
+use crate::host::plugin_settings::PluginSettings;
 use crate::host::views::Views;
-use crate::names::{LSP, SESSIONS, STEP_START, TOOLS_EXECUTE, TOOLS_START, TURN_END, VIEWS};
+use crate::names::{
+    LSP, PLUGIN_SETTINGS, SESSIONS, STEP_START, TOOLS_EXECUTE, TOOLS_START, TURN_END, VIEWS,
+};
 use crate::session::cwd::session_cwd;
 use crate::session::log::Sessions;
-use crate::tools::dynamic_runner::{wait, RhaiBag};
+use crate::tools::dynamic_runner::{wait, RhaiBag, HARNESS};
 use crate::tools::fs_common::{parse_args, str_field};
 use crate::tools::registry::{call_arguments, exec_ctx, own_registered, ToolStart};
 use crate::tools::{read_file, search_replace, write_file};
 
-/// 策略插件用 `host.provide` 挂的名字。
+/// 别的插件要这些错误时，用 `host.provide` 挂的名字。
 const POLICY: &str = "lspDiagnostics";
 const VIEW: &str = "diagnostics";
 const DEFAULT_WAIT_MS: u64 = 1500;
@@ -88,15 +92,26 @@ pub(super) fn mount(ctx: &Context) -> cordis::Result<()> {
     own_registered(ctx, owned)
 }
 
-/// 正在跑的这一页，而且策略插件在；回最多等多久。
+/// 正在跑的这一页，而且有人要这些错误：`harness` 的「代码检查」开着，或别的插件声明了要。
+/// 回最多等多久。
 fn active() -> Option<(Context, Duration)> {
     let exec = exec_ctx()?;
-    let policy = exec.get::<RhaiBag>(POLICY)?.get();
-    let wait = policy["wait_ms"].as_u64().unwrap_or(DEFAULT_WAIT_MS);
+    let asked = exec.get::<RhaiBag>(POLICY).map(|bag| bag.get());
+    // 开关和视图同名。`harness` 没在跑就没有设置卡，读出来是 `None`。
+    let switched_on = || {
+        exec.get::<PluginSettings>(PLUGIN_SETTINGS)
+            .is_some_and(|s| s.get(HARNESS, VIEW) == Some(json!(true)))
+    };
+    if asked.is_none() && !switched_on() {
+        return None;
+    }
+    let wait = asked
+        .and_then(|a| a["wait_ms"].as_u64())
+        .unwrap_or(DEFAULT_WAIT_MS);
     Some((exec, Duration::from_millis(wait)))
 }
 
-/// 自带插件 `diagnostics` 塞进对话的那条提醒拆成（一句话，列出来的错误）：模型历史里的一条
+/// `harness` 插件的 `diagnostics` 部分塞进对话的那条提醒拆成（一句话，列出来的错误）：模型历史里的一条
 /// system-reminder，界面拿它让用户也看见。认不出来（插件被换掉、改了写法）是 `None`。
 pub fn code_check_text(reminder: &str) -> Option<(&str, &str)> {
     let text = reminder

@@ -28,12 +28,12 @@ src/shape.ts:3 Type 'string' is not assignable to type 'number'.
 
 界面：桌面端一行「改完多出 N 个错误」，点开逐条看，点一条打开文件；终端是一张收起的卡。
 
-**关掉**：侧栏「插件」→「Dock 自带」里停用「代码检查」（全关，也不会为它起服务器）；或者在 `lsp.json` 里给某一台写
-`"diagnostics": false`（只关它，`lsp` 工具照用）。换说法、换条数：复制自带插件改
+**关掉**：侧栏「插件」→ harness →「配置」里关掉「代码检查」，终端是 `/cordis set harness diagnostics false`（全关，也不会为它起服务器）；或者在 `lsp.json` 里给某一台写
+`"diagnostics": false`（只关它，`lsp` 工具照用）。换说法、换条数：关掉它，自己写个插件 `host.provide("lspDiagnostics", #{ wait_ms: 1500 })` 再来说
 （[HARNESS-POLICY.md](../HARNESS-POLICY.md)）。
 
-分工：Rust 收集和比对，摆在只读视图 `diagnostics` 里；说不说、怎么说是自带 Rhai 插件
-`dynamic_runner/builtin/diagnostics/`。
+分工：Rust 收集和比对，摆在只读视图 `diagnostics` 里；说不说、怎么说是自带插件
+`harness` 的 `diagnostics` 部分（`dynamic_runner/builtin/harness/source.rhai`）。
 
 ## 支持的语言
 

@@ -5,7 +5,7 @@
 //! live-lookup 它要的服务，所以不关住任何 `Arc`；服务没挂（或这一页没有）就是 `None`，
 //! 脚本里拿到 `()`。只读：要改状态走工具，照样过权限门。
 //!
-//! 内置的几份在这里登记：`session`、`todos`、`goal`，以及自带策略插件拼上下文要的原料——
+//! 内置的几份在这里登记：`session`、`todos`、`goal`，以及自带插件 `harness` 拼上下文要的原料——
 //! `preset`（人设、协作方式）、`instructions`、`memory`、`chat`、`skills`、`workflows`、
 //! `roster`、`team`、`mcp`（docs/HARNESS-POLICY.md）；spine 之外的 crate 拿
 //! `ctx.get::<Views>(VIEWS)` 再 [`Views::register`] 加自己的。

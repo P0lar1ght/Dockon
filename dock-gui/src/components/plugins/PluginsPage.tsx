@@ -1,7 +1,7 @@
 // 侧栏「插件」整页。左栏按用户级 / 当前项目 / 其他项目 / Dock 自带列目录，右边看状态、改源码、改设置卡。
 // 启停、删除、重新加载走现成的 plugin/enable、plugin/delete。源码按绝对路径经 fs/read、fs/write 改，
 // 不绑会话（见 files.ts）。设置卡由功能登记的表单画，宿主不认识具体字段。
-// Dock 自带的策略插件（系统提示、规约、记忆、循环守卫…）源码随 Dock 更新、启动时重写：这里只读、不能删，
+// Dock 自带的 harness（系统提示、规约、记忆、循环守卫…）源码随 Dock 更新、启动时重写：这里只读、不能删，
 // 要改就 plugin/customize 复制一份到用户级（同名盖住它，删掉那份自带的又回来）。
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -472,7 +472,7 @@ function PluginDetail({
               onChange={(v) => run(() => pluginEnable(plugin.path, v))}
             />
             {bundled && !plugin.shadowedBy && (
-              <button type="button" disabled={busy} onClick={customize} className={smallButton} title="复制到 ~/.dock/plugins 并换上它：同名的那份盖住自带的，在那份里改">
+              <button type="button" disabled={busy} onClick={customize} className={smallButton} title="复制到 ~/.dock/plugins 并换上它：同名的那份盖住自带的，在那份里改。之后不再跟着 Dock 更新">
                 {busy && <LoaderCircle size={11} className="animate-spin" />}
                 复制一份来改
               </button>
@@ -519,7 +519,10 @@ function PluginDetail({
         )}
         {bundled && (
           <span className="text-[12px] text-ink-3">
-            Dock 自带的策略插件：源码随 Dock 更新，这里只读。想改就「复制一份来改」，复制到用户级的那份会盖住它；停用后这部分行为就没有了。预设的插件名单管不住它。
+            {plugin.id === "harness"
+              ? "Dock 的默认行为都在这里，每个预设都带着，源码只读。只想关掉其中一样就用「配置」里的开关；整个停用的话，系统提示、规约、记忆这些全都没有。「复制一份来改」的那份会盖住它，之后不再跟着 Dock 更新。"
+              : // 连着 0.4.0 的 Dock 时，系统提示、记忆…各是一颗自带插件。
+                "Dock 自带的插件：源码随 Dock 更新，这里只读。想改就「复制一份来改」，复制到用户级的那份会盖住它；停用后这部分行为就没有了。预设的插件名单管不住它。"}
           </span>
         )}
         {/* 只有真装上的那份才是在盖住自带的；没装上（自带的在跑）时上面的「同名插件正在跑」已经说明了。 */}

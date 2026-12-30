@@ -100,8 +100,8 @@ Esc / Stop 在每个采样边界检查。
 
 ### 系统提示：只由预设决定，整份稳定
 
-整份系统提示是 Dock **自带的 Rhai 插件** `system-prompt` 在 `system-prompt/assemble` 上拼的（源码在
-`$DOCK_HOME/bundled/plugins/system-prompt/source.rhai`，基座正文就写在里面），**没有一段跟着 cwd 或轮次变**——
+整份系统提示是 Dock **自带的 Rhai 插件** `harness` 在 `system-prompt/assemble` 上拼的（源码在
+`$DOCK_HOME/bundled/plugins/harness/source.rhai`，基座正文就写在里面），**没有一段跟着 cwd 或轮次变**——
 前缀缓存因此能跨会话命中：
 
 | 段（id / 槽位） | 内容 |
@@ -111,7 +111,7 @@ Esc / Stop 在每个采样边界检查。
 | `collab` 22 | 预设声明的分组与共享状态（`<collaboration>` 段，见 `presets.md`） |
 | `hook:<id>` 45 | 磁盘插件 `host.on("system-prompt/assemble")` 回字符串加的段 |
 
-想换系统提示：在 `~/.dock/plugins/system-prompt/` 放一份同名插件盖住它（照着自带那份改）。
+想换系统提示：写个插件在 `system-prompt/assemble` 上回 `#{ base: "正文" }`，它盖得住自带的。
 
 ### 消息：会变的背景走 `<system-reminder>`，只追加不改写
 
@@ -121,20 +121,20 @@ Esc / Stop 在每个采样边界检查。
 
 | 槽位 | id | 来源 |
 | --- | --- | --- |
-| 5 | `instructions` | 工程规约（`AGENTS.md`、`USER.md`，`<agents>` 包裹）——自带插件 `instructions` |
-| 7 | `memory` | 长期记忆（各范围的 `MEMORY.md` 索引；记忆开着时）——自带插件 `memory`：先发完整的一份，之后只发变了的条目 |
+| 5 | `instructions` | 工程规约（`AGENTS.md`、`USER.md`，`<agents>` 包裹）——自带，`instructions` 部分 |
+| 7 | `memory` | 长期记忆（各范围的 `MEMORY.md` 索引；记忆开着时）——自带，`memory` 部分：先发完整的一份，之后只发变了的条目 |
 | 8 | `user-edits` | 用户在 GUI 里改过的文件 |
 | 9 | `mcp-apps.*` | MCP App 界面交给模型的状态 |
 | 10 | `todo.*` | 待办（`todo_write`）该更新了的提醒 |
-| 11 / 12 | `skills.*` / `workflows.*` | 技能目录 / 工作流目录（`.listing`），目录之后才可用的另发增量（`.added`）——自带插件 `listings` |
-| 13 | `subagents.*` | 子代理名册（这一页叫得动 `task` 时）、同组组员名册——自带插件 `roster`；到点汇报 |
-| 14 | `chat.projects` | 日常聊天页的背景——自带插件 `chat` |
-| 15 / 16 | `mcp.catalog` / `mcp.instructions` | 连着的 MCP 服务器和工具公名（主会话；先发完整的一份，之后只发增减）、`search_tool` 命中的服务器的 instructions 全文——自带插件 `mcp` |
+| 11 / 12 | `skills.*` / `workflows.*` | 技能目录 / 工作流目录（`.listing`），目录之后才可用的另发增量（`.added`）——自带，`listings` 部分 |
+| 13 | `subagents.*` | 子代理名册（这一页叫得动 `task` 时）、同组组员名册——自带，`roster` 部分；到点汇报 |
+| 14 | `chat.projects` | 日常聊天页的背景——自带，`chat` 部分 |
+| 15 / 16 | `mcp.catalog` / `mcp.instructions` | 连着的 MCP 服务器和工具公名（主会话；先发完整的一份，之后只发增减）、`search_tool` 命中的服务器的 instructions 全文——自带，`mcp` 部分 |
 | 20 | `goal.checkin` | `/goal` 目标自查 |
 | 50 | `plugin:<id>` | 磁盘插件回字符串时 |
 
-标「自带插件」的是 `$DOCK_HOME/bundled/plugins/<id>/source.rhai`：内容由 Rust 渲染、经 `host.view` 交给脚本，
-放哪、怎么重发写在脚本里。模型已经看到的历史用 `host.history`，不在视图里。任何插件都能按 id `suppress` 掉一条换自己的，或放同名插件整颗盖住。
+标「自带」的都在 `$DOCK_HOME/bundled/plugins/harness/source.rhai` 这一个脚本里：内容由 Rust 渲染、经 `host.view` 交给脚本，
+放哪、怎么重发写在脚本里。模型已经看到的历史用 `host.history`，不在视图里。任何插件都能按 id `suppress` 掉一条换自己的；整个部分不要就关掉它的开关（`/cordis set harness <部分> false`）。
 
 用户敲 `/<技能>` 时技能正文也作为一条 `<system-reminder>` 进来（`<skill name=…>` 包裹）。
 

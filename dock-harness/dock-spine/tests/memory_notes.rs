@@ -104,7 +104,7 @@ fn call(id: &str, name: &str, arguments: serde_json::Value) -> LlmOutput {
     }
 }
 
-/// 一页会话：产品同款的那几颗（真工具表 + 权限门 + 记忆 + 自带策略插件，后者往每步
+/// 一页会话：产品同款的那几颗（真工具表 + 权限门 + 记忆 + 自带插件 `harness`，后者往每步
 /// 注入记忆段），模型换成脚本；权限全放行、落盘。
 async fn page(script: Arc<Script>) -> Context {
     let root = Context::new();

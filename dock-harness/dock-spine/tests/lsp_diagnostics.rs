@@ -12,8 +12,9 @@ use dock_lsp::fake::Fake;
 use dock_spine::{
     agent_loop, install_core, install_policies, jobs, permissions, settings, tool_lsp, turn,
     workspace_tools, AppSettings, BoxFuture, DynamicRunner, Llm, LlmOutput, LogEvent, LoopHandle,
-    PermissionMode, PermissionOptionKind, Permissions, PromptRequest, Sampler, Sessions,
-    StreamDelta, ToolCall, AGENT_LOOP, DYNAMIC_CORDIS_RUNNER, LLM, PERMISSIONS, SESSIONS, SETTINGS,
+    PermissionMode, PermissionOptionKind, Permissions, PersistScope, PluginSettings, PromptRequest,
+    Sampler, Sessions, StreamDelta, ToolCall, AGENT_LOOP, DYNAMIC_CORDIS_RUNNER, LLM, PERMISSIONS,
+    PLUGIN_SETTINGS, SESSIONS, SETTINGS,
 };
 use serde_json::{json, Value};
 
@@ -219,17 +220,20 @@ async fn breaking_another_file_holds_the_turn_once() {
     assert!(p.turn().await.is_empty(), "说过的不再说");
 }
 
-/// 停掉自带插件 = 整个关掉：不起语言服务器，也不等。
+/// 关掉 `harness` 的「代码检查」、或停掉整个 `harness` = 整个关掉：不起语言服务器，也不等。
 #[tokio::test(flavor = "multi_thread")]
-async fn stopping_the_plugin_turns_everything_off() {
+async fn switching_it_off_turns_everything_off() {
     let home = home();
     let _env = env!(home);
     let p = Project::boot(home.path()).await;
-    let runner = p
-        .root
-        .require::<DynamicRunner>(DYNAMIC_CORDIS_RUNNER)
-        .unwrap();
-    runner.stop("*", "diagnostics").await.unwrap();
+    let settings = p.root.require::<PluginSettings>(PLUGIN_SETTINGS).unwrap();
+    let switch = |on: bool| {
+        let values = json!({ "diagnostics": on });
+        settings
+            .set("harness", values.as_object().unwrap())
+            .unwrap();
+    };
+    switch(false);
     p.call(
         "write_file",
         json!({ "target_file": "lib.x", "contents": "BAD\n" }),
@@ -242,6 +246,80 @@ async fn stopping_the_plugin_turns_everything_off() {
         from.elapsed()
     );
     assert_eq!(p.fake.writes.load(Ordering::Relaxed), 0);
+
+    // 开关开着、整个插件停了，也一样。
+    switch(true);
+    p.root
+        .require::<DynamicRunner>(DYNAMIC_CORDIS_RUNNER)
+        .unwrap()
+        .stop("*", "harness")
+        .await
+        .unwrap();
+    p.call(
+        "write_file",
+        json!({ "target_file": "lib.x", "contents": "BAD BAD\n" }),
+    );
+    assert!(p.turn().await.is_empty());
+    assert_eq!(p.fake.writes.load(Ordering::Relaxed), 0);
+}
+
+/// `harness` 的「代码检查」从头关着，换自己的插件来说：它声明要，就照样起服务器、照样收集，
+/// 只听得到它的说法。
+#[tokio::test(flavor = "multi_thread")]
+async fn another_plugin_can_take_over_the_wording() {
+    let home = home();
+    let _env = env!(home);
+    let p = Project::boot(home.path()).await;
+    let off = json!({ "diagnostics": false });
+    p.root
+        .require::<PluginSettings>(PLUGIN_SETTINGS)
+        .unwrap()
+        .set("harness", off.as_object().unwrap())
+        .unwrap();
+    let plugins = home.path().join("mine");
+    std::fs::create_dir_all(plugins.join("my-checks")).unwrap();
+    std::fs::write(
+        plugins.join("my-checks/source.rhai"),
+        r#"fn say(v) {
+            if v == () || v.total == 0 { () } else { "<system-reminder>我来说：" + v.total + " 个</system-reminder>" }
+        }
+        #{ inject: [], apply: |host| {
+            host.provide("lspDiagnostics", #{ wait_ms: 1500 });
+            host.on("agent/step-start", |s| say(host.view("diagnostics")));
+            host.on("agent/turn-end", |e| say(host.view("diagnostics")));
+        } }"#,
+    )
+    .unwrap();
+    p.root
+        .require::<DynamicRunner>(DYNAMIC_CORDIS_RUNNER)
+        .unwrap()
+        .boot_disk_from(&[(PersistScope::User, plugins)])
+        .await;
+    let said = || -> Vec<String> {
+        let sessions = p.root.require::<Sessions>(SESSIONS).unwrap();
+        sessions
+            .events()
+            .iter()
+            .filter_map(|e| match e {
+                LogEvent::SystemReminder(t) if t.contains("我来说") || t.contains("# 代码检查") => {
+                    Some(t.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    p.call(
+        "write_file",
+        json!({ "target_file": "lib.x", "contents": "BAD\n" }),
+    );
+    // 服务器还在起的时候问不出来，留到下一次：一直问到它报出来。
+    let from = Instant::now();
+    while said().is_empty() {
+        assert!(from.elapsed() < Duration::from_secs(20), "服务器没起来");
+        p.turn().await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(said(), ["<system-reminder>我来说：1 个</system-reminder>"]);
 }
 
 /// 项目自带的 lsp.json 没点头之前一台都不起，自动批准也不算；这一轮不等答复。点头之后就用上。

@@ -68,7 +68,7 @@ pub fn side_note_lines(
     )
 }
 
-/// 改完代码多出来的错误（自带插件 `diagnostics`）：模型那边是一条 system-reminder，用户也该
+/// 改完代码多出来的错误（自带插件 `harness` 的 `diagnostics` 部分）：模型那边是一条 system-reminder，用户也该
 /// 看见它为什么接着改。
 pub fn code_check_lines(
     summary: &str,

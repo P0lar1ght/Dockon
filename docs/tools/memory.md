@@ -31,9 +31,9 @@ $DOCK_HOME/memory/
 
 ## 注入：消息流里的 reminder，不进系统提示
 
-记忆开启时，自带 Rhai 插件 `memory`（`dynamic_runner/builtin/memory/source.rhai`）读视图 `host.view("memory")`，在 `agent/step-start` 排一条前导条目（order 7，排在工程规约之后、待办之前，`refresh: changed`）；正文由 `tool-memory` 渲染：路径说明 + 各 scope 的 `MEMORY.md` 正文（超长截断；缺失则仅路径提示）包进 `<system-reminder>`，开头固定是 `<system-reminder>\n# 长期记忆`。关闭时不注入。放置与 `AGENTS.md` 相同（`preamble` 条目）：会话还没向模型发过请求时排在第一条用户消息**之前**，新会话的请求头逐字节相同、跨会话命中前缀缓存；之后的注入追加在尾部。
+记忆开启时，自带插件 `harness`（`dynamic_runner/builtin/harness/source.rhai`）的 `memory` 部分读视图 `host.view("memory")`，在 `agent/step-start` 排一条前导条目（order 7，排在工程规约之后、待办之前，`refresh: changed`）；正文由 `tool-memory` 渲染：路径说明 + 各 scope 的 `MEMORY.md` 正文（超长截断；缺失则仅路径提示）包进 `<system-reminder>`，开头固定是 `<system-reminder>\n# 长期记忆`。关闭时不注入。放置与 `AGENTS.md` 相同（`preamble` 条目）：会话还没向模型发过请求时排在第一条用户消息**之前**，新会话的请求头逐字节相同、跨会话命中前缀缓存；之后的注入追加在尾部。
 
-**只追加、不原地改写，而且只发变了的部分**（自带插件 `memory` 的策略）：
+**只追加、不原地改写，而且只发变了的部分**（`harness` 插件的 `memory` 部分的策略）：
 
 - 历史里还没有完整的一份（新会话、压缩吃掉了）：发完整的一份。
 - 有了：拿模型看得到的历史里「最近一份完整的 + 之后的增量」还原出模型眼里的索引，和现在的比，只发**新增 / 删掉的条目**（`# 长期记忆 · 索引更新`，按范围列「删掉：」「新增：」；改过的条目算先删后加，顺序变了不算）。没变就不发。
