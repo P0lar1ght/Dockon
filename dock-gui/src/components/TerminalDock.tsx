@@ -127,6 +127,8 @@ export function TerminalDock({ open, cwd, onClose }: { open: boolean; cwd: strin
     <div
       style={{ height: open ? height : 0 }}
       aria-hidden={!open}
+      // 收起后里面的按钮还在窗口底边下面：能被 Tab 选中的话，浏览器会把整个窗口滚上去找它，之后回不来。
+      inert={!open}
       className={`glass-backdrop relative flex shrink-0 flex-col overflow-hidden bg-fill ${open ? "border-t border-line-strong" : ""} ${
         dragging ? "" : "transition-[height] duration-[var(--dur-slow)] ease-[var(--ease-out)]"
       }`}

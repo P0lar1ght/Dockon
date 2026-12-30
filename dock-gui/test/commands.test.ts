@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { filterCommands, parseCommand, routeCommand, splitCommands } from "../src/components/composerCommands.ts";
+import { filterCommands, firstPick, parseCommand, routeCommand, splitCommands } from "../src/components/composerCommands.ts";
 
 const listed = (name: string, kind: string, more: Record<string, unknown> = {}) => ({
   name, kind, display: `/${name}`, aliases: [] as string[], description: name, takesArgs: true, surface: "gateway" as const, ...more,
@@ -53,4 +53,13 @@ test("按敲的字筛：开头对上的在前，别名也算", () => {
   assert.deepEqual(filterCommands(own, "").map((c) => c.name), ["goal", "context", "browser"]);
   assert.deepEqual(filterCommands([{ name: "recompact" }, { name: "compact" }], "comp").map((c) => c.name), ["compact", "recompact"]);
   assert.deepEqual(filterCommands(own, "usa").map((c) => c.name), ["context"]);
+});
+
+test("敲全了名字就先选中它：/db 不会因为 /sandbox 里也有 db 就开了沙箱", () => {
+  const rows = [{ name: "sandbox" }, { name: "db" }, { name: "dock-harness", aliases: ["dock"] }];
+  assert.equal(firstPick(rows, "db"), 1);
+  assert.equal(firstPick(rows, "DB"), 1);
+  assert.equal(firstPick(rows, "dock"), 2, "别名也算");
+  assert.equal(firstPick(rows, "sand"), 0);
+  assert.equal(firstPick(rows, ""), 0);
 });
