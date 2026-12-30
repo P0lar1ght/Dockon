@@ -39,7 +39,7 @@
 //!
 //! # 放在哪
 //!
-//! 自带插件 `instructions`（`dynamic_runner/builtin/instructions/source.rhai`）把它排成前导条目：会话还没向模型发过请求时（新会话、新子代理的
+//! `harness` 插件的 `instructions` 部分把它排成前导条目：会话还没向模型发过请求时（新会话、新子代理的
 //! 第一步）排在第一条用户消息**之前**，每个新会话的请求头因此逐字节相同，跨会话
 //! 命中上游前缀缓存——排在用户消息之后时，前缀从用户消息那里就分叉，整份规约每个
 //! 新会话都按未命中重付。之后的注入（中途改文件、压缩后重注）一律追加在尾部，
@@ -187,7 +187,7 @@ fn render_layers(exec: &Context, read: &[(&'static str, PathBuf, String)]) -> Op
 /// 内容），`marker` 是认副本用的开头；`layers` 是各层原文（已中和标签、没截断），想自己
 /// 拼的插件用它；`budget_chars` 是 `body` 用的预算。
 ///
-/// 放哪、怎么重发是自带插件 `instructions` 的策略：前导、`changed`——见模块文档，这一个
+/// 放哪、怎么重发是 `harness` 插件的 `instructions` 部分的策略：前导、`changed`——见模块文档，这一个
 /// 比较同时覆盖会话开始 / 中途改文件 / 压缩之后 / `/resume`。
 pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
     // 读一次：`body` 和 `layers` 用同一份（每一步都会走到，不重复读文件、不重复中和）。
@@ -241,8 +241,8 @@ mod tests {
     use dock_base::types::LogEvent;
 
     /// 这一步真的会进历史的那份：条目经循环同一个解析（[`crate::prompt::items::resolve`]）。
-    /// 自带插件 `instructions` 会排的那条（前导 5、`changed`，见
-    /// `dynamic_runner/builtin/instructions/source.rhai`），经循环同一个解析。脚本排的条目
+    /// `harness` 插件的 `instructions` 部分会排的那条（前导 5、`changed`，见
+    /// `dynamic_runner/builtin/harness/source.rhai`），经循环同一个解析。脚本排的条目
     /// 和这里一致由 `tests/dynamic.rs` 的自带插件用例保证。
     fn pending(exec: &Context) -> Option<String> {
         use dock_base::types::{ContextItem, Refresh};

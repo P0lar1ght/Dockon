@@ -165,7 +165,7 @@ $DOCK_HOME/
     subagents/<agent-id>/   子代理的对话（subagent.json + chat_history.jsonl）
   skills/                   用户技能
   bundled/skills/           内置技能缓存（应用自带，可改；同名被更高层覆盖）
-  bundled/plugins/          自带策略插件（编译进去的，启动时写过来；`plugin.toml` 的停用留在这里）
+  bundled/plugins/harness/  Dock 的默认行为（编译进去的，启动时写过来；各部分的开关在 `plugin-settings.json`）
   plugins/                  用户级插件（同名盖住自带的）
   workflows/                用户 workflow 脚本
   bundled/workflows/        内置 workflow 缓存

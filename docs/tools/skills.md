@@ -16,7 +16,7 @@
 
 `{cwd}` 是**正在跑的那个会话**的工作目录（桌面 GUI 每个会话一个项目），按目录各存一份目录：
 - 不在任何一轮里（启动时）才是进程 cwd；TUI 行为不变。
-- 目录 reminder（自带插件 `listings` 读视图 `skills` 排的前导条目）、`skill` 工具、`/name` 注入都按那一页的项目找；目录文本每个项目（× 预设的 `skills` 名单）各冻结一份（压缩抹掉旧副本后重注同一份）。
+- 目录 reminder（`harness` 插件的 `listings` 部分读视图 `skills` 排的前导条目）、`skill` 工具、`/name` 注入都按那一页的项目找；目录文本每个项目（× 预设的 `skills` 名单）各冻结一份（压缩抹掉旧副本后重注同一份）。
 - 目录冻结之后才可用的技能（中途在磁盘上发现的、`paths:` 激活的）不重写目录：视图 `skills` 的 `added` 列出它们（同目录的写法），`listings` 下一步开头追加一条「新增技能」（条目 `skills.added`，尾部），只发模型看得到的历史里还没列过的。每一页各自知道（不只是动了文件的那一页）；压缩吃掉了就再补，激活的也补。一条增量守同一份预算，放不下的只留名字。
 - `/name` 的正文写进**触发它的那一页**的会话，不写第 1 页。
 - **共享目录** `~/.agents/skills`（[Agent Skills](https://agentskills.io/client-implementation/adding-skills-support) 的约定，Codex、Cursor 等都读）：默认就读、默认打开。排在内置之上、别的层之下，所以多出这一层不会换掉谁原来在用的同名技能。`DOCK_AGENTS_HOME` 可以另指。项目就是主目录时不和 `{cwd}/.agents/skills` 算两遍。扫描跳过 `.git` / `node_modules`，深 5 层、最多 2000 个目录。

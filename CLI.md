@@ -214,7 +214,7 @@ order: 10
 | 动态插槽 `Overlay::Slot` | `"tui.slots"` 登记的 pane（复用 Notice 布局）。有视图树（`docs/PLUGIN-VIEWS.md`）就按视图画，否则画 `render()` 的纯文本。Esc 关闭；↑/↓ 滚动并把规范化键名转给 `on_key`（`esc` / `enter` / `up` / `down` / `char:x`）。有视图时可见的动作编号 `[1]`–`[9]`，按数字键就是点它，插件收到的是动作 id 而不是 `char:n`（折叠段里的不编号）。脚本 `open_slot` 或 slash `kind: slot` 打开 |
 | `/hooks` | Notice：这个项目生效的 hooks 配置（Dock / Claude Code / Codex 格式）：每个文件、命令数、信任状态、警告，以及 `[hooks]` 开关怎么打开。见 `docs/HOOKS.md` |
 | 插件卡片 | 插件挂在一轮回答下面的卡片（Rhai `host.card`）：终端在发卡时记一条通知（标题「插件 id · 卡片标题」），按钮只在 GUI 上点 |
-| `/cordis` | Notice：插件目录与各自状态一览；有设置卡的插件另列一段「插件设置」（普通字段给当前值，密钥只说已设置 / 未设置）。`/cordis set <插件 id> <key> <值>` 改一项：值能按 JSON 解析就按 JSON（数字、`true` / `false`、`null` 清回默认），否则当文字；按插件的 schema 校验，不合法底栏闪原因；写密钥字段时这条输入不留在上箭头历史里 |
+| `/cordis` | Notice：插件目录与各自状态一览；有设置卡的插件另列一段「插件设置」（普通字段给当前值，密钥只说已设置 / 未设置）。`/cordis set <插件 id> <key> <值>` 改一项：值能按 JSON 解析就按 JSON（数字、`true` / `false`、`null` 清回默认），否则当文字；按插件的 schema 校验，不合法底栏闪原因；写密钥字段时这条输入不留在上箭头历史里。Dock 默认行为的开关也在这儿：`/cordis set harness memory false` 关掉长期记忆那一部分，各部分见 `docs/HARNESS-POLICY.md` 第 7 节 |
 | 插件工具卡视图 | 插件给某个工具登记了卡片视图（`"tool.views"`，Rhai `host.register_tool_view` 或 `register_tool` 的 `view`）：展开那张工具卡时头照旧，正文换成插件给的视图（`docs/PLUGIN-VIEWS.md`）；插件这次回 `()` 或已卸下就照旧画原始输出 |
 | 插件状态项 | `"status.items"`（Rhai `host.set_status`）与 `hud: true` 的插槽（正文第一行）画在快捷键条那一行**右侧**，只列这一页会话看到的：「● 文字」按色调上色，单项超宽截断，放不下的折成「+N」；快捷键条让出那几列。没挂状态项服务的装配退回老样子（`hud` 进快捷键条） |
 | `/preset` 画布 | 左侧完整目录（当前 `"tools"`，右侧工具简介）、右侧本预设工具集。身份区写它能派谁。Enter 左加右删。名册 `n`/`d` 新建或复制默认写项目 `.dock/presets/<id>.yml`；改内置写 `~/.dock/presets/<id>.yml` 覆盖。Esc 从画布回名册 |

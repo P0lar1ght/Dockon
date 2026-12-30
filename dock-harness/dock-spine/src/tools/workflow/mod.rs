@@ -259,7 +259,7 @@ impl Workflows {
     }
 
     /// `cwd` 那个项目在那份冻结的目录之后才有的工作流，按目录顺序。目录还没冻结就是空的。
-    /// 模型靠自带插件 `listings` 发的增量知道它们；告诉过没有，插件从历史里看。
+    /// 模型靠 `harness` 插件的 `listings` 部分发的增量知道它们；告诉过没有，插件从历史里看。
     pub(crate) fn added_since_listing(&self, cwd: &Path) -> Vec<WorkflowListing> {
         let Some(names) = self
             .frozen
@@ -444,7 +444,7 @@ const PARAMS: &str = r#"{"type":"object","properties":{"source":{"description":"
 const LISTING_MARKER: &str = "<system-reminder>\n可用工作流";
 /// 切换预设后旧目录还在历史里，补一句让它失效，免得模型照着调一颗已经不存在的工具。
 const RETRACT_MARKER: &str = "<system-reminder>\n工作流目录不再适用";
-/// 目录发出之后才有的工作流（自带插件 `listings` 发的增量）的开头。不能以上面两个标记开头。
+/// 目录发出之后才有的工作流（`harness` 插件的 `listings` 部分发的增量）的开头。不能以上面两个标记开头。
 const ADDED_MARKER: &str = "<system-reminder>\n新增工作流";
 
 /// 本会话实际注入的那份目录（`/context` 用它报「已计入消息」）。最近一条是撤回说明
@@ -464,7 +464,7 @@ pub(crate) fn injected_copy(exec: &Context) -> Option<String> {
 ///
 /// 目录冻结之后才有的工作流在 `added`：每条 `name`、`row`（同目录的写法）、`brief`（只剩
 /// 名字）；`added_head` 是增量的开头（以 `added_marker` 开头），`budget` 是一条增量能占的
-/// 字数。放哪、怎么重发、告诉过没有是自带插件 `listings` 的策略。
+/// 字数。放哪、怎么重发、告诉过没有是 `harness` 插件的 `listings` 部分的策略。
 pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
     let allowed = wants_listing(exec, WORKFLOW_TOOL_NAME);
     let cwd = crate::session::cwd::session_cwd(exec);
@@ -704,7 +704,7 @@ mod tests {
             .wait()
             .await
             .unwrap();
-        // 目录怎么进对话是自带插件 `listings` 的策略。
+        // 目录怎么进对话是 `harness` 插件的 `listings` 部分的策略。
         crate::install_policies(ctx).await.unwrap();
     }
 

@@ -37,7 +37,7 @@ pub use ops::{run_dream, run_flush, run_remember, run_remember_async};
 /// 每份记忆注入块固定的开头结构化标记。
 pub const MEMORY_MARKER: &str = "<system-reminder>\n# 长期记忆";
 
-/// 认「完整的一份」记忆块用的开头（[`MEMORY_MARKER`] 后面紧跟空行）。自带插件 `memory`
+/// 认「完整的一份」记忆块用的开头（[`MEMORY_MARKER`] 后面紧跟空行）。`harness` 插件的 `memory` 部分
 /// 之后只发变了的条目，那种增量的标题是 `# 长期记忆 · 索引更新`：也以 [`MEMORY_MARKER`]
 /// 开头，但不是完整的一份，认副本时不能算进来。
 pub const MEMORY_COPY_MARKER: &str = "<system-reminder>\n# 长期记忆\n\n";
@@ -53,7 +53,7 @@ pub fn render_reminder_body(root: &MemoryRoot) -> String {
 
 /// 这一页的记忆块（含 `<system-reminder>` 包裹与 [`MEMORY_MARKER`] 开头），`None` = 没开。
 ///
-/// 怎么进对话是自带插件 `memory` 的策略（前导 7、`changed`）：和 `AGENTS.md` 同一条规则——
+/// 怎么进对话是 `harness` 插件的 `memory` 部分的策略（前导 7、`changed`）：和 `AGENTS.md` 同一条规则——
 /// 只追加、不原地改写；内容和历史里最近一份一致就不注，记忆变了在尾部追加新版本，压缩
 /// 吃掉旧副本后下一步重新注入。
 pub(crate) fn memory_body(mem: &Memory) -> Option<String> {
@@ -68,7 +68,7 @@ pub(crate) fn memory_body(mem: &Memory) -> Option<String> {
 /// `host.view("memory")`：`enabled`、`body`（[`memory_body`]，没开是 `null`）、`marker`
 /// （认完整一份的开头，[`MEMORY_COPY_MARKER`]）。
 ///
-/// 自带插件 `memory` 再用通用的 `host.history` 读历史里的记忆提醒，还原「模型眼里现在的
+/// `harness` 插件的 `memory` 部分再用通用的 `host.history` 读历史里的记忆提醒，还原「模型眼里现在的
 /// 索引」，只发变了的条目——那是脚本里的策略，这里只给渲染好的内容。
 pub(crate) fn view(exec: &Context) -> Option<serde_json::Value> {
     let mem = exec.get::<Memory>(MEMORY)?;
@@ -849,7 +849,7 @@ mod tests {
     /// 这一步真的会进历史的那份记忆：条目经循环同一个解析。
     fn pending_memory_reminder(exec: &Context, mem: &Memory) -> Option<String> {
         let sessions = exec.get::<Sessions>(crate::names::SESSIONS)?;
-        // 自带插件 `memory` 排的那条（前导 7、`changed`）。
+        // `harness` 插件的 `memory` 部分排的那条（前导 7、`changed`）。
         let items = memory_body(mem)
             .map(|body| {
                 dock_base::types::ContextItem::preamble("memory", 7, body)
@@ -914,7 +914,7 @@ mod tests {
             .wait()
             .await
             .unwrap();
-        // 记忆怎么进对话是自带插件 `memory` 的策略。
+        // 记忆怎么进对话是 `harness` 插件的 `memory` 部分的策略。
         crate::install_policies(&root).await.unwrap();
         root.plugin(crate::agent_loop(), ())
             .unwrap()

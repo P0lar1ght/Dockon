@@ -311,14 +311,16 @@ async fn harness_root_tools_hold(
     }
     root.plugin(mcp_client(), ()).unwrap().wait().await.unwrap();
     root.plugin(agent_loop(), ()).unwrap().wait().await.unwrap();
-    // 系统提示（人设、协作段）、规约、循环守卫……是自带策略插件给的，和 `install_app` 一样装上。
+    // 系统提示（人设、协作段）、规约、循环守卫……是自带插件 `harness` 给的，和 `install_app` 一样装上。
     dock_spine::install_policies(&root).await.unwrap();
-    // 但不要自带的工作区策略：测试进程的 cwd 在 Dock 仓库里，它会给能写的子代理在这个仓库
-    // 建隔离工作树和分支（真跑出来过）。这里的用例本来就不测隔离（隔离在 spine 里测）。
-    root.require::<dock_spine::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
+    // 但关掉工作区隔离：测试进程的 cwd 在 Dock 仓库里，它会给能写的子代理在这个仓库建隔离
+    // 工作树和分支（真跑出来过）。这里的用例本来就不测隔离（隔离在 spine 里测）。
+    root.require::<dock_spine::PluginSettings>(dock_spine::PLUGIN_SETTINGS)
         .unwrap()
-        .set_disk_enabled_at(&dock_spine::bundled_root().join("workspace"), false)
-        .await
+        .set(
+            "harness",
+            json!({ "workspace": false }).as_object().unwrap(),
+        )
         .unwrap();
     let port = TestSession {
         ctx: root.clone(),
@@ -8972,12 +8974,8 @@ async fn plugin_settings_cards_reach_the_settings_page() {
     use dock_base::plugin_settings::SettingsSchema;
     use dock_spine::{PluginSettings, PLUGIN_SETTINGS};
 
+    // 插件设置已经在（测试树装策略时挂的，`install_policies`）。
     let root = harness_root().await;
-    root.plugin(dock_spine::plugin_settings(), ())
-        .unwrap()
-        .wait()
-        .await
-        .unwrap();
     let (addr, ticket, _serve) = serve_trusted(&root).await;
     let settings = root.require::<PluginSettings>(PLUGIN_SETTINGS).unwrap();
     let _card = settings
@@ -9000,7 +8998,10 @@ async fn plugin_settings_cards_reach_the_settings_page() {
     let listed = gui.call("plugin/settings/list", json!({})).await;
     assert_eq!(
         listed["result"]["plugins"],
-        json!([{ "pluginId": "deploy", "title": "部署助手" }]),
+        json!([
+            { "pluginId": "harness", "title": "Dock 的默认行为" },
+            { "pluginId": "deploy", "title": "部署助手" }
+        ]),
         "{listed}"
     );
     let got = gui
@@ -11514,11 +11515,10 @@ async fn preset_preview_builds_the_first_request_without_leaving_a_session() {
     );
 }
 
-/// 设置页列出 Dock 自带的策略插件（docs/HARNESS-POLICY.md）：能看、能启停、能复制到用户级
+/// 设置页列出 Dock 自带的 `harness`（docs/HARNESS-POLICY.md）：能看、能启停、能复制到用户级
 /// 去改——复制的那份立刻盖住自带的，删掉它自带的又装回来；自带的本身不能删。
-/// 拿 `chat` 演示：它只在日常聊天页起作用，同一进程里别的用例碰不到。
 #[tokio::test]
-async fn bundled_policy_plugins_are_listed_customizable_and_not_deletable() {
+async fn the_bundled_harness_is_listed_customizable_and_not_deletable() {
     let root = harness_root().await;
     let (addr, ticket, _serve) = serve_trusted(&root).await;
     let (mut gui, _) = Rpc::connect_as(addr, &ticket, GUI_ORIGIN).await;
@@ -11536,11 +11536,17 @@ async fn bundled_policy_plugins_are_listed_customizable_and_not_deletable() {
     let listed = gui.call("plugin/list", json!({})).await;
     let listing = &listed["result"];
     assert!(listing["bundledRoot"].is_string(), "{listing}");
-    let bundled = row(listing, "bundled", "chat");
+    let ids: Vec<&Value> = listing["disk"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["scope"] == "bundled")
+        .map(|p| &p["id"])
+        .collect();
+    assert_eq!(ids, ["harness"], "{listing}");
+    let bundled = row(listing, "bundled", "harness");
     assert_eq!(bundled["policy"], true, "{bundled}");
     assert_eq!(bundled["running"], true, "{bundled}");
-    let system = row(listing, "bundled", "system-prompt");
-    assert_eq!(system["running"], true, "{system}");
     let bundled_path = bundled["path"].as_str().unwrap().to_string();
 
     let refused = gui
@@ -11557,11 +11563,11 @@ async fn bundled_policy_plugins_are_listed_customizable_and_not_deletable() {
         .as_str()
         .unwrap_or_else(|| panic!("{made}"))
         .to_string();
-    let mine = row(&made["result"], "user", "chat");
+    let mine = row(&made["result"], "user", "harness");
     assert_eq!(mine["path"], json!(copied), "{made}");
     assert_eq!(mine["running"], true, "复制的那份换上了：{mine}");
     assert_eq!(mine["policy"], true, "盖住自带策略的那份也算策略");
-    let shadowed = row(&made["result"], "bundled", "chat");
+    let shadowed = row(&made["result"], "bundled", "harness");
     assert_eq!(shadowed["running"], false, "{shadowed}");
     assert!(
         shadowed["shadowedBy"].is_string(),
@@ -11578,7 +11584,7 @@ async fn bundled_policy_plugins_are_listed_customizable_and_not_deletable() {
     );
 
     let removed = gui.call("plugin/delete", json!({ "path": copied })).await;
-    let back = row(&removed["result"], "bundled", "chat");
+    let back = row(&removed["result"], "bundled", "harness");
     assert_eq!(
         back["running"], true,
         "删掉复制的那份，自带的装回来：{back}"

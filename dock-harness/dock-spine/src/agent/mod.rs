@@ -2,7 +2,7 @@
 //!
 //! 「出了文本但还不该收尾」「跑到一半要提醒」「原地打转要停下」这类扩展走 waterfall
 //! （`agent/pre-step`、`agent/step-start`、`agent/step-end`、`agent/turn-end`），不在这里
-//! 加 `if`。循环只数事实，默认策略是自带插件（`dynamic_runner/builtin/loop-guard`）。
+//! 加 `if`。循环只数事实，默认策略是自带插件 `harness`（`dynamic_runner/builtin/harness`）。
 
 pub mod agents;
 pub mod capability;

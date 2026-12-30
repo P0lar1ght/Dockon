@@ -287,8 +287,8 @@ pub trait SpawnPort {
   `plugin.toml` 只在没有时写，停用留得住），按用户级信任、不问；`plugin_roots()` 里排第一，
   同 id 的用户级（`~/.dock/plugins/<id>/`）/ 项目级盖住它。开发时 `DOCK_BUNDLED_DIR` 指向源码目录，
   同名 `source.rhai` 以那个目录为准（见 `docs/DEVELOPMENT.md`）。
-- **内置策略 `workspace`**：只读 → 不表态；git → `isolate: true`；非 git 能写 → 提醒共用目录。
-  想换策略：同名插件盖住，或设置里停用。
+- **默认策略**（自带插件 `harness` 的 `workspace` 部分）：只读 → 不表态；git → `isolate: true`；非 git 能写 → 提醒共用目录。
+  想换策略：关掉 `harness` 的「工作区隔离」开关，自己写个插件挂 `session/spawn`。
 - Dock 退出时（TUI / serve / serve --remote 都走 `main` 末尾）`Subagents::settle_worktrees` 把还挂着的树一起收尾，留下的分支打到 stderr。
 - 已知缺口：`/sandbox` 列不出这些树；进程被强杀（不走正常退出）时不收。
 

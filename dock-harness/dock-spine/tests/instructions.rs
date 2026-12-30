@@ -49,7 +49,7 @@ async fn agents_md_lands_in_the_history_not_the_system_prompt() {
     let root = Context::new();
     install_fakes(&root).await.unwrap();
     // 五件套里没有策略（`install_app` 才装），测接线就得自己装上：规约是自带插件
-    // `instructions` 排的条目。
+    // `harness` 排的条目。
     install_policies(&root).await.unwrap();
     root.plugin(agent_loop(), ()).unwrap().wait().await.unwrap();
 
@@ -138,7 +138,7 @@ async fn a_second_turn_does_not_duplicate_the_copy() {
     let root = Context::new();
     install_fakes(&root).await.unwrap();
     // 五件套里没有策略（`install_app` 才装），测接线就得自己装上：规约是自带插件
-    // `instructions` 排的条目。
+    // `harness` 排的条目。
     install_policies(&root).await.unwrap();
     root.plugin(agent_loop(), ()).unwrap().wait().await.unwrap();
     let sessions = root.require::<Sessions>(SESSIONS).unwrap();
@@ -163,7 +163,7 @@ async fn a_child_isolate_gets_its_own_copy() {
     let root = Context::new();
     install_fakes(&root).await.unwrap();
     // 五件套里没有策略（`install_app` 才装），测接线就得自己装上：规约是自带插件
-    // `instructions` 排的条目。
+    // `harness` 排的条目。
     install_policies(&root).await.unwrap();
     root.plugin(agent_loop(), ()).unwrap().wait().await.unwrap();
 

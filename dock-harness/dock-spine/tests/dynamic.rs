@@ -4679,16 +4679,16 @@ async fn example_trim_output_strips_colors_and_long_middles() {
 
 // —— 自带的工作区策略（docs/SUBAGENT-FORK.md 7.4）————————————————————————————————
 
-/// 自带插件物化到 `$DOCK_HOME/bundled/plugins/workspace/`，装上后在 `session/spawn` 上给决定：
+/// 自带插件物化到 `$DOCK_HOME/bundled/plugins/harness/`，装上后在 `session/spawn` 上给决定：
 /// git 项目里能写的隔离；只读的不管；不是 git 项目的能写的共用目录并提醒。
 #[tokio::test]
-async fn the_bundled_workspace_plugin_decides_isolation() {
+async fn the_bundled_harness_decides_isolation() {
     use dock_spine::spawn_plan::{plan, SpawnKind, SpawnPlan};
     let home = tempfile::tempdir().unwrap();
     let _env = dock_base::test_env::scoped().set("DOCK_HOME", home.path());
     let root = boot().await;
     let bundled = dock_spine::bundled_root();
-    assert!(bundled.join("workspace/source.rhai").is_file());
+    assert!(bundled.join("harness/source.rhai").is_file());
     let runner = root
         .require::<DynamicRunner>(DYNAMIC_CORDIS_RUNNER)
         .unwrap();
@@ -4731,7 +4731,7 @@ async fn the_bundled_workspace_plugin_decides_isolation() {
     assert!(note.contains("/proj") && note.contains("share"), "{note}");
 
     // 用户级同名插件盖住自带的。
-    let user = home.path().join("plugins/workspace");
+    let user = home.path().join("plugins/harness");
     std::fs::create_dir_all(&user).unwrap();
     std::fs::write(
         user.join("source.rhai"),
@@ -4739,9 +4739,9 @@ async fn the_bundled_workspace_plugin_decides_isolation() {
     )
     .unwrap();
     let roots = dock_spine::plugin_roots();
-    let (found, shadowed) = dock_spine::find_disk("workspace", None, &roots).unwrap();
+    let (found, shadowed) = dock_spine::find_disk("harness", None, &roots).unwrap();
     assert_eq!(found.path, user);
-    assert_eq!(shadowed.unwrap(), bundled.join("workspace"));
+    assert_eq!(shadowed.unwrap(), bundled.join("harness"));
 }
 
 // —— 效果 map（docs/HARNESS-POLICY.md 第 4–5 节）————————————————————————————
@@ -4969,7 +4969,7 @@ async fn rhai_can_replace_the_builtin_instructions_with_its_own() {
         .workspace_cwd()
         .expect("boot pins a project");
     std::fs::write(project.join("AGENTS.md"), "先跑测试。\n").unwrap();
-    // 自带策略装上（`instructions` 会排内置的规约），再装要压掉它的那颗。
+    // 自带的 `harness` 装上（它会排内置的规约），再装要压掉那一条的插件。
     dock_spine::install_policies(&root).await.unwrap();
     run_rhai(&root, "own-rules", RHAI_OWN_RULES).await;
     root.require::<LoopHandle>(AGENT_LOOP)

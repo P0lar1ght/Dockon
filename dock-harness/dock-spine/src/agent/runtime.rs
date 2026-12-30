@@ -45,7 +45,7 @@ const EMPTY_SAMPLE_FALLBACK: &str =
 /// 连着几步一模一样就无论如何停下：同上，`loop.stationary`（最晚第 12 步停）全被压掉
 /// 时的兜底。
 const HARD_REPEAT_RUN: u32 = 32;
-/// 原地打转那张停下票的 id（自带插件 `loop-guard` 投的）：赢了报 [`Error::Stationary`]，
+/// 原地打转那张停下票的 id（`harness` 插件的 `loop-guard` 部分投的）：赢了报 [`Error::Stationary`]，
 /// 别的停下票报 [`Error::Stopped`]。
 const STATIONARY_VOTE: &str = "loop.stationary";
 
@@ -196,8 +196,8 @@ async fn grok_sample_loop(
     // turn-end 续跑不清零，要清也得先有一步正文。
     let mut empty_streak = 0u32;
     // 没有步数上限（grok-build 的 `max_turns` 默认不限，Codex 也不设）。兜底是连续
-    // 相同步检测：这里只数，提醒 / 停下是 `agent/step-end` 上的策略（内置
-    // 插件 `loop-guard`），见 `agent::stationarity`。
+    // 相同步检测：这里只数，提醒 / 停下是 `agent/step-end` 上的策略（自带插件
+    // `harness` 的 `loop-guard` 部分），见 `agent::stationarity`。
     let mut identical = super::stationarity::IdenticalSteps::default();
     let mut recovery_attempt = 0u32;
     let mut strip_images = false;

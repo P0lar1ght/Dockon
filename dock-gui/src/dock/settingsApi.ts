@@ -352,9 +352,9 @@ export interface DiskPlugin {
   id: string;
   name: string;
   purpose: string;
-  /** `bundled` = Dock 自带的策略插件（系统提示、规约、记忆、循环守卫…）：只读，能启停、能复制到用户级去改，不能删。 */
+  /** `bundled` = Dock 自带的 harness（系统提示、规约、记忆、循环守卫…）：只读，能启停、能复制到用户级去改，不能删。 */
   scope: "bundled" | "user" | "project";
-  /** 这个 id 是 Dock 自带的策略（自带那份，或盖住它的同名插件）：预设的插件名单管不住它。 */
+  /** 这个 id 是 Dock 自带的（自带那份，或盖住它的同名插件）：预设的插件名单管不住它。 */
   policy?: boolean;
   /** 项目级的那个项目目录；用户级是 null。 */
   project: string | null;

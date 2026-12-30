@@ -3,8 +3,8 @@ use cordis::{plugin, Context, Inject, Plugin};
 use crate::names::{CONTEXT, PROMPT_ASSEMBLE, SYSTEM_PROMPT};
 use crate::prompt::context_book::ContextBook;
 
-/// 系统提示的段落槽位。产品里的段都是自带插件 `system-prompt` 给的（基座、人设 20、
-/// 协作方式 22，见 `dynamic_runner/builtin/system-prompt/source.rhai`）；同 order 按 id
+/// 系统提示的段落槽位。产品里的段都是 `harness` 插件的 `system-prompt` 部分给的（基座、人设 20、
+/// 协作方式 22，见 `dynamic_runner/builtin/harness/source.rhai`）；同 order 按 id
 /// 排，提示词字节稳定，与插件挂载先后无关。
 ///
 /// 这张表里**没有任何一段跟着 cwd 变**：规约、记忆与两份目录都在消息流里（自带插件排的
@@ -229,7 +229,7 @@ impl PromptAssembly {
     /// 插件挂载先后决定 —— 提示词要字节稳定（前缀缓存）。
     pub fn render(&self) -> String {
         let (head_id, head) = self.head();
-        // 头部被压掉、或者没有（自带的 `system-prompt` 插件停用了）：剩下的段照样空一行
+        // 头部被压掉、或者没有（自带的 `harness` 停用了，或关了「系统提示」）：剩下的段照样空一行
         // 连起来，开头不留空行。
         let head = if self.is_suppressed(&head_id) || (self.replace.is_none() && head.is_empty()) {
             None
@@ -269,7 +269,7 @@ impl SystemPrompt {
 
     /// Run the `system-prompt/assemble` waterfall and render. Content comes from
     /// `"context"` (`ContextBook`) and the waterfall — in the product, the bundled
-    /// `system-prompt` plugin (docs/HARNESS-POLICY.md); this assembler owns no
+    /// `harness` plugin (docs/HARNESS-POLICY.md); this assembler owns no
     /// product copy. Missing `"context"` falls back to the fake seed used in tests.
     pub fn assemble_on(&self, exec: &Context) -> String {
         self.assemble_parts_on(exec).render()
@@ -292,7 +292,7 @@ impl SystemPrompt {
 }
 
 /// 测试树（[`crate::install_without_llm`] 及基于它的假树）的占位基座：`SystemPrompt::fake`
-/// 那句。产品树（[`crate::install_app`]）不挂它——基座是自带插件 `system-prompt` 给的，
+/// 那句。产品树（[`crate::install_app`]）不挂它——基座是 `harness` 插件的 `system-prompt` 部分给的，
 /// 那颗被停用时系统提示里就真的没有基座，不会漏出这句占位。
 pub fn fake_base() -> Plugin {
     plugin(

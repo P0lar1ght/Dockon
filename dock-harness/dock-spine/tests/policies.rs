@@ -1,6 +1,6 @@
-//! Dock 自带的策略插件（`dynamic_runner/builtin/`，docs/HARNESS-POLICY.md）：系统提示、
-//! 规约、记忆、目录、名册、循环守卫都是 Rhai 脚本给的。这里测脚本本身——拼出来的东西
-//! 对不对、阈值和文案对不对、预设名单管不住它们、同名插件盖得住它们。
+//! Dock 自带的 `harness` 插件（`dynamic_runner/builtin/harness/`，docs/HARNESS-POLICY.md）：
+//! 系统提示、规约、记忆、目录、名册、循环守卫都是它给的。这里测脚本本身——拼出来的东西对不对、
+//! 阈值和文案对不对、每一部分能不能单独关、预设名单管不住它、同名插件盖得住它。
 //!
 //! 单独一个测试二进制：每个用例都要一份隔离的 `DOCK_HOME`（自带插件物化在那里）。
 
@@ -117,7 +117,7 @@ async fn a_blank_replacement_keeps_the_base() {
     assert!(text.starts_with("思考过程使用中文"), "{text}");
 }
 
-/// 预设的 `plugins` 名单只管第三方插件：名单里没有 `system-prompt`，基座也照样在。
+/// 预设的 `plugins` 名单只管第三方插件：名单里没有 `harness`，基座也照样在。
 #[tokio::test]
 async fn a_preset_plugin_list_does_not_drop_the_bundled_policies() {
     let _env = dock_base::test_env::scoped().home();
@@ -130,12 +130,12 @@ async fn a_preset_plugin_list_does_not_drop_the_bundled_policies() {
     assert!(text.starts_with("思考过程使用中文"), "{text}");
 }
 
-/// 用户级同名插件盖住自带的：`~/.dock/plugins/system-prompt/` 给的基座生效。
+/// 用户级同名插件盖住自带的：`~/.dock/plugins/harness/` 给的基座生效。
 #[tokio::test]
 async fn a_user_plugin_with_the_same_id_replaces_the_bundled_one() {
     let env = dock_base::test_env::scoped().home();
     let home = std::path::PathBuf::from(std::env::var("DOCK_HOME").unwrap());
-    let dir = home.join("plugins").join("system-prompt");
+    let dir = home.join("plugins").join("harness");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("source.rhai"),
@@ -151,18 +151,40 @@ async fn a_user_plugin_with_the_same_id_replaces_the_bundled_one() {
     drop(env);
 }
 
-/// 项目里放一个同名的 `system-prompt/`、还没点过头：不能把基座整个拿掉——退回自带的
+/// 只换系统提示不用复制整份 `harness`：别的插件回的 `base` 盖得住自带的，人设照常跟着预设。
+#[tokio::test]
+async fn another_plugin_can_replace_just_the_base() {
+    let _env = dock_base::test_env::scoped().home();
+    let plugins = dock_base::config::dock_home().join("plugins");
+    std::fs::create_dir_all(plugins.join("my-prompt")).unwrap();
+    std::fs::write(
+        plugins.join("my-prompt/source.rhai"),
+        r#"#{ inject: [], apply: |host| {
+            host.on("system-prompt/assemble", |p| { #{ base: "我自己的基座" } });
+        } }"#,
+    )
+    .unwrap();
+    let mut preset = AgentPreset::new("p");
+    preset.persona = "你是发布助手。".into();
+    let root = tree(Some(preset)).await;
+    root.require::<dock_spine::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
+        .unwrap()
+        .boot_disk_from(&[(dock_spine::PersistScope::User, plugins)])
+        .await;
+    let (ids, text) = assembled(&root);
+    assert_eq!(ids, ["base", "persona"]);
+    assert!(text.starts_with("我自己的基座"), "{text}");
+    assert!(text.contains("你是发布助手。"), "{text}");
+}
+
+/// 项目里放一个同名的 `harness/`、还没点过头：不能把基座整个拿掉——退回自带的
 /// 那份（问是在启动装磁盘插件时问，点头了才换上）。以前按「项目级胜出」挑中它、又因为
 /// 没信任跳过，结果这一 id 什么都没装。
 #[tokio::test]
 async fn an_untrusted_project_plugin_with_the_same_id_keeps_the_bundled_one() {
     let project = tempfile::tempdir().unwrap();
     let env = dock_base::test_env::scoped().home().cwd(project.path());
-    let dir = project
-        .path()
-        .join(".dock")
-        .join("plugins")
-        .join("system-prompt");
+    let dir = project.path().join(".dock").join("plugins").join("harness");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("source.rhai"),
@@ -176,6 +198,75 @@ async fn an_untrusted_project_plugin_with_the_same_id_keeps_the_bundled_one() {
     assert_eq!(ids, ["base"]);
     assert!(text.starts_with("思考过程使用中文"), "{text}");
     drop(env);
+}
+
+// —— 每一部分的开关 ———————————————————————————————————————————————————————
+
+/// 关掉一部分只少那一部分，别的照常；改了立刻生效，不用重新加载，再打开又回来。
+#[tokio::test]
+async fn each_part_has_its_own_live_switch() {
+    use dock_spine::spawn_plan::{plan, SpawnPlan};
+    let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
+    std::fs::write(
+        dock_base::config::dock_home().join("AGENTS.md"),
+        "先跑测试。\n",
+    )
+    .unwrap();
+    let root = tree(None).await;
+    root.plugin(dock_spine::tool_memory(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    // 每一部分各看一样只有它给得出来的东西。
+    let working = || -> Vec<&str> {
+        let told = dock_spine::step_start_reminders(&root, 0).join("\n");
+        let empty = StepEnd::new(
+            0,
+            "main",
+            StepKind::Empty,
+            vec![],
+            3,
+            0,
+            "",
+            RepeatClass::Normal,
+        );
+        let writer = SpawnPlan {
+            git: true,
+            ..SpawnPlan::default()
+        };
+        [
+            (
+                "system-prompt",
+                assembled(&root).1.starts_with("思考过程使用中文"),
+            ),
+            ("instructions", told.contains("先跑测试。")),
+            ("memory", told.contains("# 长期记忆")),
+            ("loop-guard", step_end(&root, empty).1.is_some()),
+            ("workspace", plan(&root, writer).isolate),
+        ]
+        .into_iter()
+        .filter_map(|(part, works)| works.then_some(part))
+        .collect()
+    };
+    let all = working();
+    assert_eq!(all.len(), 5, "{all:?}");
+    let settings = root
+        .require::<dock_spine::PluginSettings>(dock_spine::PLUGIN_SETTINGS)
+        .unwrap();
+    let switch = |part: &str, on: bool| {
+        let values = serde_json::json!({ part: on });
+        settings
+            .set("harness", values.as_object().unwrap())
+            .unwrap();
+    };
+    for part in &all {
+        switch(part, false);
+        let rest: Vec<&str> = all.iter().copied().filter(|p| p != part).collect();
+        assert_eq!(working(), rest, "关掉 {part}");
+        switch(part, true);
+        assert_eq!(working(), all, "再打开 {part}");
+    }
 }
 
 // —— loop-guard ———————————————————————————————————————————————————————————

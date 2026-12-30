@@ -82,7 +82,7 @@ Dock 有终端（`dock`）和桌面端两个界面，背后是同一个 agent。
 - 项目里的 `.dock/config.toml`、`.dock/lsp.json` 第一次用之前会弹确认，写明要跑的命令和要连的地址；
   没同意就当没有这个文件，改了内容会再问。
 - `/lsp status` 看认出了哪些；`/lsp setup` 把它们写入项目 `.dock/lsp.json`，好改选项。
-- 不要自动报错：侧栏「插件」→「Dock 自带」里停用「代码检查」；只关一种语言在 `lsp.json` 里写 `"diagnostics": false`。
+- 不要自动报错：侧栏「插件」→ harness →「配置」里关掉「代码检查」，终端是 `/cordis set harness diagnostics false`；只关一种语言在 `lsp.json` 里写 `"diagnostics": false`。
 
 ## 记忆
 

@@ -72,7 +72,7 @@ pub use persist::{
     project_root, DisableReceipt, DiskGrants, DiskPluginView, DiskSpec, ReloadReceipt,
     ReloadStatus, PERSIST_SESSION,
 };
-pub(crate) use persist::{load_dir, valid_disk_id};
+pub(crate) use persist::{load_dir, valid_disk_id, HARNESS};
 
 /// 模型能看到的「源码太大」提示（`every_cordis_name_in_model_text_is_a_live_tool` 查它）。
 #[cfg(test)]

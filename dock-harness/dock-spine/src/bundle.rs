@@ -10,7 +10,7 @@ use crate::host::hooks_bridge::{hooks_bridge, hooks_command};
 use crate::host::mcp_app_context::mcp_app_context;
 use crate::host::mcp_app_views::mcp_app_views;
 use crate::host::permissions::permissions;
-use crate::host::plugin_settings::plugin_settings;
+use crate::host::plugin_settings::{plugin_settings, PluginSettings};
 use crate::host::sandbox::sandbox;
 use crate::host::settings::settings;
 use crate::host::settings_commands::settings_commands;
@@ -23,7 +23,7 @@ use crate::host::turn_changes::turn_changes;
 use crate::host::user_edits::user_edits;
 use crate::llm::compact::{compact, compact_command};
 use crate::llm::sampler::{llm, LlmConfig, LlmMode};
-use crate::names::DYNAMIC_CORDIS_RUNNER;
+use crate::names::{DYNAMIC_CORDIS_RUNNER, PLUGIN_SETTINGS};
 use crate::prompt::assemble::system_prompt;
 use crate::prompt::context_book::context;
 use crate::session::commands::session_commands;
@@ -70,7 +70,7 @@ pub async fn install_core(ctx: &Context) -> Result<()> {
 /// Core + echo `"tools"`. No `llm` — the harness mounts that plugin.
 pub async fn install_without_llm(ctx: &Context) -> Result<()> {
     install_core(ctx).await?;
-    // 测试树的占位基座（产品的基座是自带插件 `system-prompt` 给的）。
+    // 测试树的占位基座（产品的基座是 `harness` 插件的 `system-prompt` 部分给的）。
     ctx.plugin(crate::prompt::assemble::fake_base(), ())?
         .wait()
         .await?;
@@ -160,10 +160,13 @@ pub async fn install_offline(ctx: &Context) -> Result<()> {
     Ok(())
 }
 
-/// 装上 harness 的策略：自带的策略插件（系统提示、规约、记忆、目录、名册、循环守卫、
-/// 工作区，docs/HARNESS-POLICY.md）。没挂插件运行器就先挂上。[`install_app`] 自己会装；
-/// 别的树（测试、精简的 harness）要产品同款的行为就调它。
+/// 装上 Dock 的默认行为：自带插件 `harness`（系统提示、规约、记忆、目录、名册、循环守卫、
+/// 工作区，docs/HARNESS-POLICY.md）。它要的插件设置和插件运行器没挂就先挂上。[`install_app`]
+/// 自己会装；别的树（测试、精简的 harness）要产品同款的行为就调它。
 pub async fn install_policies(ctx: &Context) -> Result<()> {
+    if ctx.get::<PluginSettings>(PLUGIN_SETTINGS).is_none() {
+        ctx.plugin(plugin_settings(), ())?.wait().await?;
+    }
     if ctx.get::<DynamicRunner>(DYNAMIC_CORDIS_RUNNER).is_none() {
         ctx.plugin(dynamic_runner(), ())?.wait().await?;
     }
@@ -258,8 +261,8 @@ pub async fn install_app(ctx: &Context) -> Result<()> {
     ctx.plugin(tool_browser(), ())?.wait().await?;
     ctx.plugin(dynamic_runner(), ())?.wait().await?;
     if let Some(runner) = ctx.get::<DynamicRunner>(DYNAMIC_CORDIS_RUNNER) {
-        // harness 的策略（系统提示、规约、记忆、目录、名册、循环守卫）是自带插件给的：
-        // 等它们装好再往下走，第一轮之前一定就位。其余插件在后台装。
+        // 系统提示、规约、记忆、目录、名册、循环守卫都是自带插件 `harness` 给的：
+        // 等它装好再往下走，第一轮之前一定就位。其余插件在后台装。
         runner.boot_bundled().await;
         tokio::spawn(async move {
             runner.boot_disk().await;
