@@ -33,7 +33,7 @@ src/shape.ts:3 Type 'string' is not assignable to type 'number'.
 （[HARNESS-POLICY.md](../HARNESS-POLICY.md)）。
 
 分工：Rust 收集和比对，摆在只读视图 `diagnostics` 里；说不说、怎么说是自带插件
-`harness` 的 `diagnostics` 部分（`dynamic_runner/builtin/harness/source.rhai`）。
+`harness` 的 `diagnostics` 部分（`dock-plugins/src/runner/builtin/harness/source.rhai`）。
 
 ## 支持的语言
 

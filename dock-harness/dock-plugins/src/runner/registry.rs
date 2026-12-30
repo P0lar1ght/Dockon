@@ -15,7 +15,7 @@ use tokio::sync::watch;
 
 use super::factories::FactoryInfo;
 use super::RunReceipt;
-use crate::host::slash::SlashEntry;
+use dock_spine::host::slash::SlashEntry;
 
 pub type StartOutcome = Result<RunReceipt, String>;
 
@@ -411,7 +411,7 @@ pub fn fiber_label(state: FiberState) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::dynamic_runner::RunReceipt;
+    use crate::runner::RunReceipt;
 
     fn dummy_ok() -> RunReceipt {
         RunReceipt {

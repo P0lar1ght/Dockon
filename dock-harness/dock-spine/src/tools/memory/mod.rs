@@ -914,45 +914,6 @@ mod tests {
         assert!(pending_memory_reminder(&root, &mem).is_none());
     }
 
-    /// 记忆和工作区规约一样是整场对话的背景：新会话里排在第一条用户消息之前，
-    /// 不同新会话的请求头才能逐字节相同、跨会话命中上游前缀缓存。
-    #[tokio::test]
-    async fn fresh_session_puts_memory_before_the_first_prompt() {
-        use crate::names::SESSIONS;
-        use crate::session::log::Sessions;
-        let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
-        let root = Context::new();
-        crate::bundle::install_fakes(&root).await.unwrap();
-        root.plugin(tool_memory(), ())
-            .unwrap()
-            .wait()
-            .await
-            .unwrap();
-        // 记忆怎么进对话是 `harness` 插件的 `memory` 部分的策略。
-        crate::install_policies(&root).await.unwrap();
-        root.plugin(crate::agent_loop(), ())
-            .unwrap()
-            .wait()
-            .await
-            .unwrap();
-        let sessions = root.require::<Sessions>(SESSIONS).unwrap();
-        crate::LoopHandle::new(root.clone(), std::sync::Arc::new(crate::GrokStep))
-            .run("hello")
-            .await
-            .unwrap();
-
-        let history = sessions.model_history();
-        let memory = history
-            .iter()
-            .position(|e| matches!(e, LogEvent::SystemReminder(t) if t.starts_with(MEMORY_MARKER)))
-            .expect("记忆没注入");
-        let user = history
-            .iter()
-            .position(|e| matches!(e, LogEvent::User(_)))
-            .expect("user");
-        assert!(memory < user, "{:?}", sessions.kinds());
-    }
-
     /// `MEMORY.md` 由会话内容沉淀而来，里面的 `<system-reminder>` 变体不能提前闭合
     /// 或伪造 harness 的提醒框架（与 `AGENTS.md` 走同一套中和）。
     #[test]

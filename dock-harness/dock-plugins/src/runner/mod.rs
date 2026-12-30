@@ -8,8 +8,14 @@
 //! 不再有模型工具直接调它们——和 DSH 退役 define/run 模型工具的理由一样：
 //! 两套生命周期让模型在「会话插件」和「磁盘插件」之间来回搬，id 也跟着分裂。
 
+mod callback;
+pub mod control;
 pub mod extend;
 mod factories;
+mod host_callbacks;
+mod host_core;
+mod host_fns;
+mod host_observe;
 mod lifecycle;
 mod path_bytes;
 mod persist;
@@ -19,43 +25,17 @@ mod rhai_host;
 mod rhai_http;
 mod rhai_packages;
 mod rhai_regex;
-mod rhai_secret;
 mod rhai_time;
-pub(crate) mod wait;
 
 use std::sync::{Arc, Mutex};
 
 use cordis::{plugin, Context, Disposable, Fiber, FiberState, Inject, Plugin};
 use tokio::sync::watch;
 
-use crate::host::slash::{Slash, SlashEntry};
-use crate::host::tui_slots::TuiSlots;
-use crate::names::{DYNAMIC_CORDIS_RUNNER, RHAI_BAGS, SLASH, TOOLS, TUI_SLOTS};
-use crate::tools::registry::Tools;
-
-/// One line of a session event, for a Rhai hook: whitespace flattened, cut to
-/// `max` characters. `session/event` hands hooks a **preview**, not the whole
-/// text — the accounting reminder has to survive that cut, so its first line
-/// carries the sentinel.
-pub(crate) fn preview(text: &str, max: usize) -> String {
-    let flat: String = text
-        .chars()
-        .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .collect();
-    let flat = flat.trim();
-    if flat.chars().count() <= max {
-        return flat.to_string();
-    }
-    let mut out = String::new();
-    for (i, c) in flat.chars().enumerate() {
-        if i >= max {
-            break;
-        }
-        out.push(c);
-    }
-    out.push('…');
-    out
-}
+use dock_spine::host::slash::{Slash, SlashEntry};
+use dock_spine::host::tui_slots::TuiSlots;
+use dock_spine::names::{DYNAMIC_CORDIS_RUNNER, PLUGIN_BAGS, SLASH, TOOLS, TUI_SLOTS};
+use dock_spine::tools::registry::Tools;
 
 use factories::{list_factories, lookup_factory, DYN_HOLD_GATE};
 use lifecycle::{host_status, missing_services, start_host_half};
@@ -72,19 +52,20 @@ pub use persist::{
     project_root, DisableReceipt, DiskGrants, DiskPluginView, DiskSpec, ReloadReceipt,
     ReloadStatus, PERSIST_SESSION,
 };
-pub(crate) use persist::{load_dir, valid_disk_id, HARNESS};
+pub(crate) use persist::{load_dir, valid_disk_id};
 
 /// 模型能看到的「源码太大」提示（`every_cordis_name_in_model_text_is_a_live_tool` 查它）。
 #[cfg(test)]
 pub(crate) fn rhai_host_inline_too_large() -> &'static str {
     rhai_host::INLINE_TOO_LARGE
 }
+pub(crate) use host_core::Trial;
+pub use host_fns::PluginBags;
+pub(crate) use host_observe::describe_lines as observer_lines;
 pub use registry::{
     Attempt, AttemptStatus, Fault, Package, PersistScope, PluginOrigin, RunMode, Surface,
 };
-pub(crate) use rhai_host::Trial;
-pub use rhai_host::{builtins_lines, RhaiBag, RhaiBags};
-pub use rhai_secret::{delete_secret, secret_names, set_secret};
+pub use rhai_host::builtins_lines;
 
 use registry::{FaultCell, SurfaceCell};
 use rhai_host::{MAX_FILE_SOURCE, MAX_INLINE_SOURCE};
@@ -205,8 +186,8 @@ pub struct DynamicRunner {
     /// 项目插件的信任记录放哪（`None` = `$DOCK_HOME/plugins-trust.json`）。和 `http_params`
     /// 一样存一份好让测试换掉：测试不碰本机的 `$DOCK_HOME`，又不用抢进程级的 env 锁。
     trust_store: Arc<Mutex<Option<std::path::PathBuf>>>,
-    /// 之后装的插件都算试跑（`dock check plugin`），见 [`rhai_host::Trial`]。
-    trial: Arc<Mutex<Option<rhai_host::Trial>>>,
+    /// 之后装的插件都算试跑（`dock check plugin`），见 [`host_core::Trial`]。
+    trial: Arc<Mutex<Option<host_core::Trial>>>,
 }
 
 impl DynamicRunner {
@@ -226,7 +207,7 @@ impl DynamicRunner {
     }
 
     /// 之后装的插件都算试跑：读得到它存过的东西，写不落盘；定时器记在回的这份里，不排时间。
-    pub(crate) fn only_try(&self) -> rhai_host::Trial {
+    pub(crate) fn only_try(&self) -> host_core::Trial {
         self.trial
             .lock()
             .unwrap()
@@ -241,8 +222,8 @@ impl DynamicRunner {
 
     pub(crate) fn trust_store(&self) -> std::path::PathBuf {
         self.trust_store.lock().unwrap().clone().unwrap_or_else(|| {
-            crate::host::hooks_bridge::trust::store_path(
-                crate::host::hooks_bridge::trust::PLUGINS_FILE,
+            dock_spine::host::hooks_bridge::trust::store_path(
+                dock_spine::host::hooks_bridge::trust::PLUGINS_FILE,
             )
         })
     }
@@ -254,7 +235,7 @@ impl DynamicRunner {
             .lock()
             .unwrap()
             .clone()
-            .unwrap_or_else(crate::tools::web::web_fetch_params)
+            .unwrap_or_else(dock_spine::tools::web::web_fetch_params)
     }
 
     pub fn set_http_params(&self, params: dock_web::WebFetchParams) {
@@ -503,7 +484,7 @@ impl DynamicRunner {
         mode: RunMode,
         plan: Plan,
     ) -> Result<RunReceipt, String> {
-        let page = crate::tools::registry::exec_ctx();
+        let page = dock_spine::tools::registry::exec_ctx();
         let info = lookup_factory(&plan.factory)
             .ok_or_else(|| format!("factory {} is no longer registered", plan.factory))?;
         // 每次启动一本新账：失败的那次登记了一半的东西已经随 fiber 回滚，不该留在账上。
@@ -738,7 +719,7 @@ impl DynamicRunner {
         if self.ctx.get::<DynNote>(DYN_NOTE).is_some() {
             out.push((DYN_NOTE.into(), "note factory".into()));
         }
-        if let Some(bags) = self.ctx.get::<RhaiBags>(RHAI_BAGS) {
+        if let Some(bags) = self.ctx.get::<PluginBags>(PLUGIN_BAGS) {
             out.extend(bags.list());
         }
         out
@@ -796,7 +777,7 @@ impl DynamicRunner {
                     .filter(|name| service_present(&self.ctx, name))
                     .cloned()
                     .collect();
-                if let Some(bags) = self.ctx.get::<RhaiBags>(RHAI_BAGS) {
+                if let Some(bags) = self.ctx.get::<PluginBags>(PLUGIN_BAGS) {
                     for (name, owner) in bags.list() {
                         if owner == plugin_id && !provides_live.contains(&name) {
                             provides_live.push(name);
@@ -1046,7 +1027,7 @@ fn service_present(ctx: &Context, name: &str) -> bool {
         DYN_ECHO => ctx.get::<DynEcho>(DYN_ECHO).is_some(),
         DYN_NOTE => ctx.get::<DynNote>(DYN_NOTE).is_some(),
         DYN_HOLD_GATE => false,
-        _ => ctx.get::<RhaiBag>(name).is_some(),
+        _ => ctx.get::<dock_spine::PluginBag>(name).is_some(),
     }
 }
 
@@ -1101,7 +1082,7 @@ fn prepare_rhai_source(source: Option<SourceInput>) -> Result<PreparedRhai, Stri
 /// `cordis-dynamic` group fiber; teardown is ordinary `fiber.dispose()`.
 pub fn dynamic_runner() -> Plugin {
     plugin("dynamic-runner", Inject::new(), |ctx, _: &()| {
-        ctx.provide(RHAI_BAGS, RhaiBags::new())?;
+        ctx.provide(PLUGIN_BAGS, PluginBags::new())?;
         let runner = DynamicRunner::new(ctx.clone());
         ctx.provide(DYNAMIC_CORDIS_RUNNER, runner.clone())?;
         Ok(Some(Disposable::from_async(move || async move {

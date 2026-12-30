@@ -29,8 +29,10 @@ dock-infra/        基础设施：隔离、存储、观测、模型网关；不�
   dock-llm/        模型网关：三条 wire（Responses / chat / Messages）、订阅通道、models.dev 目录、试连上游；spine 的 llm/http 接成 `"llm"` 的 HTTP 采样器
   dock-tts/        语音合成客户端：OpenAI 兼容的 `/audio/speech` + 落盘缓存；不含插件，不依赖 `dock-base`（画布是独立进程），画布配音用它
 dock-harness/      Harness：agent 循环 + 提示词 / 上下文工程 + 工具包；具体有哪几个 harness 由预设 YAML 决定
-  dock-spine/      Agent 循环、工具、MCP、会话、预设；install_app 挂整棵产品树
+  dock-spine/      Agent 循环、工具、MCP、会话、预设；install_services 挂除插件宿主外的整棵树
                    src 按 agent / session / llm / prompt / tools / host 分层
+  dock-plugins/    插件宿主：.dock/plugins/<id>/ 的装载、控制点表、Rhai 宿主、自带插件 harness、
+                   cordis_plugin / cordis_inspect；插件 crate，依赖 spine；install_app = 产品树
   dock-scripting/  Rhai 插件脚本分析：读语法树抽登记的工具，不执行脚本；不含插件
   dock-lsp/        LSP 客户端引擎（按项目根起 language server、诊断、请求）；接成 `lsp` 工具的是 spine 的 tools/lsp.rs
   dock-web/        联网引擎：取网页、搜网页（多个来源自动切换）、SSRF 策略；不含插件，spine 的 tools/web.rs 接成 `web_fetch` / `web_search`
@@ -38,7 +40,7 @@ dock-harness/      Harness：agent 循环 + 提示词 / 上下文工程 + 工具
 dock-orchestration/  Orchestrator + Triggers：多会话控制面（派单、跨会话调度、触发），提供机制，策略用 Rhai 写；跨会话的能力都在这层，入口谁驱动都行（模型工具 / 插件宿主 / 事件）；只作用于本会话的 task / fork / 子代理属 Harness（见 docs/ARCHITECTURE.md「分层」）
   dock-workflow/   JS 工作流引擎（QuickJS；派生自 grok-build xai-workflow，Apache-2.0，见其 README）；不含插件，宿主在 spine 的 tools/workflow
   dock-triggers/   定时任务引擎：interval / cron / at / watch / 文件变化 / 手动触发，落盘 schedules.json；不含插件，spine 的 tools/cron.rs 挂成 `"cron"`，`/loop` 与 scheduler 工具在 tools/sched
-  dock-orchestrator/ 跨会话的能力：多会话原语（起会话、发消息、列 / 停会话树、并发排队）+ Rhai `host.session_*`（经 spine 的 `"rhaiExtensions"` 扩展点）+ 模型工具 `project_task`；插件 crate，依赖 spine，由 dock-cli 挂
+  dock-orchestrator/ 跨会话的能力：多会话原语（起会话、发消息、列 / 停会话树、并发排队）+ 插件的 `host.session_*`（经 dock-plugins 的 `"hostExtensions"` 扩展点）+ 模型工具 `project_task`；插件 crate，依赖 spine，由 dock-cli 挂
 dock-integrations/ 集成：独立进程的 MCP 服务，任何 MCP 宿主都能接；Dock 经 `dock mcp <名>` 拉起、按 MCP 接进来（spine 不链接它们）
   dock-browser/    浏览器 MCP 服务（chromiumoxide CDP，按会话分标签页）；不含插件
   dock-mcp-apps/   内置 MCP Apps 服务（画布：`dock mcp canvas`，Excalidraw 画板 + HTML 卡片，界面在 web/ 构建进 assets/）；不含插件
@@ -68,15 +70,15 @@ cargo run -p dock-cli                      # 起 TUI
 cargo run -p dock-cli -- --resume          # 恢复本 cwd 最近一次会话（--resume <id> 指定）
 
 # 默认回归集合（改行为的常规验证）。推荐 nextest：快得多、挂住的用例 2 分钟就杀掉报名（docs/DEVELOPMENT.md「构建速度」）
-cargo nextest run -p dock-spine -p dock-orchestrator -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-mcp -p dock-lsp -p dock-web -p dock-sandbox -p dock-base -p dock-auth -p dock-guardrail -p dock-llm -p dock-tts -p dock-scripting -p dock-workflow -p dock-triggers
-cargo test -p dock-spine -p dock-orchestrator -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-mcp -p dock-lsp -p dock-web -p dock-sandbox -p dock-base -p dock-auth -p dock-guardrail -p dock-llm -p dock-tts -p dock-scripting -p dock-workflow -p dock-triggers   # 没装 nextest 时
+cargo nextest run -p dock-spine -p dock-plugins -p dock-orchestrator -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-mcp -p dock-lsp -p dock-web -p dock-sandbox -p dock-base -p dock-auth -p dock-guardrail -p dock-llm -p dock-tts -p dock-scripting -p dock-workflow -p dock-triggers
+cargo test -p dock-spine -p dock-plugins -p dock-orchestrator -p dock-tui -p dock-cli -p dock-gateway -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-mcp -p dock-lsp -p dock-web -p dock-sandbox -p dock-base -p dock-auth -p dock-guardrail -p dock-llm -p dock-tts -p dock-scripting -p dock-workflow -p dock-triggers   # 没装 nextest 时
 cargo test -p cordis                         # 内核单独跑（包名是 cordis，目录是 dock-bus/cordis）
 # 单文件 / 单测
 cargo test -p dock-tui --test dispatch
 cargo test -p dock-spine --test round -- install_app_registers
-cargo test -p dock-spine --test dynamic -- <test_name>   # 动态插件相关
+cargo test -p dock-plugins --test dynamic -- <test_name>   # 动态插件相关
 
-cargo fmt --check -p cordis -p dock-base -p dock-auth -p dock-guardrail -p dock-llm -p dock-tts -p dock-spine -p dock-orchestrator -p dock-scripting -p dock-workflow -p dock-triggers -p dock-tui -p dock-gateway -p dock-cli -p dock-markdown -p xai-grok-mermaid -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-mcp -p dock-lsp -p dock-web -p dock-sandbox   # 格式门禁（CI 同款，第一方 crate）
+cargo fmt --check -p cordis -p dock-base -p dock-auth -p dock-guardrail -p dock-llm -p dock-tts -p dock-spine -p dock-plugins -p dock-orchestrator -p dock-scripting -p dock-workflow -p dock-triggers -p dock-tui -p dock-gateway -p dock-cli -p dock-markdown -p xai-grok-mermaid -p dock-memory -p dock-browser -p dock-mcp-apps -p dock-mcp -p dock-lsp -p dock-web -p dock-sandbox   # 格式门禁（CI 同款，第一方 crate）
 cargo clippy -p dock-spine --all-targets --no-deps -- -D warnings   # lint（按改动的 crate 跑，CI 同款）
 ```
 

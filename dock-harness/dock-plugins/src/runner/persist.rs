@@ -13,14 +13,14 @@ use serde_json::json;
 
 use super::registry::{PersistScope, PluginOrigin, Surface};
 use super::{AttemptStatus, DefineReceipt, DefineTarget, DynamicRunner, RunMode, SourceInput};
-use crate::host::slash::{slash_entry_from_define, SlashEntry};
-use crate::names::PERMISSIONS;
-use crate::tools::dynamic_runner::factories::RHAI_FACTORY;
-use crate::tools::dynamic_runner::rhai_host::{FILE_TOO_LARGE, MAX_FILE_SOURCE};
-use crate::tools::registry::with_exec_ctx_async;
+use crate::runner::factories::RHAI_FACTORY;
+use crate::runner::rhai_host::{FILE_TOO_LARGE, MAX_FILE_SOURCE};
 use cordis::Context;
 use dock_base::config::dock_home;
 use dock_base::trust::one_line;
+use dock_spine::host::slash::{slash_entry_from_define, SlashEntry};
+use dock_spine::names::PERMISSIONS;
+use dock_spine::tools::registry::with_exec_ctx_async;
 
 /// Session id of autoloaded disk plugins. Visible to every chat session.
 pub const PERSIST_SESSION: &str = "*";
@@ -96,7 +96,7 @@ pub struct DiskSpec {
 pub fn persist_root(scope: PersistScope) -> PathBuf {
     match scope {
         PersistScope::User => dock_home().join("plugins"),
-        PersistScope::Project => project_root(&crate::session::cwd::current_cwd()),
+        PersistScope::Project => project_root(&dock_spine::session::cwd::current_cwd()),
     }
 }
 
@@ -126,7 +126,7 @@ pub(crate) const BUILTIN_FILES: &[(&str, &str)] = &[
 /// Dock 的默认行为都在这一颗自带插件里（docs/HARNESS-POLICY.md）：系统提示怎么拼，规约 / 记忆 /
 /// 目录 / 名册 / MCP 工具清单怎么进对话，改完代码报错，循环什么时候算卡住，分出 agent 时的工作区。
 /// Rust 只给机制和视图（`host.view`）。
-pub(crate) const HARNESS: &str = "harness";
+pub(crate) use dock_spine::names::HARNESS;
 
 /// [`HARNESS`] 的各部分，也是它设置卡里开关的 key。0.4.0 里各是一颗自带插件，名字没变
 /// （`environment`、`on-demand` 是后来加的，那时没有）。
@@ -159,7 +159,7 @@ fn carry_over(id: &str, old: &Path) -> bool {
     if !disabled && !replaced {
         return true;
     }
-    let saved = crate::host::plugin_settings::turn_off(HARNESS, id);
+    let saved = dock_spine::host::plugin_settings::turn_off(HARNESS, id);
     if let Err(e) = &saved {
         eprintln!("[cordis] 没能关掉 {HARNESS} 的 {id}：{e}");
     }
@@ -193,7 +193,7 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// `id` 是不是一颗 Dock 自带插件的 id（不论现在跑的是自带那份，还是盖住它的同名插件）。
-/// 预设的 `plugins` 名单不管它们（[`crate::agent::presets::AgentPresets::allows_plugin`]）。
+/// 预设的 `plugins` 名单不管它们（[`dock_spine::agent::presets::AgentPresets::allows_plugin`]）。
 /// 设了 `DOCK_BUNDLED_DIR` 时，那个目录里多出来的合法插件也算。
 pub fn is_bundled_id(id: &str) -> bool {
     EMBEDDED_IDS.contains(id)
@@ -890,7 +890,7 @@ fn trust_key(spec: &DiskSpec) -> (PathBuf, String) {
         .path
         .canonicalize()
         .unwrap_or_else(|_| spec.path.clone());
-    let digest = crate::host::hooks_bridge::trust::digest(&format!(
+    let digest = dock_spine::host::hooks_bridge::trust::digest(&format!(
         "plugin.toml\0{manifest}\0source.rhai\0{source}"
     ));
     (dir, digest)
@@ -903,7 +903,7 @@ impl DynamicRunner {
             return true;
         }
         let (dir, digest) = trust_key(spec);
-        crate::host::hooks_bridge::trust::is_trusted_at(&self.trust_store(), &dir, &digest)
+        dock_spine::host::hooks_bridge::trust::is_trusted_at(&self.trust_store(), &dir, &digest)
     }
 
     /// 记下用户批准加载了这个项目插件现在这份内容。
@@ -916,7 +916,7 @@ impl DynamicRunner {
 
     fn remember_trust_key(&self, spec: &DiskSpec, (dir, digest): &(PathBuf, String)) {
         let store = self.trust_store();
-        if let Err(e) = crate::host::hooks_bridge::trust::remember_at(&store, dir, digest) {
+        if let Err(e) = dock_spine::host::hooks_bridge::trust::remember_at(&store, dir, digest) {
             eprintln!("[cordis] 记不下插件 {} 的信任：{e}", spec.id);
         }
     }
@@ -1041,7 +1041,7 @@ impl DynamicRunner {
             return false;
         }
         if page
-            .get::<crate::host::permissions::Permissions>(PERMISSIONS)
+            .get::<dock_spine::host::permissions::Permissions>(PERMISSIONS)
             .is_none()
         {
             eprintln!(
@@ -1058,7 +1058,7 @@ impl DynamicRunner {
             DiskGrants::of(spec).describe()
         );
         let tool = format!("cordis_plugin {}", spec.id);
-        let answer = crate::host::project_trust::ask_trust(page, &tool, &summary).await;
+        let answer = dock_spine::host::project_trust::ask_trust(page, &tool, &summary).await;
         if answer.is_none() {
             // 没人理就翻篇了：下次打开这个项目再问。
             self.trust_asked.lock().unwrap().remove(key);
@@ -1628,10 +1628,10 @@ mod tests {
         let _env = dock_base::test_env::scoped();
         let project = tempfile::tempdir().unwrap();
         let ctx = cordis::Context::new();
-        let sessions = crate::session::log::Sessions::tab(ctx.clone(), 2);
+        let sessions = dock_spine::session::log::Sessions::tab(ctx.clone(), 2);
         sessions.pin_workspace_cwd(project.path());
-        let _reg = ctx.provide(crate::names::SESSIONS, sessions).unwrap();
-        let root = crate::tools::registry::with_exec_ctx_async(ctx, async {
+        let _reg = ctx.provide(dock_spine::names::SESSIONS, sessions).unwrap();
+        let root = dock_spine::tools::registry::with_exec_ctx_async(ctx, async {
             persist_root(PersistScope::Project)
         })
         .await;
@@ -2059,10 +2059,10 @@ mod tests {
     async fn every_harness_part_has_a_switch() {
         let _env = dock_base::test_env::scoped().home();
         let root = Context::new();
-        crate::install_without_llm(&root).await.unwrap();
+        dock_spine::install_without_llm(&root).await.unwrap();
         crate::install_policies(&root).await.unwrap();
         let settings = root
-            .require::<crate::PluginSettings>(crate::PLUGIN_SETTINGS)
+            .require::<dock_spine::PluginSettings>(dock_spine::PLUGIN_SETTINGS)
             .unwrap();
         let card = settings.schema(HARNESS).expect("装上就有设置卡");
         let keys: Vec<&str> = card.fields.iter().map(|f| f.key.as_str()).collect();

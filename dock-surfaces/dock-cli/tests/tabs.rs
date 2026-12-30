@@ -118,7 +118,7 @@ async fn boot_with_llm(sampler: Option<std::sync::Arc<dyn dock_spine::Sampler>>)
         .unwrap();
     root.plugin(agent_loop(), ()).unwrap().wait().await.unwrap();
     // 系统提示、规约、日常聊天背景……是自带插件 `harness` 给的，和 `install_app` 一样装上。
-    dock_spine::install_policies(&root).await.unwrap();
+    dock_plugins::install_policies(&root).await.unwrap();
     // 但关掉工作区隔离：测试进程的 cwd 在 Dock 仓库里，它会给能写的子代理在这个仓库建隔离
     // 工作树和分支（真跑出来过）。这里的用例本来就不测隔离（隔离在 spine 里测）。
     root.require::<dock_spine::PluginSettings>(dock_spine::PLUGIN_SETTINGS)
@@ -2375,9 +2375,9 @@ async fn a_rhai_plugin_drives_other_sessions() {
 }"#,
     )
     .unwrap();
-    root.get::<dock_spine::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
+    root.get::<dock_plugins::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
         .unwrap()
-        .boot_disk_from(&[(dock_spine::PersistScope::User, dir)])
+        .boot_disk_from(&[(dock_plugins::PersistScope::User, dir)])
         .await;
     let out = root
         .get::<Tools>(TOOLS)
@@ -2451,9 +2451,9 @@ async fn the_manual_review_recipe_works_as_shipped() {
         ),
     )
     .unwrap();
-    root.get::<dock_spine::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
+    root.get::<dock_plugins::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
         .unwrap()
-        .boot_disk_from(&[(dock_spine::PersistScope::User, dir)])
+        .boot_disk_from(&[(dock_plugins::PersistScope::User, dir)])
         .await;
     let out = root
         .get::<Tools>(TOOLS)
@@ -2624,9 +2624,9 @@ async fn goal_flow(pass_at: i64, hold_feedback: bool) -> GoalFlow {
         plugins.join("pgoal/source.rhai"),
     )
     .unwrap();
-    root.get::<dock_spine::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
+    root.get::<dock_plugins::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
         .unwrap()
-        .boot_disk_from(&[(dock_spine::PersistScope::User, plugins.clone())])
+        .boot_disk_from(&[(dock_plugins::PersistScope::User, plugins.clone())])
         .await;
     GoalFlow {
         root,
@@ -2756,12 +2756,12 @@ async fn a_platform_goal_survives_a_plugin_restart() {
     // 第 1 次没过，意见里带 hold：接着跑的那一步卡住。
     wait_status(root, "main", "running|2|1").await;
     let runner = root
-        .get::<dock_spine::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
+        .get::<dock_plugins::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
         .unwrap();
-    let (spec, _) = dock_spine::find_disk(
+    let (spec, _) = dock_plugins::find_disk(
         "pgoal",
         None,
-        &[(dock_spine::PersistScope::User, f.plugins.clone())],
+        &[(dock_plugins::PersistScope::User, f.plugins.clone())],
     )
     .unwrap();
     runner.reload_disk(&spec).await.unwrap();
@@ -2806,9 +2806,9 @@ async fn a_plugin_cannot_claim_a_page_with_a_builtin_goal() {
         } }"#,
     )
     .unwrap();
-    root.get::<dock_spine::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
+    root.get::<dock_plugins::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
         .unwrap()
-        .boot_disk_from(&[(dock_spine::PersistScope::User, dir)])
+        .boot_disk_from(&[(dock_plugins::PersistScope::User, dir)])
         .await;
     let out = call(root, "claim_main", serde_json::json!({})).await;
     assert!(out.content.contains("内部目标"), "{}", out.content);

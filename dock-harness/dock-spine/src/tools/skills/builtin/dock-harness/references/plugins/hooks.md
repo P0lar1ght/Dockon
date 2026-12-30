@@ -1,27 +1,34 @@
 # host.on：观察会话、插提醒、拦流程
 
-两档权限，**不是所有插件都能挂全部事件**：
+`host.on(名字, 回调)` 挂两类东西：
 
-| 档 | 事件 | 谁能用 |
-| --- | --- | --- |
-| 观察 + 插提醒 | `session/event`、`session/entry`、`agent/step-start`、`agent/step-end`、`agent/turn-end` | 任何插件 |
-| 拦流程 | `agent/pre-step`、`system-prompt/assemble`、`tools/pre-execute`、`tools/execute`、`llm/stream` | 从插件目录装载的插件 |
+- **观察者**：`session/event`、`session/entry`，会话日志追加之后异步、按先后跑，返回值忽略。任何插件都能挂。
+- **控制点**：agent 循环里让插件插手的地方，下表全部。回调收到一张 map，回 `()` = 没意见，
+  回表里写的形状 = 改这一步。表里的形状按 JSON 写，Rhai 里 map 是 `#{ }`。
 
-插件目录里的插件（启动 / 开项目时自动装、设置里启用、`cordis_plugin reload`）都能挂
-后五个；门是「加载这个插件」本身：reload 要用户确认，确认框里列着它挂了哪些钩子。
-程序侧直接 define 的包（测试、内部用）打不开，会报 `only available to plugins loaded
-from a plugins directory`。
-
-## 通用三事件
+标「插件目录装的」的控制点能否决流程，只给插件目录里的插件（启动 / 开项目时自动装、设置里启用、
+`cordis_plugin reload`）；门是「加载这个插件」本身：reload 要用户确认，确认框里列着它挂了哪些钩子。
+程序侧直接 define 的包（测试、内部用）打不开，会报 `only available to plugins loaded from a plugins directory`。
 
 不需要 `inject`。
 
-| 事件 | 时机 | 回调收到 | 返回 |
-| --- | --- | --- | --- |
-| `session/event` | 会话日志追加之后，异步 | 一行文本，见下 | 忽略 |
-| `agent/step-start` | 回合里**每次采样之前** | `#{ step, identity, main }` | 字符串 = 注入一条 `<system-reminder>`；效果 map（见下）；`()` = 没意见 |
-| `agent/step-end` | 一步的工具结果都落完（或一次只有推理的空采样）之后、下一次采样之前 | `#{ step, identity, main, kind, tools, empty_streak, repeat_run, repeat_tool, repeat_class }` | 字符串 = 下一次采样前落一条提醒；效果 map（见下）；`()` = 没意见 |
-| `agent/turn-end` | 模型回了正文、回合想结束时（采样出错、只有推理、原样重复被停下都不触发；所以 `ended_with_text` 恒为 `true`） | `#{ text, rounds, ended_with_text, queued_followups, identity, main }` | 字符串 = 注入提醒并让回合继续；效果 map（见下）；`()` = 让它结束 |
+<!-- control-points:begin（由 control::markdown_table 生成，别手改） -->
+| 控制点 | 谁能用 | 时机 | 收到 | 返回 |
+| --- | --- | --- | --- | --- |
+| `agent/pre-step` | 插件目录装的 | 用户的消息进来、这一轮第一次采样之前 | `{ user, identity, main }` | `{ deny: "理由" }`（或只回理由字符串）拒掉这一轮 |
+| `system-prompt/assemble` | 插件目录装的 | 拼系统提示时（每次采样前，结果按内容缓存） | `{ tools }` | 字符串 = 加一段；`{ sections: [{ id, order, body }], base: 正文, replace: 正文 \| { id, body }, suppress: [id] }`（Dock 的段：base、persona、collab，外加 hook:<插件 id>） |
+| `agent/step-start` | 任何插件 | 回合里每次采样之前 | `{ step, identity, main }` | 字符串 = 这次采样前插一条 <system-reminder>；`{ context: [{ id, place: preamble \| tail, order, body, refresh: every \| changed \| replace \| once, marker }], suppress: [id 或 前缀*] }` |
+| `llm/stream` | 插件目录装的 | 一次采样的输出收齐之后 | `{ text, tool_calls（工具名） }` | 字符串 = 换掉这次回答的正文 |
+| `agent/request-error` | 插件目录装的 | 一次采样失败、还没出正文时（一轮最多自动恢复 4 次） | `{ kind: rate_limit \| quota_exceeded \| context_window \| payload_too_large \| auth \| unsupported \| overloaded \| timeout \| transport \| empty_response \| circuit_open \| invalid_request, retry_after_ms, error, model, primary_model, tried_models, has_images, attempt, decided（别的插件已经定了的办法，none 表示还没人管）, identity, main }` | `"retry"` 原样重发、`"compact"` 压缩后重发、`"strip_images"` 去掉图片重发、`{ switch_model: "模型 id" }` 换模型重发；插件先于 Dock 自带的恢复（轮换订阅账号、备用模型、上下文超了先压缩、413 去图）表态，回 () 才轮到自带的；先定的算数 |
+| `tools/pre-execute` | 插件目录装的 | 一次工具调用跑之前 | `{ called（模型叫的名字）, name（改道后真正要跑的）, arguments（JSON 文本）, args（解析好的，解不开是 null）, identity, main }` | `{ deny: "理由" }`（或只回理由字符串）拒掉；`{ ask: "理由" }` 要用户点头（自动批准也问）；`{ rewrite: { name, arguments } }` 改道。脚本出错或回错形状时，这次要过权限门的调用一律问人 |
+| `tools/execute` | 插件目录装的 | 一次工具调用跑完、结果交给模型之前（已经跑过了，拦不住） | `{ name, call_id, arguments, args, content, is_error, identity, main }` | 字符串 = 换掉模型看到的结果（裁剪、脱敏、摘要） |
+| `agent/step-end` | 任何插件 | 一步的工具结果都落完（或一次只有推理的空采样）之后、下一次采样之前 | `{ step, identity, main, kind: tools \| empty, tools, empty_streak, repeat_run, repeat_tool, repeat_class: tight \| normal \| noop }` | 字符串 = 下一次采样前插一条提醒；`{ context: [条目], stop: "理由" \| { reason, id, order }, suppress: [id] }`（Dock 的票：loop.empty、loop.stationary） |
+| `agent/turn-end` | 任何插件 | 模型回了正文、回合想结束时（用户已经排了下一条消息就不问） | `{ text, rounds, identity, main }` | 字符串 = 插一条提醒、接着干；`{ keep_working: "理由" \| { reason, only_tools: [工具], order, id }, suppress: [id] }`（带 only_tools 只再采一步、只给这几颗工具；Dock 的票：todo.bookkeeping、diagnostics、goal.continue、hooks.stop） |
+| `session/spawn` | 插件目录装的 | 分出子代理 / 独立会话之前 | `{ kind: subagent \| independent, parent, identity, agent, context: fork \| empty, read_only, cwd, git, isolate, reminder（isolate / reminder 是前面已经给的决定） }` | `{ isolate: 布尔, reminder: "…" }` 改决定：要不要给它单独的 git 工作树、给它一条什么提醒（reminder 写非字符串 = 去掉） |
+<!-- control-points:end -->
+
+这张表和 `cordis_inspect what: "events"`、`cordis_inspect what: "builtins"` 里 `host.on` 那几行是同一份来源，
+和 Dock 的代码一起变。
 
 ### `session/event`
 
@@ -71,7 +78,7 @@ host.on("session/event", |line| {
 
 ### `agent/turn-end`
 
-- 用户已经排了下一条消息时，宿主**整个跳过**这个钩子（所以 `queued_followups` 在这里总是 `false`）。
+- 用户已经排了下一条消息时，宿主**整个跳过**这个钩子：方向盘在用户手里。
 - 子代理的回合也会调：提醒落在那个子代理自己的记录里。只管主会话就看 `main`。
 
 ## 效果 map：和 Dock 自己的注入同一套
@@ -123,7 +130,7 @@ host.on("agent/step-start", |s| {
 - 别为了改一处就把整份复制到 `~/.dock/plugins/harness/`：那份盖住自带的之后，不再跟着 Dock 更新。
 
 预设的 `plugins` 名单管不住 `harness`。停用整颗，系统提示、规约、记忆这些就都没有了。改仓库里的自带源码、不想重编时，设
-`DOCK_BUNDLED_DIR` 指向 `dynamic_runner/builtin/`，再 `cordis_plugin reload harness`。
+`DOCK_BUNDLED_DIR` 指向 `dock-plugins/src/runner/builtin/`，再 `cordis_plugin reload harness`。
 
 ### `agent/turn-end` 回 `#{ keep_working, suppress }`
 
@@ -212,7 +219,9 @@ host.on("system-prompt/assemble", |p| {
 
 写错名字会抛错并列出有哪些。只读：要改状态调工具。
 
-## 五个流程钩子
+## 拦流程的控制点
+
+`session/spawn`（分出子代理前定要不要单独的工作树、给什么提醒）见 docs/SUBAGENT-FORK.md 7.4。
 
 ### `agent/pre-step` —— 拒掉一整轮
 
@@ -315,6 +324,34 @@ host.on("llm/stream", |o| {
 
 只能改**输出**。请求那一侧（系统提示、历史、工具表）不在这个钩子里 ——
 要改请求，用 `system-prompt/assemble` 那条路。
+
+### `agent/request-error` —— 请求出错时自己定怎么恢复
+
+一次采样失败、还没出正文时触发。载荷里 `kind` 是归好类的错误（`rate_limit`、`quota_exceeded`、`timeout`、
+`overloaded`……，全部见上表）。插件**先于** Dock 自带的恢复表态：回 `()` 才轮到自带的（订阅账号轮换、
+`fallback_models` 备用模型、上下文超了先压缩、413 去图），所以只接自己想管的那几种，别的交出去。
+`decided` 是别的插件已经定下的办法（`none` = 还没人管）。
+
+```rhai
+host.on("agent/request-error", |e| {
+    // 上游过载：换一个备用模型接着跑，别干等。
+    if e.kind == "overloaded" && !e.tried_models.contains("deepseek-v4-flash") {
+        #{ switch_model: "deepseek-v4-flash" }
+    } else if e.kind == "timeout" && e.attempt < 1 {
+        "retry"
+    } else { () }
+});
+```
+
+| 返回 | 效果 |
+| --- | --- |
+| `()` | 没意见：交给后面的处理器，都不管就报错给用户 |
+| `"retry"` | 原样重发 |
+| `"compact"` | 先压缩上下文再重发 |
+| `"strip_images"` | 去掉请求里的图片再重发 |
+| `#{ switch_model: "模型 id" }` | 换这个模型重发（这一轮内有效） |
+
+一轮最多自动恢复 4 次，到了就报错，脚本一直回 `"retry"` 也停得下来。`attempt` 是这是第几次。
 
 ## 全部钩子的规矩
 

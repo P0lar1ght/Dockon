@@ -56,7 +56,8 @@ pub const DYNAMIC_CORDIS_RUNNER: &str = "dynamicCordisRunner";
 /// TUI slots owned by dynamic packages. TUI live-looks this; Rhai `register_slot`.
 pub const TUI_SLOTS: &str = "tui.slots";
 /// In-memory maps `provide`d by Rhai host halves.
-pub const RHAI_BAGS: &str = "rhaiBags";
+/// 插件 `host.provide` 挂出来的服务名单（给 `cordis_inspect` 列）。
+pub const PLUGIN_BAGS: &str = "pluginBags";
 /// Prompt-section inventory + occupancy snapshot (`ContextBook`).
 pub const CONTEXT: &str = "context";
 /// harness 状态的只读投影（[`crate::host::views::Views`]，Rhai 的 `host.view`）。
@@ -84,7 +85,7 @@ pub const STEP_START: &str = "agent/step-start";
 pub const TURN_END: &str = "agent/turn-end";
 /// 一步收尾之后（工具结果落完、或一次空采样之后）、下一次采样之前：看事实（空采样、
 /// 原地打转）决定提醒或停下。载荷 [`dock_base::types::StepEnd`]，内置策略是自带插件
-/// `harness`（`tools/dynamic_runner/builtin/harness/source.rhai`）的 `loop-guard` 部分。
+/// `harness`（crate `dock-plugins` 的 `builtin/harness/source.rhai`）的 `loop-guard` 部分。
 pub const STEP_END: &str = "agent/step-end";
 pub const PROMPT_ASSEMBLE: &str = "system-prompt/assemble";
 pub const LLM_STREAM: &str = "llm/stream";
@@ -103,8 +104,8 @@ pub const TOOLS_START: &str = "tools/start";
 /// 分出一个 agent（子代理 / 独立会话）之前问策略：要不要隔离工作树、给什么提醒。
 /// 载荷 [`crate::session::spawn_plan::SpawnPlan`]（docs/SUBAGENT-FORK.md 7.4）。
 pub const SESSION_SPAWN: &str = "session/spawn";
-/// spine 之外往 Rhai `host` 上加函数的扩展点 [`crate::tools::dynamic_runner::extend::RhaiExtensions`]。
-pub const RHAI_EXTENSIONS: &str = "rhaiExtensions";
+/// 往插件的 `host` 上加函数的扩展点（crate `dock-plugins` 的 `HostExtensions`）。
+pub const HOST_EXTENSIONS: &str = "hostExtensions";
 pub const SESSION_EVENT: &str = "session/event";
 /// 同一条会话事件，再带上发出它的**页**（`main` / `main#N`，载荷
 /// [`crate::PageLogEvent`]）。`session/event` 不分 realm、载荷也不带身份，任何一页
@@ -204,3 +205,10 @@ pub const MCP_APP_CONTEXT_STORE: &str = "mcp.appContext";
 pub const MCP_APP_VIEWS: &str = "mcp.appViews";
 /// 模型调了一颗界面工具，要桌面端交给界面跑；载荷 [`crate::ViewCall`]。
 pub const MCP_APP_VIEW_CALL: &str = "mcp.appViews/call";
+
+/// Dock 自带的那颗插件（系统提示、规约、记忆、循环守卫……，docs/HARNESS-POLICY.md）。
+/// 插件宿主在 crate `dock-plugins`；spine 里 `lsp` 读它的设置卡开关，所以名字放这里。
+pub const HARNESS: &str = "harness";
+/// 装 / 重载 / 停用插件的模型工具。权限门对它的「装」单独从严（[`crate::tools::registry`]），
+/// 预设把它只给主会话，所以名字放这里；工具本身在 crate `dock-plugins`。
+pub const CORDIS_PLUGIN: &str = "cordis_plugin";

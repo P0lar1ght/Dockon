@@ -1,7 +1,7 @@
 //! `dock check …`：不开会话，用 Dock 自己的规则检查插件、工作流、预设。
 //!
 //! 给写这些东西的 agent 用（`dock-harness` 技能的脚本经 `$DOCK_BIN check …` 调它），也给人
-//! 在终端里用。检查跑在一棵离线树上（[`dock_spine::install_offline`]）：真实的工具表与
+//! 在终端里用。检查跑在一棵离线树上（[`dock_plugins::install_offline`]）：真实的工具表与
 //! 插件宿主，不连 MCP、不装磁盘插件、不起定时任务。通过回 0，有错回 1，用法错回 2。
 
 use std::io::Write;
@@ -188,7 +188,7 @@ pub async fn run_check(cmd: CheckCmd, out: &mut impl Write) -> i32 {
 
 async fn offline_root() -> Result<Context, String> {
     let root = Context::new();
-    dock_spine::install_offline(&root)
+    dock_plugins::install_offline(&root)
         .await
         .map_err(|e| format!("起离线检查环境失败：{e}"))?;
     Ok(root)
@@ -318,7 +318,7 @@ async fn check_plugin(
             return 1;
         }
     };
-    let checked = match dock_spine::check_plugin_dir(&root, dir).await {
+    let checked = match dock_plugins::check_plugin_dir(&root, dir).await {
         Ok(c) => c,
         Err(e) => {
             let _ = writeln!(out, "✗ {e}");
@@ -420,7 +420,7 @@ async fn check_plugin(
 /// 跑一步，结果写进 `out`，回成没成。
 async fn run_step(
     root: &Context,
-    checked: &dock_spine::PluginCheck,
+    checked: &dock_plugins::PluginCheck,
     call: &Call,
     out: &mut impl Write,
 ) -> bool {
@@ -468,7 +468,7 @@ async fn run_step(
 
 async fn run_call(
     root: &Context,
-    checked: &dock_spine::PluginCheck,
+    checked: &dock_plugins::PluginCheck,
     call: &Call,
 ) -> Result<String, String> {
     match call {

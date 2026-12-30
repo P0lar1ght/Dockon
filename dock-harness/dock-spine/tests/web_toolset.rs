@@ -29,7 +29,7 @@ static CONFIG_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 async fn boot_with_config(body: &str) -> Context {
     std::fs::write(isolated_home().join("config.toml"), body).unwrap();
     let root = Context::new();
-    dock_spine::install_app(&root).await.unwrap();
+    dock_spine::install_services(&root).await.unwrap();
     root
 }
 

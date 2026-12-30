@@ -56,6 +56,12 @@ impl GoalTimer {
     }
 }
 
+impl Default for GoalState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl GoalState {
     pub fn new() -> Self {
         Self {

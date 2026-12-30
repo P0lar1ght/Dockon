@@ -2976,6 +2976,30 @@ pub fn sessions() -> Plugin {
     })
 }
 
+/// One line of a session event, for a Rhai hook: whitespace flattened, cut to
+/// `max` characters. `session/event` hands hooks a **preview**, not the whole
+/// text — the accounting reminder has to survive that cut, so its first line
+/// carries the sentinel.
+pub fn event_preview(text: &str, max: usize) -> String {
+    let flat: String = text
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .collect();
+    let flat = flat.trim();
+    if flat.chars().count() <= max {
+        return flat.to_string();
+    }
+    let mut out = String::new();
+    for (i, c) in flat.chars().enumerate() {
+        if i >= max {
+            break;
+        }
+        out.push(c);
+    }
+    out.push('…');
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

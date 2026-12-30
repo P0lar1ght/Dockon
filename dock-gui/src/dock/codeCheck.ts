@@ -1,5 +1,5 @@
 // 自带插件 harness 塞进对话的「代码检查」提醒（改完代码多出来的错误）。写法见
-// dock-spine 的 `dynamic_runner/builtin/harness/source.rhai`；认不出来就按普通提醒画。
+// dock-plugins 的 `runner/builtin/harness/source.rhai`；认不出来就按普通提醒画。
 
 export interface CodeCheck {
   /** 一共多出几个；列出来的可能更少。 */

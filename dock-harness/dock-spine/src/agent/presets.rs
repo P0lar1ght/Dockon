@@ -1040,15 +1040,10 @@ impl AgentPresets {
         })
     }
 
-    /// 行为插件 `id` 在当前预设下生效吗（[`AgentPreset::plugins`]）。
-    /// 预设的 `plugins` 名单只管第三方行为插件：Dock 自带的 `harness`（系统提示、规约、
-    /// 记忆、循环守卫……，docs/HARNESS-POLICY.md）不受它约束——写了名单的预设不该因此丢掉
-    /// 系统提示。要关掉其中一部分，用它设置卡里的开关，或用别的插件 `suppress` 它的条目。
-    /// 同 id 盖住自带的那份也算自带的。
+    /// 行为插件 `id` 在当前预设的 `plugins` 名单里吗（[`AgentPreset::plugins`]；没写名单 = 都在）。
+    /// 名单只管第三方行为插件：Dock 自带的 `harness` 不受它约束，那一条由插件宿主（crate
+    /// `dock-plugins`）在问这里之前先判——spine 不认识哪些是自带的。
     pub fn allows_plugin(&self, id: &str) -> bool {
-        if crate::tools::dynamic_runner::is_bundled_id(id) {
-            return true;
-        }
         self.scope(|p| p.plugins.as_ref().is_none_or(|l| l.iter().any(|s| s == id)))
     }
 
@@ -2753,7 +2748,7 @@ const MAIN_ONLY: [&str; 4] = [
     "ask_user_question",
     "update_goal",
     "handoff_to_user",
-    crate::tools::tool_cordis::PLUGIN,
+    crate::names::CORDIS_PLUGIN,
 ];
 
 /// 名册里每一份定义的工具表怎么来的。见 [`AgentPresets::universal_tools`]。

@@ -306,7 +306,7 @@ async fn install_fakes_echo_has_no_capability_tools() {
 async fn cordis_inspect_services_covers_everything_install_app_mounts() {
     isolated_home();
     let root = Context::new();
-    dock_spine::install_app(&root).await.unwrap();
+    dock_plugins::install_app(&root).await.unwrap();
     let services = root
         .require::<dock_spine::Tools>(TOOLS)
         .unwrap()
@@ -347,7 +347,7 @@ async fn cordis_inspect_services_covers_everything_install_app_mounts() {
         "computer",
         "compact",
         "dynamicCordisRunner",
-        "rhaiBags",
+        "pluginBags",
     ] {
         assert!(
             services.contains(need),
@@ -363,7 +363,7 @@ async fn cordis_inspect_services_covers_everything_install_app_mounts() {
 async fn the_on_demand_reminder_names_every_builtin_on_demand_tool() {
     isolated_home();
     let root = Context::new();
-    dock_spine::install_app(&root).await.unwrap();
+    dock_plugins::install_app(&root).await.unwrap();
     let tools = root.require::<dock_spine::Tools>(TOOLS).unwrap();
     let presets = root
         .require::<dock_spine::AgentPresets>(dock_spine::AGENT_PRESETS)
@@ -402,7 +402,7 @@ async fn the_on_demand_reminder_names_every_builtin_on_demand_tool() {
 async fn switching_presets_relists_what_the_frozen_table_lacks() {
     isolated_home();
     let root = Context::new();
-    dock_spine::install_app(&root).await.unwrap();
+    dock_plugins::install_app(&root).await.unwrap();
     let presets = root
         .require::<dock_spine::AgentPresets>(dock_spine::AGENT_PRESETS)
         .unwrap();
@@ -444,7 +444,7 @@ async fn switching_presets_relists_what_the_frozen_table_lacks() {
 async fn shipped_agents_share_the_head_of_the_main_tool_table() {
     isolated_home();
     let root = Context::new();
-    dock_spine::install_app(&root).await.unwrap();
+    dock_spine::install_services(&root).await.unwrap();
     let tools = root.require::<dock_spine::Tools>(TOOLS).unwrap();
     let presets = root
         .require::<dock_spine::AgentPresets>(dock_spine::AGENT_PRESETS)
@@ -497,7 +497,7 @@ fn write_dispatch_preset() {
 async fn a_preset_without_an_on_demand_list_keeps_its_subagent_tools_resident() {
     write_dispatch_preset();
     let root = Context::new();
-    dock_spine::install_app(&root).await.unwrap();
+    dock_spine::install_services(&root).await.unwrap();
     let tools = root.require::<dock_spine::Tools>(TOOLS).unwrap();
     // 同上：显式挑默认预设，不吃别的测试留下的残留（pin 不写盘）。
     root.require::<dock_spine::AgentPresets>(dock_spine::AGENT_PRESETS)
@@ -534,7 +534,7 @@ async fn a_preset_without_an_on_demand_list_keeps_its_subagent_tools_resident() 
 async fn a_delegated_agent_cannot_reach_what_only_the_main_session_gets() {
     isolated_home();
     let root = Context::new();
-    dock_spine::install_app(&root).await.unwrap();
+    dock_spine::install_services(&root).await.unwrap();
     let presets = root
         .require::<dock_spine::AgentPresets>(dock_spine::AGENT_PRESETS)
         .unwrap();
@@ -592,7 +592,7 @@ async fn install_app_registers_capability_tools_and_mcp_fail_open() {
     // task 会被过滤掉。
     isolated_home();
     let root = Context::new();
-    dock_spine::install_app(&root).await.unwrap();
+    dock_plugins::install_app(&root).await.unwrap();
     let tools = root.require::<dock_spine::Tools>(TOOLS).unwrap();
     // 同上：工具表按当前预设过滤，别吃别的测试留下的残留。
     root.require::<dock_spine::AgentPresets>(dock_spine::AGENT_PRESETS)
@@ -793,7 +793,7 @@ async fn install_app_registers_capability_tools_and_mcp_fail_open() {
         .get::<dock_spine::Compact>(dock_spine::COMPACT)
         .is_some());
     assert!(root
-        .get::<dock_spine::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
+        .get::<dock_plugins::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
         .is_some());
     assert!(root.get::<dock_spine::LspHub>(dock_spine::LSP).is_some());
     assert!(root
@@ -2337,7 +2337,7 @@ async fn boot_recorded(script: impl Fn(usize) -> LlmOutput + Send + Sync + 'stat
     install_without_llm(&root).await.unwrap();
     root.plugin(tool_todo(), ()).unwrap().wait().await.unwrap();
     // 空采样、原地打转的提醒和停下是 `harness` 插件的 `loop-guard` 部分的策略。
-    dock_spine::install_policies(&root).await.unwrap();
+    dock_plugins::install_policies(&root).await.unwrap();
     let samples = Arc::new(AtomicUsize::new(0));
     let offered = Arc::new(std::sync::Mutex::new(Vec::new()));
     let histories = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -3227,7 +3227,7 @@ async fn a_subagent_turn_is_not_gated_by_the_parent_goal() {
 async fn main_session_catalogs_follow_the_preset_allowlist() {
     write_dispatch_preset();
     let root = Context::new();
-    dock_spine::install_app(&root).await.unwrap();
+    dock_plugins::install_app(&root).await.unwrap();
     let presets = root
         .require::<dock_spine::AgentPresets>(dock_spine::AGENT_PRESETS)
         .unwrap();

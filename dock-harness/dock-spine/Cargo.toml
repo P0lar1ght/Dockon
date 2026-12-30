@@ -6,6 +6,10 @@ rust-version.workspace = true
 description = "DSH-shaped plugin spine with a Grok-shaped one-step agent turn"
 license = "Apache-2.0"
 
+[features]
+# 测试用的假 MCP 服务器等（`tools::mcp::test_support`）。只给本仓的测试开。
+test-util = []
+
 [dependencies]
 base64 = "0.22"
 bm25 = "2.3"
@@ -43,7 +47,7 @@ percent-encoding = "2.3"
 indexmap = { version = "2", features = ["serde"] }
 # `internals` 只为读编译后的语法树（流程图、工具登记）。不改脚本怎么跑。
 rhai = { version = "1.25", features = ["serde", "sync", "internals"] }
-# Rhai 生态里只做计算的包（tools/dynamic_runner/rhai_packages.rs）。别加 rhai-fs / rhai-http /
+# Rhai 生态里只做计算的包（dock-plugins 的 runner/rhai_packages.rs）。别加 rhai-fs / rhai-http /
 # rhai-dylib：它们绕开权限门，要这些能力走 host.call_tool。rand 与 rhai-rand 同版本。
 rhai-url = "0.0.6"
 rhai-rand = { version = "0.2", default-features = false, features = ["float", "array"] }
@@ -78,6 +82,12 @@ quick-xml = "0.41"
 rusqlite = { version = "0.37", features = ["bundled"] }
 
 [dev-dependencies]
+# 集成测试（tests/*.rs）要产品同款的自带插件 `harness`：系统提示、规约、目录怎么进对话都是它给的。
+# dev 依赖的环 Cargo 允许，集成测试和 dock-plugins 链的是同一份 dock-spine。src 里的单元测试
+# 用不了它（那是另编的一份 spine），要插件的测试写在 tests/ 下。
+dock-plugins = { path = "../dock-plugins" }
+# 集成测试也要用 `test_support`（单元测试走 cfg(test)）。
+dock-spine = { path = ".", features = ["test-util"] }
 dock-lsp = { path = "../dock-lsp", features = ["test-util"] }
 dock-mcp = { path = "../dock-mcp", features = ["test-util"] }
 dock-llm = { path = "../../dock-infra/dock-llm", features = ["test-util"] }

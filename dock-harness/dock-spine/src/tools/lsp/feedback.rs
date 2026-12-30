@@ -20,14 +20,16 @@ use dock_base::types::{StepStart, ToolResult, TurnEnd};
 use dock_lsp::{LspBackendAdapter, LspHub, Problem};
 use serde_json::{json, Value};
 
+use crate::host::hook_wait as wait;
+use crate::host::plugin_bag::PluginBag;
 use crate::host::plugin_settings::PluginSettings;
 use crate::host::views::Views;
+use crate::names::HARNESS;
 use crate::names::{
     LSP, PLUGIN_SETTINGS, SESSIONS, STEP_START, TOOLS_EXECUTE, TOOLS_START, TURN_END, VIEWS,
 };
 use crate::session::cwd::session_cwd;
 use crate::session::log::Sessions;
-use crate::tools::dynamic_runner::{wait, RhaiBag, HARNESS};
 use crate::tools::fs_common::{parse_args, str_field};
 use crate::tools::registry::{call_arguments, exec_ctx, own_registered, ToolStart};
 use crate::tools::{read_file, search_replace, write_file};
@@ -96,7 +98,7 @@ pub(super) fn mount(ctx: &Context) -> cordis::Result<()> {
 /// 回最多等多久。
 fn active() -> Option<(Context, Duration)> {
     let exec = exec_ctx()?;
-    let asked = exec.get::<RhaiBag>(POLICY).map(|bag| bag.get());
+    let asked = exec.get::<PluginBag>(POLICY).map(|bag| bag.get());
     // 开关和视图同名。`harness` 没在跑就没有设置卡，读出来是 `None`。
     let switched_on = || {
         exec.get::<PluginSettings>(PLUGIN_SETTINGS)

@@ -43,7 +43,7 @@ define 和 run 校验的路径也不一样。历史会话里的这些调用照�
 **Dock 自带的插件**编译进二进制，启动时物化到 `$DOCK_HOME/bundled/plugins/<id>/`（源码跟着二进制重写，
 `plugin.toml` 只在没有时写，所以设置里停用留得住），按用户级信任、不问，优先级最低：同 id 的用户级 / 项目级
 插件盖住它。现在只有一颗 `harness`：系统提示、规约、记忆、目录、名册、聊天背景、MCP 清单、代码检查、循环守卫、
-工作区都在它一个脚本里，每一部分在设置卡里有开关（`docs/HARNESS-POLICY.md`）。开发时设 `DOCK_BUNDLED_DIR` 指向仓库里的 `dynamic_runner/builtin/`，同名源码盖住嵌入的那份，
+工作区都在它一个脚本里，每一部分在设置卡里有开关（`docs/HARNESS-POLICY.md`）。开发时设 `DOCK_BUNDLED_DIR` 指向仓库里的 `dock-plugins/src/runner/builtin/`，同名源码盖住嵌入的那份，
 改完 `cordis_plugin reload <id>` 不用重编（见 `docs/DEVELOPMENT.md`）。
 
 `plugin.toml` 每个键都可选：`name`（默认目录名）、`purpose`、`enabled`（默认 true）、
@@ -101,9 +101,10 @@ MCP 要等模型来调；插件包在模型外面，每一次调用、每一轮�
 | 事后改结果 | `host.on("tools/execute")` | 载荷带这次调用的 `arguments` / `args`（注册表把参数经 task-local 交给同步跑的监听器）和 `identity` / `main` |
 | 结构化会话事件 | `host.on("session/entry")` | `user` / `assistant` / `tool` / `reminder` / `notice` / `turn-end`，带页身份；`assistant` 来自采样收尾事件 `llm/finished`（`LlmFinished`：最终输出 + 用量 + 缓存命中 + 费用） |
 | 调工具拿结论 | `host.call_tool_result(name, args)` | 同 `call_tool`（工具表里每一颗，含 MCP；权限门照走），回 `#{ name, text, json, is_error, images }`：`is_error` 是注册表给的成败，`json` 是文本整段是 JSON 时解析好的值。要新能力优先接工具 / MCP，而不是加 host 函数 |
-| 驱动别的会话（多会话原语） | `host.session_start(spec)` / `session_send(id, text)` / `session_list()` / `session_stop(id[, tree])` / `session_max_running(n)` | 机制在 `dock-orchestration/dock-orchestrator`（`"orchestrator"`，`dock-cli` 挂；绑定经 spine 的 `"rhaiExtensions"` 扩展点登记）。起平级独立会话（来源 `by: plugin` + 插件 id，过 `session/spawn`；fork 冻结来源的请求头；不弹用户确认，信任边界在插件安装）；经这里起的会话同时在跑有上限（默认 4），满了先开页、第一条排着，`session/turn-end` 腾出名额再送；`send` 是排队（`submit(_, false)`），不打断；`stop` 停这一轮、丢掉排着的、`tree` 顺着来源连带停；`tokens` 只报不管。只认开着的会话，所有插件都能用 |
+| 驱动别的会话（多会话原语） | `host.session_start(spec)` / `session_send(id, text)` / `session_list()` / `session_stop(id[, tree])` / `session_max_running(n)` | 机制在 `dock-orchestration/dock-orchestrator`（`"orchestrator"`，`dock-cli` 挂；绑定经插件宿主的 `"hostExtensions"` 扩展点登记）。起平级独立会话（来源 `by: plugin` + 插件 id，过 `session/spawn`；fork 冻结来源的请求头；不弹用户确认，信任边界在插件安装）；经这里起的会话同时在跑有上限（默认 4），满了先开页、第一条排着，`session/turn-end` 腾出名额再送；`send` 是排队（`submit(_, false)`），不打断；`stop` 停这一轮、丢掉排着的、`tree` 顺着来源连带停；`tokens` 只报不管。只认开着的会话，所有插件都能用 |
 | 插件 goal（平台自己的目标流程） | `host.on("agent/step-start")` + `host.on("agent/turn-end")` + `host.goal_claim([目标])` / `goal_release` | 只靠循环的环节就够：一轮开头提醒目标，想收尾时问平台、没过返回意见让循环同一轮里接着跑。`goal_claim` 占住那一页（会话 id 或页身份，默认这一页）：占着时内置 `/goal`、网关 `turn/start` 的 goal 意图和 `environment/goal/set` 都拒绝（`goal_conflict`），内置目标在跑时也占不了；插件停了自动放开，重启时从落盘状态重新占。样例见 `dock-cli/tests/fixtures/platform-goal/` |
-| 给 `host` 加函数（spine 之外的 crate） | `RhaiExtensions::add(RhaiExtension { register, builtins })` | `"rhaiExtensions"`（`tools/dynamic_runner/extend.rs`，`install_core` 挂）：扩展方登记 `engine.register_fn("name", \|host: &mut RhaiHost, ..\| ..)`，跑插件时注册进引擎；`RhaiHost` 给 `plugin_id` / `plugin_ctx` / `page`（替哪一页跑）/ `own_disposable`。说明并进 `cordis_inspect builtins` |
+| 给 `host` 加函数（Dock 自己） | `runner/host_fns.rs` 的 `HOST_FNS` 加一行：`name` / `doc` / `sigs` / `arity` / `callbacks` / `run(&HostCore, &Args) -> Result<Value, String>` | 参数和返回都是 JSON，和脚本语言无关：Rhai 宿主按表一次登记（`register_fn`，每种参数个数一个 `host.<name>`）。`callbacks: true` 的参数里可以有脚本函数：绑定把它换成占位，`Args::callback` 换回语言无关的句柄 `Callback`（`runner/callback.rs`：JSON 进、JSON 出，带声明了几个参数）；别的传了函数就报「不是数据」。实现分在 `host_fns.rs`（数据）、`host_callbacks.rs`（`register_*`、`card`、`every` / `after`）、`host_observe.rs`（`on`：控制点和观察者 `session/event`、`session/entry`，观察者也是一张表 `OBSERVERS`）。`cordis_inspect builtins` / `events` 从表生成；表里每个函数手册里都得有（`every_table_function_is_in_the_manual_and_in_builtins`）。只有要字节的 `read_bytes`、`http_request` 还只在 Rhai 宿主里 |
+| 给 `host` 加函数（插件宿主之外的 crate） | `HostExtensions::add(vec![HostExtension { name, doc, sigs, arity, run }])` | `"hostExtensions"`（crate `dock-plugins` 的 `runner/extend.rs`，`install_app` / `install_policies` 挂）：形状同函数表，和脚本语言无关——`run(&PluginHost, &[Value]) -> Result<Value, String>`，只收数据；`PluginHost` 给 `plugin_id` / `plugin_ctx` / `page`（替哪一页跑）/ `own`。跑插件时按表一样登记进引擎，说明并进 `cordis_inspect builtins`。`dock-orchestrator` 的 `host.session_*` 就这么登记 |
 | 主动找 agent | `host.followup(text)` / `host.followup(identity, text)` | 进那一页的信箱（`ParentNotice::Plugin`，同后台任务跑完通知）：在跑就下一步带上，闲着的主会话页叫醒开一轮；一页 5 秒内最多叫醒一次，用户点出来的（在网页上点了之后调的函数、卡片和面板按钮，`CLICKED`）不受限。默认送给「这段代码在替谁跑」的那一页：发起调用的页（工具、钩子、卡片按钮）→ 正在处理的 `session/entry` 那一页 → 最近一次跑过钩子的页（定时器）。指定 `identity` 也只能落在那一页的会话树里（它自己和它派出的子代理，顺着 `parent` 认），别的会话、认不得的 id 报错——插件是进程级装的，不能往同一进程里别的会话塞话 |
 | 定时器 | `host.every(秒, f)` / `host.after(秒, f)` | `every` ≥5 秒、`after` ≥1 秒，都支持小数秒且 ≤2592000 秒（30 天）；超限返回脚本错误，不占名额；一次运行同时最多 16 个，`after` 跑完就让出名额，随运行取消。`dock check plugin` 里不排时间，`--tick` 才各跑一次（`Trial::run_timers`） |
 | 问模型一句 | `host.llm(prompt)` / `host.llm(#{ system, prompt })` | 这一页的模型，不带工具，不进会话日志、不计入 `/usage`，阻塞调用方 |
@@ -121,11 +122,13 @@ MCP 要等模型来调；插件包在模型外面，每一次调用、每一轮�
 
 ## 权限
 
-- 五个流程钩子（`agent/pre-step`、`system-prompt/assemble`、`tools/pre-execute`、
-  `tools/execute`、`llm/stream`）只给**从插件目录装载**的包；门就是「加载这个插件」：
-  reload 要用户确认，自动装载的是用户放进插件目录的东西。程序侧 define 的会话包打不开。
-  另三个（`session/event`、`agent/step-start`、`agent/turn-end`）任何包都能挂。钩子的
-  排序、返回值和不吞链的规矩见技能 `references/hooks.md`。
+- 能否决流程的控制点（`agent/pre-step`、`system-prompt/assemble`、`agent/request-error`、
+  `tools/pre-execute`、`tools/execute`、`llm/stream`、`session/spawn`）只给**从插件目录装载**的包；
+  门就是「加载这个插件」：reload 要用户确认，自动装载的是用户放进插件目录的东西。程序侧 define 的
+  会话包打不开。观察者（`session/event`、`session/entry`）和 `agent/step-start`、`agent/step-end`、
+  `agent/turn-end` 任何包都能挂。全部控制点的载荷和返回在同一张表里（`dock-plugins/src/runner/control/`），
+  `host.on` 的说明、`cordis_inspect what: "events"` 和技能 `references/plugins/hooks.md` 的速查表
+  都从它生成。
 - 脚本里挂的生态包只有**只做计算**的：`rhai-url`（`Url(...)`）、`rhai-rand`（`rand` /
   `shuffle` / `sample`，`rand_alpha_numeric` 盖了一层 1 MiB 上限——包里的实现先分配再交给
   引擎查大小）。`rhai-fs`、`rhai-http`、`rhai-dylib` 不挂：文件写入会绕过权限门和每轮改动

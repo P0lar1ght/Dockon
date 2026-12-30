@@ -215,6 +215,8 @@ own_registered(ctx, vec![tools.register(
 | 拦 / 要确认 / 改写工具调用 | `tools/pre-execute` | 同名（磁盘插件） |
 | 改工具结果 | `tools/execute` | 同名（磁盘插件） |
 | 改模型流 | `llm/stream` | 同名（磁盘插件） |
+| 请求出错时定怎么恢复（重发 / 压缩 / 去图 / 换模型） | `agent/request-error` | 同名（磁盘插件） |
+| 分出子代理前定工作树和提醒 | `session/spawn` | 同名（磁盘插件） |
 | 观察会话 | `session/event`、`session/entry` | 同名，任何插件 |
 | 新工具 / 斜杠 / 面板 / 状态栏 / 设置卡 / 回答下的卡片 | `"tools"` `"slash"` `"tui.slots"` … | `host.register_*`（`plugins/ui.md`） |
 

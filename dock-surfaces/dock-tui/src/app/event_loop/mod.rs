@@ -25,11 +25,12 @@ use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen,
 };
+use dock_plugins::DynamicRunner;
 use dock_spine::{
     apply_restored_preset, lsp_auto_setup, lsp_status_report, AgentPresets, ApplyRestoredPreset,
-    DynamicRunner, Goal, LogEvent, LspHub, LspSetupScope, Sessions, Slash, AGENT_PRESETS,
-    ASK_EVENT, DYNAMIC_CORDIS_RUNNER, GOAL, LSP, MCP_ELICIT_EVENT, PERMISSION_EVENT, SESSIONS,
-    SESSION_EVENT, SLASH,
+    Goal, LogEvent, LspHub, LspSetupScope, Sessions, Slash, AGENT_PRESETS, ASK_EVENT,
+    DYNAMIC_CORDIS_RUNNER, GOAL, LSP, MCP_ELICIT_EVENT, PERMISSION_EVENT, SESSIONS, SESSION_EVENT,
+    SLASH,
 };
 use ratatui::layout::Rect;
 use ratatui::prelude::CrosstermBackend;

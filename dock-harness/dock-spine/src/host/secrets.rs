@@ -1,4 +1,4 @@
-//! `host.secret(name) -> String` — read a named secret for dynamic plugins.
+//! 插件密钥：`host.secret(name)` 背后的存取（插件宿主在 crate `dock-plugins`），设置页也经它读写。
 //!
 //! Lookup order:
 //! 1. `$DOCK_HOME/secrets.json` (flat JSON object `name → string`)
@@ -28,14 +28,8 @@ const ENV_PREFIX: &str = "DOCK_SECRET_";
 /// `[a-zA-Z][a-zA-Z0-9_-]{0,63}` — rejects empty, path traversal (`.` `/`), etc.
 const MAX_NAME_LEN: usize = 64;
 
-pub(crate) const SECRET_BUILTIN: (&str, &str, &[&str]) = (
-    "host.secret",
-    "Read a named secret for Authorization headers and signed requests. Looks up `$DOCK_HOME/secrets.json` first, then env `DOCK_SECRET_<NAME>` (NAME uppercased, non-alnum → `_`: `openai` → `DOCK_SECRET_OPENAI`, `aliyun-ak` → `DOCK_SECRET_ALIYUN_AK`). First use asks permission like `http_request` (gate `secret {name}`; summary never includes the value). Missing or denied throws — never returns empty. Host-only (run engine); not available during define-time preflight.",
-    &["host.secret(\"openai\") -> String"],
-);
-
 /// Validate a secret name. Rejects empty / path-like / oversized names.
-pub(crate) fn validate_name(name: &str) -> Result<(), String> {
+pub fn validate_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("host.secret 需要非空名称".into());
     }
@@ -64,7 +58,7 @@ pub(crate) fn validate_name(name: &str) -> Result<(), String> {
 }
 
 /// Map a secret name to its env var: `aliyun-ak` → `DOCK_SECRET_ALIYUN_AK`.
-pub(crate) fn env_key_for(name: &str) -> String {
+pub fn env_key_for(name: &str) -> String {
     let mut out = String::with_capacity(ENV_PREFIX.len() + name.len());
     out.push_str(ENV_PREFIX);
     for c in name.chars() {
@@ -77,12 +71,12 @@ pub(crate) fn env_key_for(name: &str) -> String {
     out
 }
 
-pub(crate) fn default_path() -> PathBuf {
+pub fn default_path() -> PathBuf {
     dock_home().join(SECRETS_FILENAME)
 }
 
 /// Flat name→string store. Missing file → empty. Non-object / non-string entries skipped.
-pub(crate) fn load_from(path: &Path) -> Result<BTreeMap<String, String>, String> {
+pub fn load_from(path: &Path) -> Result<BTreeMap<String, String>, String> {
     if !path.exists() {
         return Ok(BTreeMap::new());
     }
@@ -157,7 +151,7 @@ fn write_store(path: &Path, store: &BTreeMap<String, String>) -> Result<(), Stri
 }
 
 /// Lookup without permission gate — for unit tests and the gated resolver.
-pub(crate) fn lookup(name: &str, store_path: &Path) -> Result<String, String> {
+pub fn lookup(name: &str, store_path: &Path) -> Result<String, String> {
     validate_name(name)?;
     let store = load_from(store_path)?;
     if let Some(v) = store.get(name) {
@@ -174,7 +168,7 @@ pub(crate) fn lookup(name: &str, store_path: &Path) -> Result<String, String> {
 
 /// Gate + lookup. Summary never includes the secret value. 没有这个密钥就直接说没有，不先弹一次
 /// 确认：没配置的定时插件不该每天到点问一句「能不能读」。
-pub(crate) fn resolve(ctx: &Context, plugin_id: &str, name: &str) -> Result<String, String> {
+pub fn resolve(ctx: &Context, plugin_id: &str, name: &str) -> Result<String, String> {
     validate_name(name)?;
     let settings = ctx.get::<PluginSettings>(PLUGIN_SETTINGS);
     if let Some(value) = settings.and_then(|s| s.pretended_secret(name)) {

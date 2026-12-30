@@ -2,7 +2,7 @@
 //!
 //! 多会话原语：起会话、给会话发消息、
 //! 列出 / 停掉会话树、排队。**只是机制**——什么时候起、发什么、停哪棵，由插件（Rhai）定，
-//! 所有插件都能用（`host.session_*`，见 `tools/dynamic_runner/rhai_host.rs`）。
+//! 所有插件都能用（`host.session_*`，见 [`host_fns`]）。
 //!
 //! - **起**：平级的独立会话（[`open_independent`]），来源记 `by: plugin`、`task` 记插件 id；
 //!   `fork` 带上来源会话最近一次请求的历史，`empty` 空白起步；照样过 `session/spawn` 工作区策略。
@@ -15,7 +15,7 @@
 //! 只认开着的会话（分页里的）；关掉的会话要先打开。
 //!
 //! 依赖方向：这里依赖 `dock-spine`（Harness），spine 不知道这里。Rhai 的 `host.session_*` 经 spine 的
-//! 宿主扩展点（`"rhaiExtensions"`）登记，见 [`rhai`]。
+//! 宿主扩展点（`"hostExtensions"`）登记，见 [`host_fns`]。
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -30,8 +30,8 @@ use dock_spine::{
     SESSION_PORT, SESSION_TURN_END, TABS,
 };
 
+mod host_fns;
 mod project_task;
-mod rhai;
 
 pub use project_task::tool_project_task;
 
@@ -414,11 +414,11 @@ fn running(inner: &Inner) -> usize {
 }
 
 /// 挂 `"orchestrator"`，盯着各页的回合结束（放排着的会话出去），并把 `host.session_*` 登记进
-/// Rhai 宿主的扩展点。
+/// 插件宿主的扩展点。
 pub fn orchestrator() -> Plugin {
     plugin(
         "orchestrator",
-        Inject::from([dock_spine::RHAI_EXTENSIONS]),
+        Inject::from([dock_spine::HOST_EXTENSIONS]),
         |ctx, _: &()| {
             let orch = Orchestrator::new(ctx.clone());
             let d = ctx.provide(ORCHESTRATOR, orch)?;
@@ -434,8 +434,8 @@ pub fn orchestrator() -> Plugin {
                 });
             })?;
             let ext = ctx
-                .get::<dock_spine::RhaiExtensions>(dock_spine::RHAI_EXTENSIONS)
-                .map(|e| e.add(rhai::extension()));
+                .get::<dock_plugins::HostExtensions>(dock_spine::HOST_EXTENSIONS)
+                .map(|e| e.add(host_fns::extensions()));
             ctx.effect("orchestrator.turn-end", |scope| {
                 scope.own(listen);
                 if let Some(ext) = ext {

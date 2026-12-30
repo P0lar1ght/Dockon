@@ -23,8 +23,8 @@ use std::sync::{Mutex, OnceLock};
 use cordis::Context;
 use sha2::{Digest, Sha256};
 
-use crate::host::permissions::Permissions;
-use crate::names::PERMISSIONS;
+use dock_spine::host::permissions::Permissions;
+use dock_spine::names::PERMISSIONS;
 
 /// Upload ceiling for file-referenced bytes. Larger than the inline request-body
 /// cap on purpose: big payloads are allowed *only* by reference, never inline.
@@ -126,7 +126,7 @@ pub fn read_bytes_gated(
     plugin_id: &str,
     raw_path: &str,
 ) -> Result<Vec<u8>, String> {
-    let cwd = crate::session::cwd::session_cwd(page);
+    let cwd = dock_spine::session::cwd::session_cwd(page);
     let canon = resolve_readable_file(raw_path, &cwd)?;
     let shown = display_path(&canon, &cwd);
 
