@@ -251,6 +251,201 @@ body {
   transform: rotate(90deg);
 }
 
+/* ---- 步骤轨（components/TurnSteps.tsx） ----
+   data-act 定一步的颜色（看 / 改 / 跑 / 其他，dock/steps.ts 的 toneOf），圆点、小点、时间带共用。 */
+[data-act] {
+  --act: light-dark(#8e8e96, #8a8a93);
+}
+[data-act="look"] {
+  --act: light-dark(#3b82f6, #6ea8ff);
+}
+[data-act="edit"] {
+  --act: light-dark(#e8850c, #ffb04d);
+}
+[data-act="run"] {
+  --act: light-dark(#0d9d94, #45cbc0);
+}
+[data-act="done"] {
+  --act: light-dark(#22a55b, #4fd487);
+}
+
+.step-node {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  color: var(--act);
+  background: color-mix(in srgb, var(--act) 13%, transparent);
+  transition: background-color var(--dur-fast) var(--ease-out), transform var(--dur-base) var(--ease-out);
+}
+.step-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--act);
+}
+
+/* 轨：每块自己画圆点上下的那一截，断在圆点外面（圆点是半透明的，不能从底下穿过去）。 */
+.rail-line {
+  --node-top: 6px;
+  --rail: var(--color-line-strong);
+  position: relative;
+}
+.rail-line::before,
+.rail-line::after {
+  content: "";
+  position: absolute;
+  left: 9.5px;
+  width: 1px;
+  background: var(--rail);
+}
+.rail-line::before {
+  top: 0;
+  height: calc(var(--node-top) - 2px);
+}
+.rail-line::after {
+  top: calc(var(--node-top) + 22px);
+  bottom: 0;
+}
+.rail-line[data-through="true"]::before {
+  height: 100%;
+}
+.rail-line[data-first="true"]::before,
+.rail-line[data-last="true"]::after,
+.rail-line[data-through="true"]::after {
+  display: none;
+}
+
+.step-row {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 6px 8px 6px 0;
+  text-align: left;
+}
+/* 窄栏（侧边聊天、分屏）里先保标题：用时、次数依次让位，失败只留红点。 */
+.step-row {
+  container-type: inline-size;
+}
+@container (max-width: 420px) {
+  .step-time {
+    display: none;
+  }
+}
+@container (max-width: 340px) {
+  .step-did,
+  .step-failed-text {
+    display: none;
+  }
+}
+/* 底色只垫在字下面，不盖轨。 */
+.step-row > :not(:first-child) {
+  z-index: 1;
+}
+.step-row > :first-child::before {
+  content: "";
+  position: absolute;
+  inset: 1px 0 1px 24px;
+  border-radius: 8px;
+  background: transparent;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+.step-row:is(:enabled:hover, [data-hot="true"], :focus-visible) > :first-child::before {
+  background: var(--color-hover);
+}
+.step-row:is(:enabled:hover, [data-hot="true"]) > .step-node,
+.step-said[data-hot="true"] > .step-node {
+  background: color-mix(in srgb, var(--act) 24%, transparent);
+}
+
+.step {
+  transition: padding var(--dur-base) var(--ease-out);
+}
+.step[data-after-rail="true"] {
+  padding-top: 12px;
+}
+.step-said {
+  padding: 0 0 12px;
+  transition: padding var(--dur-base) var(--ease-out);
+}
+.step-said[data-railed="true"] {
+  --node-top: 9px;
+  padding: 6px 8px 10px 30px;
+}
+.step-work {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 12px;
+}
+.step-work[data-railed="true"] {
+  gap: 2px;
+  padding: 0 8px 8px 30px;
+}
+.step-clip {
+  overflow: hidden;
+  transition: max-height var(--dur-slow) var(--ease-out);
+}
+.step-clip[data-clipped="true"] {
+  -webkit-mask-image: linear-gradient(to bottom, #000 58%, transparent);
+  mask-image: linear-gradient(to bottom, #000 58%, transparent);
+}
+
+/* 时间带：贴着「用时」那行的下沿，收起时淡入、一段段长出来。 */
+.time-band {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 0;
+  opacity: 0;
+  visibility: hidden;
+  transition: height var(--dur-base) var(--ease-out), margin var(--dur-base) var(--ease-out),
+    opacity var(--dur-base) var(--ease-out), visibility var(--dur-base);
+}
+.time-band[data-open="true"] {
+  height: 14px;
+  margin-top: -18px;
+  margin-bottom: 8px;
+  opacity: 1;
+  visibility: inherit;
+}
+.time-seg {
+  position: relative;
+  flex-basis: 0;
+  min-width: 5px;
+  height: 14px;
+  cursor: pointer;
+}
+.time-seg::before {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--act);
+  opacity: 0.55;
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 420ms var(--ease-out) calc(var(--i) * 28ms), height var(--dur-fast) var(--ease-out),
+    opacity var(--dur-fast) var(--ease-out);
+}
+.time-band[data-open="true"] .time-seg::before {
+  transform: none;
+}
+.time-seg[data-hot="true"]::before {
+  height: 6px;
+  opacity: 1;
+}
+.time-seg[data-dim="true"]::before {
+  opacity: 0.28;
+}
+
 /* 子代理卡在跑时图标轻轻呼吸（设计 she 的注释）。 */
 @keyframes breathe {
   0%,

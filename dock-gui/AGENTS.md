@@ -45,6 +45,12 @@
 - 对话流只画最近 INITIAL_TURNS 轮（Transcript.tsx）：翻到顶附近自动补；别改回整段全画。
 - 导航跳到没画出来的轮次：先补到它再滚（toTurn）；TurnNav 按 data-nav-turn 的值对回下标。
 - 折起来的过程（「用时 ›」）没点开过不挂（TurnView 的 processMounted）。
+- 经典视图边跑边收成「步骤轨」（TurnSteps.tsx，分步在 dock/steps.ts）：模型说一句是一步，工具归它。
+- 不说话的长过程自动分段（SPLIT：换了看 / 改 / 跑，或够 6 次），标题写对着什么（subjectOf）；分法只看已经来了的条目，不许回头改。
+- 跑着时最近两步摊着，更早的收成一行；往上翻着看、正选着字时不收（FollowingContext），点开过卡片的步收了也留着展开。
+- 失败只有后来没做成的才给红点（recoveredCalls：同一条命令 / 同一个文件后来成功算解决），认不准的照样红。
+- 摊开和收起是同一棵树，只变 data-open：步和段的 key 只追加不换，否则 MCP App 的 iframe 会重挂（有测试）。
+- 一步的颜色用 `data-act`，只分看 / 改 / 跑 / 其他四类（toneOf）；加一种活动补 toneOf 和 TurnSteps 的 ICONS，别加新颜色。
 - 贴底跟随靠 ResizeObserver：内容怎么长都跟到底。
 - 只有用户往上翻（滚轮、按住指针、按键）才放手：别按 scroll 事件里的距离判（事件异步，会误判）。
 - 点了带 rotate-open 的展开按钮：动画期间按它对齐，不为追底部把它顶出视口。
