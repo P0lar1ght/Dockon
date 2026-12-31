@@ -1116,9 +1116,9 @@ fn approval_timed_out(exec: &Context, call_id: &str, waited: std::time::Duration
     dock_base::types::approval_timed_out_tool_result(waited)
 }
 
-/// 权限请求的键（「始终允许 / 始终拒绝」按它记）和给用户看的摘要。大多数工具
-/// 按工具名记；`cordis_plugin` 按插件记——迭代同一个插件不用每次点，换一个插件
-/// 还会再问，摘要里列着它挂的钩子和声明的 HTTP host。
+/// 没有自己定权限请求（[`Tools::register_with_permission`]）的工具：权限键（「始终允许 /
+/// 始终拒绝」按它记）和给用户看的摘要。大多数按工具名记；带条件命令的 `scheduler_create`
+/// 另有键。`cordis_plugin` 按插件记的那套在 crate `dock-plugins` 里，经 `register_with_permission` 给。
 fn permission_request(exec: &Context, name: &str, arguments: &str) -> (String, String) {
     if name == "scheduler_create" {
         if let Some(asked) =

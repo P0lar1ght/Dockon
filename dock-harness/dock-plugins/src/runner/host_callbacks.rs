@@ -60,16 +60,21 @@ impl HostCore {
             let execute = execute.clone();
             let last_page = last_page_outer.clone();
             Box::pin(async move {
-                // 不是 JSON 就当没给参数（同以前）。
-                let arguments =
-                    serde_json::from_str::<Value>(call.arguments.trim()).unwrap_or(Value::Null);
+                // 按函数自己收几个参数传（同网页调的函数）：`||` 不传；`|args|` 一定传，模型给了
+                // 空参数或坏 JSON 就给空 map——不然脚本那边报「找不到函数」，模型看不懂。
+                let arguments = (execute.params > 0).then(|| {
+                    match serde_json::from_str::<Value>(call.arguments.trim()) {
+                        Ok(Value::Null) | Err(_) => Value::Object(JsonMap::new()),
+                        Ok(v) => v,
+                    }
+                });
                 // 脚本跑在阻塞线程上，task-local 的「当前页」跟不过去。在这里抓住，
                 // 进线程再挂上：脚本里的 `host.call_tool` / HTTP 确认才会落到发起
                 // 调用的那一页，而不是插件 fiber 所在的根（GUI 里那一页多半没人看）。
                 let page = exec_ctx();
                 last_page.remember();
                 let content = match tokio::task::spawn_blocking(move || {
-                    let run = || execute.call(arguments);
+                    let run = || execute.call_with(arguments);
                     match page {
                         Some(page) => with_exec_ctx(&page, run),
                         None => run(),

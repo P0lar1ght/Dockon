@@ -2,9 +2,9 @@
 
 use dock_base::llm_error::LlmFailureKind;
 use dock_base::types::{
-    is_main_identity, ContextItem, LlmOutput, PreExecute, PreStep, RecoveryAction, RequestError,
-    StepEnd, StepKind, StepStart, ToolResult, TurnEnd, ORDER_STEP_END_DYNAMIC,
-    ORDER_STEP_START_DYNAMIC, ORDER_TURN_END_DYNAMIC,
+    is_main_identity, ContextItem, LlmOutput, PreExecute, PreStep, RequestError, StepEnd, StepKind,
+    StepStart, ToolResult, TurnEnd, ORDER_STEP_END_DYNAMIC, ORDER_STEP_START_DYNAMIC,
+    ORDER_TURN_END_DYNAMIC,
 };
 use serde_json::{json, Value};
 
@@ -233,19 +233,12 @@ impl ControlPoint for RequestError {
     fn doc() -> PointDoc {
         PointDoc {
             when: "一次采样失败、还没出正文时（一轮最多自动恢复 4 次）",
-            payload: "kind: rate_limit | quota_exceeded | context_window | payload_too_large | auth | unsupported | overloaded | timeout | transport | empty_response | circuit_open | invalid_request, retry_after_ms, error, model, primary_model, tried_models, has_images, attempt, decided（别的插件已经定了的办法，none 表示还没人管）, identity, main",
+            payload: "kind: rate_limit | quota_exceeded | context_window | payload_too_large | auth | unsupported | overloaded | timeout | transport | empty_response | circuit_open | invalid_request, retry_after_ms, error, model, primary_model, tried_models, has_images, attempt, identity, main（别的插件已经定了办法的，不再叫后面的脚本）",
             returns: "`\"retry\"` 原样重发、`\"compact\"` 压缩后重发、`\"strip_images\"` 去掉图片重发、`{ switch_model: \"模型 id\" }` 换模型重发；插件先于 Dock 自带的恢复（轮换订阅账号、备用模型、上下文超了先压缩、413 去图）表态，回 () 才轮到自带的；先定的算数",
         }
     }
 
     fn payload(&self, _who: &Who) -> Value {
-        let decided = match &self.action {
-            RecoveryAction::Unhandled => json!("none"),
-            RecoveryAction::Retry => json!("retry"),
-            RecoveryAction::CompactAndRetry => json!("compact"),
-            RecoveryAction::StripImagesAndRetry => json!("strip_images"),
-            RecoveryAction::SwitchModelAndRetry(model) => json!({ "switch_model": model }),
-        };
         json!({
             "kind": failure_kind(self.kind),
             "retry_after_ms": self.kind.retry_after().map(|d| d.as_millis() as i64),
@@ -255,7 +248,6 @@ impl ControlPoint for RequestError {
             "tried_models": self.tried_models,
             "has_images": self.has_images,
             "attempt": self.recovery_attempt as i64,
-            "decided": decided,
             "identity": self.identity,
             "main": is_main_identity(&self.identity),
         })

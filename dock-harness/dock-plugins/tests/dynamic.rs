@@ -6142,7 +6142,7 @@ const RHAI_DISK_REQUEST_ERROR: &str = r#"#{
     inject: [],
     apply: |host| {
         host.on("agent/request-error", |e| {
-            if e.kind == "rate_limit" && e.decided == "none" { #{ switch_model: "backup-model" } }
+            if e.kind == "rate_limit" { #{ switch_model: "backup-model" } }
             else if e.kind == "timeout" { "retry" }
             else { () }
         });
@@ -6196,4 +6196,23 @@ async fn a_disk_plugin_decides_how_a_failed_request_recovers() {
         RecoveryAction::SwitchModelAndRetry("backup-model".into())
     );
     assert_eq!(fire(LlmFailureKind::Auth), RecoveryAction::CompactAndRetry);
+}
+
+/// 模型偶尔给空参数或坏 JSON：收一个参数的 `|args|` 工具照样跑，拿到的是空 map（同网页调的函数），
+/// 不该报「找不到函数」；不收参数的 `||` 工具也照样跑。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_gets_an_empty_map_when_the_model_sends_no_usable_arguments() {
+    let root = boot().await;
+    let src = r#"#{ inject: ["tools"], apply: |host| {
+    host.register_tool(#{ name: "takes_args", execute: |args| `keys=${args.keys().len()}` });
+    host.register_tool(#{ name: "takes_none", execute: || "ok" });
+} }"#;
+    load_plugin(&root, "argless", src).await;
+    for raw in ["", "   ", "not json", "{}"] {
+        let out = exec(&root, "takes_args", raw).await;
+        assert_eq!(out, "keys=0", "参数 {raw:?}：{out}");
+        let out = exec(&root, "takes_none", raw).await;
+        assert_eq!(out, "ok", "参数 {raw:?}：{out}");
+    }
+    assert_eq!(exec(&root, "takes_args", r#"{"a":1}"#).await, "keys=1");
 }

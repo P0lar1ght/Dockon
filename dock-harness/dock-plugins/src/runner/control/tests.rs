@@ -130,7 +130,10 @@ fn request_error_payload_and_actions() {
     assert_eq!(payload["kind"], "rate_limit");
     assert_eq!(payload["retry_after_ms"], 2000);
     assert_eq!(payload["primary_model"], "deepseek-v4-pro");
-    assert_eq!(payload["decided"], "none");
+    assert!(
+        payload.get("decided").is_none(),
+        "定了的不会再叫脚本，载荷里不放这个字段"
+    );
     assert!(!req.skip());
 
     let mut req = request_error(LlmFailureKind::Timeout);
