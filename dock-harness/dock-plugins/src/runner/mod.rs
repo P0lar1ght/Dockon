@@ -13,9 +13,9 @@ pub mod control;
 pub mod extend;
 mod factories;
 mod host_callbacks;
-mod host_core;
+pub(crate) mod host_core;
 mod host_fns;
-mod host_observe;
+pub(crate) mod host_observe;
 mod lifecycle;
 mod path_bytes;
 mod persist;
@@ -222,9 +222,7 @@ impl DynamicRunner {
 
     pub(crate) fn trust_store(&self) -> std::path::PathBuf {
         self.trust_store.lock().unwrap().clone().unwrap_or_else(|| {
-            dock_spine::host::hooks_bridge::trust::store_path(
-                dock_spine::host::hooks_bridge::trust::PLUGINS_FILE,
-            )
+            dock_spine::host::hooks::trust::store_path(dock_spine::host::hooks::trust::PLUGINS_FILE)
         })
     }
 

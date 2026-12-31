@@ -964,6 +964,10 @@ impl Tabs {
             let page = sessions.ui_page();
             mcp.elicitation().cancel_for(page.as_deref());
         }
+        // 先报这段会话结束（同步的观察者还看得到它），再拆页。
+        if let Some(sessions) = tab.ctx.get::<Sessions>(SESSIONS) {
+            sessions.announce_end("close");
+        }
         if let Some(fiber) = tab.fiber {
             // 整页的插件都挂在这颗 fiber 下：dispose 一次，会话 / 循环 / 视图一起走。
             fiber
@@ -1020,6 +1024,24 @@ impl Tabs {
             || ctx
                 .get::<crate::Goal>(crate::names::GOAL)
                 .is_some_and(|goal| goal.active())
+    }
+}
+
+/// 进程要退出了：每一页的会话报一次结束（`session/end`，`exit`）。根上的会话不在分页名单里
+/// （没挂分页服务）也算，同一页不报两次。
+pub fn announce_exit(root: &Context) {
+    let mut pages = root
+        .get::<Tabs>(TABS)
+        .map(|t| t.contexts())
+        .unwrap_or_default();
+    pages.push(root.clone());
+    let mut seen = std::collections::HashSet::new();
+    for page in pages {
+        if let Some(sessions) = page.get::<Sessions>(SESSIONS) {
+            if seen.insert(sessions.identity().to_string()) {
+                sessions.announce_end("exit");
+            }
+        }
     }
 }
 

@@ -122,11 +122,13 @@ MCP 要等模型来调；插件包在模型外面，每一次调用、每一轮�
 
 ## 权限
 
-- 能否决流程的控制点（`agent/pre-step`、`system-prompt/assemble`、`agent/request-error`、
-  `tools/pre-execute`、`tools/execute`、`llm/stream`、`session/spawn`）只给**从插件目录装载**的包；
-  门就是「加载这个插件」：reload 要用户确认，自动装载的是用户放进插件目录的东西。程序侧 define 的
-  会话包打不开。观察者（`session/event`、`session/entry`）和 `agent/step-start`、`agent/step-end`、
-  `agent/turn-end` 任何包都能挂。全部控制点的载荷和返回在同一张表里（`dock-plugins/src/runner/control/`），
+- 能否决流程的控制点（`agent/pre-step`、`system-prompt/assemble`、`llm/request`、`llm/stream`、
+  `agent/request-error`、`tools/pre-execute`、`permission/request`、`tools/execute`、`compact/pre`、
+  `session/spawn`）只给**从插件目录装载**的包；门就是「加载这个插件」：reload 要用户确认，自动装载的是
+  用户放进插件目录的东西。程序侧 define 的会话包打不开。观察者（`session/event`、`session/entry`、
+  `session/end`、`notify`、`job/finished`、`subagent/changed`、`compact/finished`、`permission/denied`）和
+  `session/start`、`model/switch`、`agent/step-start`、`agent/step-end`、`agent/turn-end`、`compact/post` 任何包都能挂
+  （`session/start` 的 `env` 例外：只认插件目录装的包）。全部控制点的载荷和返回在同一张表里（`dock-plugins/src/runner/control/`），
   `host.on` 的说明、`cordis_inspect what: "events"` 和技能 `references/plugins/hooks.md` 的速查表
   都从它生成。
 - 脚本里挂的生态包只有**只做计算**的：`rhai-url`（`Url(...)`）、`rhai-rand`（`rand` /

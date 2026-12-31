@@ -14,7 +14,7 @@ Five named Cordis services (DSH plugin seams) plus one Grok-shaped turn driver.
 
 The loop injects the five services and live-looks them up. Replace the driver by swapping **only** the `agent-loop` plugin.
 
-One round: `agent/pre-step` → assemble prompt → `agent/step-start` → sample (`llm/stream`) → `tools/execute` → `agent/step-start` → sample again until text, then `agent/turn-end` decides whether the turn is really over.
+One round: `agent/pre-step` → assemble prompt → `session/start` (first sample of a session only) → `model/switch` (only when the page's model / effort / preset changed) → `agent/step-start` → `llm/request` → sample (`llm/stream`) → `tools/pre-execute` → `permission/request` (only when a person would be asked) → `tools/execute` → `agent/step-end` → `agent/step-start` → sample again until text, then `agent/turn-end` decides whether the turn is really over. Compaction runs `compact/pre` / `compact/post` around itself.
 
 ```rust
 let root = cordis::Context::new();

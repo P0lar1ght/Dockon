@@ -6,7 +6,6 @@ use crate::agent::presets::agent_presets;
 use crate::agent::turn::turn;
 use crate::auth::{auth_commands, auth_manager, chatgpt_auth, grok_auth};
 use crate::host::approval::approval_judge;
-use crate::host::hooks_bridge::{hooks_bridge, hooks_command};
 use crate::host::mcp_app_context::mcp_app_context;
 use crate::host::mcp_app_views::mcp_app_views;
 use crate::host::permissions::permissions;
@@ -200,9 +199,6 @@ pub async fn install_services(ctx: &Context) -> Result<()> {
     ctx.plugin(status_items(), ())?.wait().await?;
     ctx.plugin(tool_views(), ())?.wait().await?;
     ctx.plugin(turn_cards(), ())?.wait().await?;
-    // Claude Code / Codex 格式的 command hook（没有配置就什么都不做）。
-    ctx.plugin(hooks_bridge(), ())?.wait().await?;
-    ctx.plugin(hooks_command(), ())?.wait().await?;
     ctx.plugin(plugin_settings(), ())?.wait().await?;
     ctx.plugin(agent_presets(), ())?.wait().await?;
     ctx.plugin(workspace_tools(), ())?.wait().await?;

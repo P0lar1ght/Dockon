@@ -976,6 +976,12 @@ pub struct PreStep {
     pub command: Option<ToolCall>,
     /// First refusal. The loop writes it; handlers must not append it themselves.
     denial: Option<String>,
+    /// 跟这条消息一起送进去的上下文（[`Self::put`]）。循环在第一次采样前按 [`Refresh`]
+    /// 解析、落进历史，和 `agent/step-start` 的条目同一套规则；拒掉的一轮、直接跑工具的
+    /// 命令都不落。
+    items: Vec<ContextItem>,
+    /// 给这段会话起的标题（[`Self::set_title`]）；拒掉的一轮也算数。
+    title: Option<String>,
 }
 
 impl PreStep {
@@ -986,7 +992,30 @@ impl PreStep {
             identity: identity.into(),
             command: None,
             denial: None,
+            items: Vec::new(),
+            title: None,
         }
+    }
+
+    /// 给这段会话起标题（同用户改名）。同一个钩子上先定的算数，空白不算；不同钩子之间
+    /// 同改名，后起的盖掉先起的。
+    pub fn set_title(&mut self, title: &str) -> bool {
+        set_first_title(&mut self.title, title)
+    }
+
+    /// 定下的标题（循环取走去改名）。
+    pub fn take_title(&mut self) -> Option<String> {
+        self.title.take()
+    }
+
+    /// 排一条随这条消息送进去的条目。
+    pub fn put(&mut self, item: ContextItem) {
+        self.items.push(item);
+    }
+
+    /// 排进来的条目（循环取走去解析）。
+    pub fn take_items(&mut self) -> Vec<ContextItem> {
+        std::mem::take(&mut self.items)
     }
 
     /// Refuse the turn. The first reason wins; a later handler cannot clear it.
@@ -1255,6 +1284,473 @@ pub fn default_marker(body: &str) -> String {
         format!("{first}{}", second.trim_end_matches('\n'))
     } else {
         first.trim_end_matches('\n').to_string()
+    }
+}
+
+/// 这段会话是怎么开始的（`session/start` 的 `source`）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StartSource {
+    /// 新开的对话。
+    #[default]
+    Startup,
+    /// 接着以前的会话（`/resume`、打开归档、复活子代理）。
+    Resume,
+    /// 清空了上一段再开始（`/new`）。
+    Clear,
+    /// 从别的会话分出来、带着它的历史（`thread/fork`、fork 的子代理）。
+    Fork,
+}
+
+impl StartSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Startup => "startup",
+            Self::Resume => "resume",
+            Self::Clear => "clear",
+            Self::Fork => "fork",
+        }
+    }
+}
+
+/// `session/start` 载荷：一段会话第一次采样之前，只发一次（清空、恢复之后再发一次）。
+/// 处理器用 [`Self::put`] 排条目，循环按 [`Refresh`] 解析，和 `agent/step-start` 一样。
+#[derive(Clone, Debug, Default)]
+pub struct SessionStart {
+    pub source: StartSource,
+    /// 正在开始的这段会话是哪一页（[`TurnEnd::identity`] 同理）。
+    pub identity: String,
+    /// 落盘的会话 id；子代理、不落盘的页是空串。
+    pub session_id: String,
+    /// 按哪个预设在跑。
+    pub preset: String,
+    /// 工作目录。
+    pub cwd: String,
+    items: Vec<ContextItem>,
+    title: Option<String>,
+    env: std::collections::BTreeMap<String, String>,
+}
+
+/// 标题只认第一个非空的（waterfall 里后挂上的先表态，同 `deny`）。最长 160 个字。
+fn set_first_title(slot: &mut Option<String>, title: &str) -> bool {
+    let title = title.trim();
+    if slot.is_some() || title.is_empty() {
+        return false;
+    }
+    *slot = Some(title.chars().take(160).collect());
+    true
+}
+
+/// 能当环境变量名的：字母或下划线开头，后面字母、数字、下划线。
+pub fn is_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+impl SessionStart {
+    pub fn new(source: StartSource, identity: impl Into<String>) -> Self {
+        Self {
+            source,
+            identity: identity.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn put(&mut self, item: ContextItem) {
+        self.items.push(item);
+    }
+
+    pub fn into_items(self) -> Vec<ContextItem> {
+        self.items
+    }
+
+    /// 给这段会话起标题（同用户改名）。同一个钩子上先定的算数，空白不算；不同钩子之间
+    /// 同改名，后起的盖掉先起的。
+    pub fn set_title(&mut self, title: &str) -> bool {
+        set_first_title(&mut self.title, title)
+    }
+
+    pub fn take_title(&mut self) -> Option<String> {
+        self.title.take()
+    }
+
+    /// 这段会话里之后每条命令都带上的环境变量。同一个名字先定的算数；名字不合法回 `Err`。
+    pub fn set_env(&mut self, name: &str, value: &str) -> Result<(), String> {
+        if !is_env_name(name) {
+            return Err(format!("环境变量名不合法：{name}"));
+        }
+        self.env
+            .entry(name.to_string())
+            .or_insert_with(|| value.to_string());
+        Ok(())
+    }
+
+    pub fn take_env(&mut self) -> std::collections::BTreeMap<String, String> {
+        std::mem::take(&mut self.env)
+    }
+
+    pub fn is_main_session(&self) -> bool {
+        is_main_identity(&self.identity)
+    }
+}
+
+/// 一页会话在采样时用的 `(模型, 推理强度, 预设)`。
+pub type Sampling = (String, String, String);
+
+/// `model/switch` 载荷：这一页换了模型、推理强度或预设，下一次采样前发现、发一次。处理器
+/// 用 [`Self::put`] 排条目（告诉新模型些什么），循环按 [`Refresh`] 解析。
+#[derive(Clone, Debug, Default)]
+pub struct ModelSwitch {
+    pub identity: String,
+    /// 换之前的。
+    pub from: Sampling,
+    /// 换之后的。
+    pub to: Sampling,
+    items: Vec<ContextItem>,
+}
+
+impl ModelSwitch {
+    pub fn new(identity: impl Into<String>, from: Sampling, to: Sampling) -> Self {
+        Self {
+            identity: identity.into(),
+            from,
+            to,
+            items: Vec::new(),
+        }
+    }
+
+    pub fn put(&mut self, item: ContextItem) {
+        self.items.push(item);
+    }
+
+    pub fn into_items(self) -> Vec<ContextItem> {
+        self.items
+    }
+
+    pub fn is_main_session(&self) -> bool {
+        is_main_identity(&self.identity)
+    }
+}
+
+/// 为什么压缩（`compact/pre`、`compact/post` 的 `trigger`）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CompactCause {
+    /// 用户敲的 `/compact`。
+    #[default]
+    Manual,
+    /// 到了窗口的自动压缩门槛。
+    Auto,
+    /// 上游报上下文超长后的紧急压缩（拦不住：拦了这一轮就只能失败）。
+    Overflow,
+}
+
+impl CompactCause {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Auto => "auto",
+            Self::Overflow => "overflow",
+        }
+    }
+}
+
+/// `compact/pre` 载荷：压缩开始之前。处理器能补给写摘要的模型的说明（[`Self::instruct`]），
+/// 或者拦下这次压缩（[`Self::deny`]，`overflow` 不认）。
+#[derive(Clone, Debug, Default)]
+pub struct CompactPre {
+    pub cause: CompactCause,
+    /// 用户在 `/compact` 后面写的说明。
+    pub extra: Option<String>,
+    pub used_tokens: u64,
+    pub window: u64,
+    pub identity: String,
+    instructions: Vec<String>,
+    denial: Option<String>,
+}
+
+impl CompactPre {
+    pub fn new(
+        cause: CompactCause,
+        extra: Option<String>,
+        used_tokens: u64,
+        window: u64,
+        identity: impl Into<String>,
+    ) -> Self {
+        Self {
+            cause,
+            extra,
+            used_tokens,
+            window,
+            identity: identity.into(),
+            instructions: Vec::new(),
+            denial: None,
+        }
+    }
+
+    /// 追加一段给写摘要的模型的说明（和用户写的 `extra` 拼在一起）。
+    pub fn instruct(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        if !text.trim().is_empty() {
+            self.instructions.push(text);
+        }
+    }
+
+    /// 拦下这次压缩，先拦的算数。`overflow` 不认（拦了这一轮就只能失败），回 `false`。
+    pub fn deny(&mut self, reason: impl Into<String>) -> bool {
+        if self.cause == CompactCause::Overflow {
+            return false;
+        }
+        if self.denial.is_none() {
+            let reason = reason.into();
+            if !reason.trim().is_empty() {
+                self.denial = Some(reason.trim().to_string());
+            }
+        }
+        true
+    }
+
+    pub fn denial(&self) -> Option<&str> {
+        self.denial.as_deref()
+    }
+
+    /// 写摘要时用的完整说明：用户的 `extra` 在前，插件补的按顺序在后。都没有是 `None`。
+    pub fn merged_extra(&self) -> Option<String> {
+        let parts: Vec<&str> = self
+            .extra
+            .iter()
+            .map(String::as_str)
+            .chain(self.instructions.iter().map(String::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
+    }
+
+    pub fn is_main_session(&self) -> bool {
+        is_main_identity(&self.identity)
+    }
+}
+
+/// `compact/post` 载荷：压缩成功之后、下一次采样之前。处理器排的条目落在压缩后的新历史
+/// 里（[`Self::put`]），和 `agent/step-start` 同一套解析。
+#[derive(Clone, Debug, Default)]
+pub struct CompactPost {
+    pub cause: CompactCause,
+    pub before_tokens: u64,
+    pub after_tokens: u64,
+    pub identity: String,
+    items: Vec<ContextItem>,
+}
+
+impl CompactPost {
+    pub fn new(
+        cause: CompactCause,
+        before_tokens: u64,
+        after_tokens: u64,
+        identity: impl Into<String>,
+    ) -> Self {
+        Self {
+            cause,
+            before_tokens,
+            after_tokens,
+            identity: identity.into(),
+            items: Vec::new(),
+        }
+    }
+
+    pub fn put(&mut self, item: ContextItem) {
+        self.items.push(item);
+    }
+
+    pub fn into_items(self) -> Vec<ContextItem> {
+        self.items
+    }
+
+    pub fn is_main_session(&self) -> bool {
+        is_main_identity(&self.identity)
+    }
+}
+
+/// `permission/request` 载荷：权限门决定**要问人**之前（自动批准、「始终允许」、智能授权直接
+/// 放行的到不了这里；装插件那条严格审批不经过它）。处理器能替用户拒（[`Self::deny`]），或者
+/// 在审批框里补一句（[`Self::note`]）；不能替用户点头——hook 只能收紧，不能放宽。
+#[derive(Clone, Debug, Default)]
+pub struct PermissionAsk {
+    /// 要跑的工具（改道之后的）。
+    pub name: String,
+    pub arguments: String,
+    /// 权限键：「始终允许 / 始终拒绝」按它记。
+    pub key: String,
+    /// 审批框里的摘要。
+    pub summary: String,
+    /// 这一页的档位：`ask` / `smart` / `allow`。
+    pub mode: String,
+    /// 为什么要问人：智能授权的理由、插件要求确认的理由、只读场景。没有是 `None`。
+    pub why: Option<String>,
+    /// 无人值守的一轮（定时任务）：等不到人就按超时拒绝。
+    pub unattended: bool,
+    pub identity: String,
+    notes: Vec<String>,
+    denial: Option<String>,
+}
+
+impl PermissionAsk {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        name: impl Into<String>,
+        arguments: impl Into<String>,
+        key: impl Into<String>,
+        summary: impl Into<String>,
+        mode: impl Into<String>,
+        why: Option<String>,
+        unattended: bool,
+        identity: impl Into<String>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            arguments: arguments.into(),
+            key: key.into(),
+            summary: summary.into(),
+            mode: mode.into(),
+            why,
+            unattended,
+            identity: identity.into(),
+            notes: Vec::new(),
+            denial: None,
+        }
+    }
+
+    /// 不用问了，直接拒。先拒的算数。
+    pub fn deny(&mut self, reason: impl Into<String>) {
+        if self.denial.is_none() {
+            let reason = reason.into();
+            if !reason.trim().is_empty() {
+                self.denial = Some(reason.trim().to_string());
+            }
+        }
+    }
+
+    pub fn denial(&self) -> Option<&str> {
+        self.denial.as_deref()
+    }
+
+    /// 在审批框里补一句（排在摘要后面）。
+    pub fn note(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        if !text.trim().is_empty() {
+            self.notes.push(text.trim().to_string());
+        }
+    }
+
+    /// 审批框里最终显示的：摘要加上补的那几句。
+    pub fn shown_summary(&self) -> String {
+        let mut out = self.summary.clone();
+        for note in &self.notes {
+            out.push('\n');
+            out.push_str(note);
+        }
+        out
+    }
+
+    pub fn is_main_session(&self) -> bool {
+        is_main_identity(&self.identity)
+    }
+}
+
+/// `llm/request` 的决定：只对这一次采样生效。`None` = 照这一页的设置。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RequestChoice {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub max_output_tokens: Option<u32>,
+}
+
+impl RequestChoice {
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+/// `llm/request` 载荷：agent 循环里每次采样之前（`agent/step-start` 之后、请求发出之前）。
+/// 处理器只能改这一次用哪个模型、推理强度、输出上限（[`RequestChoice`]），每一项先定的算数。
+/// 工具表不能改：它是冻结的，按步改会让每一步都打不中前缀缓存。
+#[derive(Clone, Debug, Default)]
+pub struct LlmRequest {
+    pub step: usize,
+    pub identity: String,
+    /// 不改的话这一次会用的模型和强度。
+    pub model: String,
+    pub effort: String,
+    /// 这一次发给模型的工具名。
+    pub tools: Vec<String>,
+    pub used_tokens: u64,
+    pub window: u64,
+    pub has_images: bool,
+    /// 在出错恢复里重发（换了备用模型、去了图片）：这时换模型不算数，备用模型优先。
+    pub recovering: bool,
+    choice: RequestChoice,
+}
+
+impl LlmRequest {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        step: usize,
+        identity: impl Into<String>,
+        model: impl Into<String>,
+        effort: impl Into<String>,
+        tools: Vec<String>,
+        used_tokens: u64,
+        window: u64,
+        has_images: bool,
+        recovering: bool,
+    ) -> Self {
+        Self {
+            step,
+            identity: identity.into(),
+            model: model.into(),
+            effort: effort.into(),
+            tools,
+            used_tokens,
+            window,
+            has_images,
+            recovering,
+            choice: RequestChoice::default(),
+        }
+    }
+
+    /// 这一次换个模型。先定的算数；出错恢复里不算数（回 `false`）。
+    pub fn set_model(&mut self, model: impl Into<String>) -> bool {
+        if self.recovering {
+            return false;
+        }
+        if self.choice.model.is_none() {
+            self.choice.model = Some(model.into());
+        }
+        true
+    }
+
+    /// 这一次的推理强度。先定的算数。
+    pub fn set_effort(&mut self, effort: impl Into<String>) {
+        if self.choice.effort.is_none() {
+            self.choice.effort = Some(effort.into());
+        }
+    }
+
+    /// 这一次的输出上限。先定的算数。
+    pub fn set_max_output_tokens(&mut self, tokens: u32) {
+        if self.choice.max_output_tokens.is_none() {
+            self.choice.max_output_tokens = Some(tokens);
+        }
+    }
+
+    pub fn choice(&self) -> &RequestChoice {
+        &self.choice
+    }
+
+    pub fn is_main_session(&self) -> bool {
+        is_main_identity(&self.identity)
     }
 }
 

@@ -11,6 +11,7 @@
 //! spine 的 [`dock_spine::install_services`] 再挂上插件宿主。
 
 pub mod cordis_tool;
+pub mod hooks_bridge;
 pub mod runner;
 
 use cordis::{Context, Result};
@@ -19,6 +20,7 @@ use dock_spine::names::{DYNAMIC_CORDIS_RUNNER, HOST_EXTENSIONS, PLUGIN_SETTINGS}
 use dock_spine::PluginSettings;
 
 pub use cordis_tool::{check_plugin_dir, tool_cordis, PluginCheck};
+pub use hooks_bridge::{describe as describe_hooks, hooks_bridge, hooks_command};
 pub use runner::extend::{host_extensions, ExtFn, HostExtension, HostExtensions, PluginHost};
 pub use runner::{
     builtins_lines, bundled_root, dynamic_runner, find_disk, is_bundled_dir, is_bundled_id,
@@ -57,6 +59,9 @@ pub async fn install_policies(ctx: &Context) -> Result<()> {
 /// `harness` 装好才返回（第一轮之前系统提示一定就位），磁盘上的插件在后台装。
 pub async fn install_app(ctx: &Context) -> Result<()> {
     dock_spine::install_services(ctx).await?;
+    // Claude Code / Codex / Dock 格式的 command hook（没有配置就什么都不做）。
+    ctx.plugin(hooks_bridge(), ())?.wait().await?;
+    ctx.plugin(hooks_command(), ())?.wait().await?;
     ensure_extensions(ctx).await?;
     ctx.plugin(dynamic_runner(), ())?.wait().await?;
     if let Some(runner) = ctx.get::<DynamicRunner>(DYNAMIC_CORDIS_RUNNER) {

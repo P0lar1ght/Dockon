@@ -553,6 +553,7 @@ async fn run_dock_child(
         // 复活接着聊的（`revive`）对话从它自己的记录接上，不再抄父会话的。
         if !seed.history.is_empty() && !run.request.revive && run.request.resume_from.is_none() {
             sessions.seed_with_times(seed.history.clone(), Vec::new());
+            sessions.mark_start(dock_base::types::StartSource::Fork);
         }
         // 角色叠加：人设、规则、可用工具写在历史后面，不动前缀。
         if !seed.self_identity {

@@ -19,6 +19,7 @@ fn with_who<T>(f: impl FnOnce(&Who) -> T) -> (T, Vec<String>) {
     let env = Env {
         ctx: Context::new(),
         plugin_id: "guard".into(),
+        trusted: true,
         note: Arc::new(move |_, e| sink.lock().unwrap().push(e.to_string())),
     };
     let who = Who {
@@ -171,7 +172,7 @@ fn every_point_is_listed_once_with_a_doc() {
 }
 
 /// 手册里的速查表是从控制点表生成的：两个标记之间的内容和生成的不一样就挂。改了控制点之后
-/// `DOCK_BLESS=1 cargo test -p dock-spine control` 重写那一段。
+/// `DOCK_BLESS=1 cargo test -p dock-plugins control` 重写那一段。
 #[test]
 fn hooks_reference_table_matches_the_points() {
     const BEGIN: &str =

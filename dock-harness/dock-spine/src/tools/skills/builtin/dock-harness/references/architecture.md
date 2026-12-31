@@ -207,17 +207,23 @@ own_registered(ctx, vec![tools.register(
 
 | 想在什么时候做什么 | Rust 里的扩展点 | Rhai 插件里 |
 | --- | --- | --- |
-| 拒掉这一轮 | `agent/pre-step` | `host.on("agent/pre-step", …)`（磁盘插件） |
+| 拒掉这一轮 / 随这条消息送上下文 | `agent/pre-step` | `host.on("agent/pre-step", …)`（磁盘插件） |
+| 一段会话开始时给背景、起标题、定命令的环境变量（新开 / 恢复 / 清空 / 分出来） | `session/start` | 同名，任何插件（环境变量只认磁盘插件） |
+| 换了模型 / 强度 / 预设后告诉新模型些什么 | `model/switch` | 同名，任何插件 |
 | 改系统提示 | `system-prompt/assemble` | 同名（磁盘插件） |
 | 每步前插提醒 | `agent/step-start` | 同名，任何插件 |
 | 一步收尾后：提醒 / 停下（卡住了） | `agent/step-end` | 同名，任何插件 |
 | 不许收尾、接着干 | `agent/turn-end` | 同名，任何插件 |
 | 拦 / 要确认 / 改写工具调用 | `tools/pre-execute` | 同名（磁盘插件） |
 | 改工具结果 | `tools/execute` | 同名（磁盘插件） |
-| 改模型流 | `llm/stream` | 同名（磁盘插件） |
+| 这一步换模型 / 推理强度 / 输出上限 | `llm/request` | 同名（磁盘插件） |
+| 改模型的回答正文（只在循环里的采样上） | `llm/stream` | 同名（磁盘插件） |
+| 要问人之前：替用户拒、在审批框里补一句 | `permission/request` | 同名（磁盘插件） |
+| 压缩前补说明 / 拦下；压缩后补上下文 | `compact/pre`、`compact/post` | 同名（pre 磁盘插件，post 任何插件） |
 | 请求出错时定怎么恢复（重发 / 压缩 / 去图 / 换模型） | `agent/request-error` | 同名（磁盘插件） |
 | 分出子代理前定工作树和提醒 | `session/spawn` | 同名（磁盘插件） |
 | 观察会话 | `session/event`、`session/entry` | 同名，任何插件 |
+| 观察：会话结束、等人（含一轮跑完）、后台任务跑完、子代理状态、压缩结束、权限被拒 | `session/end`、`notify`、`job/finished`、`subagent/changed`、`compact/finished`、`permission/denied` | 同名，任何插件 |
 | 新工具 / 斜杠 / 面板 / 状态栏 / 设置卡 / 回答下的卡片 | `"tools"` `"slash"` `"tui.slots"` … | `host.register_*`（`plugins/ui.md`） |
 
 细节、载荷字段、返回值约定在 `plugins/hooks.md`。

@@ -87,7 +87,25 @@ pub const TURN_END: &str = "agent/turn-end";
 /// 原地打转）决定提醒或停下。载荷 [`dock_base::types::StepEnd`]，内置策略是自带插件
 /// `harness`（crate `dock-plugins` 的 `builtin/harness/source.rhai`）的 `loop-guard` 部分。
 pub const STEP_END: &str = "agent/step-end";
+/// 一段会话第一次采样之前（新开、恢复、清空之后、分出来），只发一次。载荷
+/// [`dock_base::types::SessionStart`]：处理器排上下文条目，和 `agent/step-start` 同一套解析。
+pub const SESSION_START: &str = "session/start";
+/// 一段会话结束了：页关掉、`/new` 清空、`/resume` 换成别的会话、进程退出。载荷
+/// [`crate::session::log::SessionEnded`]。只看，同步发（进程退出时异步的来不及跑）。子代理不发。
+pub const SESSION_END: &str = "session/end";
+/// 压缩开始之前（手动 `/compact`、自动、上游报超长后的恢复）。载荷
+/// [`dock_base::types::CompactPre`]：补给写摘要的模型的说明，或者拦下（`overflow` 拦不住）。
+pub const COMPACT_PRE: &str = "compact/pre";
+/// 压缩成功之后、下一次采样之前。载荷 [`dock_base::types::CompactPost`]：排的条目落在压缩后的
+/// 新历史里。
+pub const COMPACT_POST: &str = "compact/post";
+/// 一次压缩结束了（成功、失败、被取消、被插件拦下都发），载荷
+/// [`crate::llm::compact::CompactFinished`]。只看。
+pub const COMPACT_FINISHED: &str = "compact/finished";
 pub const PROMPT_ASSEMBLE: &str = "system-prompt/assemble";
+/// agent 循环里每次采样之前（`agent/step-start` 之后）。载荷
+/// [`dock_base::types::LlmRequest`]：只改这一次用哪个模型、推理强度、输出上限。
+pub const LLM_REQUEST: &str = "llm/request";
 pub const LLM_STREAM: &str = "llm/stream";
 /// 某一步采样失败且尚未输出正文时触发的恢复链。载荷 [`dock_base::types::RequestError`]。
 pub const REQUEST_ERROR: &str = "agent/request-error";
@@ -97,6 +115,9 @@ pub const TOOLS_PRE_EXECUTE: &str = "tools/pre-execute";
 /// After the tool body. Payload [`dock_base::types::ToolResult`] — inspect or
 /// replace what already happened.
 pub const TOOLS_EXECUTE: &str = "tools/execute";
+/// 权限门决定要问人之前（自动批准、「始终允许」、智能授权直接放行的到不了这里；装插件那条
+/// 不经过它）。载荷 [`dock_base::types::PermissionAsk`]：替用户拒，或在审批框里补一句。
+pub const PERMISSION_REQUEST: &str = "permission/request";
 /// 一次调用过了所有关卡（允许名单、`tools/pre-execute`、权限）、工具体马上要跑，载荷
 /// [`crate::ToolStart`]。同步发、发完才跑：要记「跑之前是什么样」的接这一条——`tools/pre-execute`
 /// 在权限门之前，那时离真跑可能还隔着用户十分钟才点的「允许」。只是通知，改不了调用。
@@ -157,6 +178,16 @@ pub const TURN_CARDS_CHANGED: &str = "turn-cards/changed";
 pub const SCHEDULE_CHANGED: &str = "schedule/changed";
 /// 一页的身份（[`crate::Page`]）：子代理不隔离它，经它找回所在那一页的会话。
 pub const PAGE: &str = "page";
+/// 有事在等人：一条审批进了队、`ask_user_question` 提了问、MCP 服务器要用户输入、主会话的
+/// 一轮跑完了在等下一句（`idle`）。载荷 [`crate::session::log::Notify`]。只在**进队** / 跑完
+/// 时发一次（翻题、作答、解掉不发）。
+pub const NOTIFY: &str = "notify";
+/// waterfall：这段会话跑的模型 / 推理强度 / 预设换了，下一次采样前发现、问一次（可以补上下文）。
+/// 载荷 [`dock_base::types::ModelSwitch`]。只算这一页的设置，`llm/request` 临时换的不算。
+pub const MODEL_SWITCH: &str = "model/switch";
+/// 权限门拒了一次调用（用户点了拒绝、「始终拒绝」、等审批超时、插件替用户拒）。载荷
+/// [`crate::session::log::PermissionDenied`]。只报，不改结果。
+pub const PERMISSION_DENIED: &str = "permission/denied";
 pub const PERMISSION_EVENT: &str = "permissions/pending";
 pub const ASK_EVENT: &str = "ask/pending";
 /// MCP `elicitation/create` waiting on the TUI.

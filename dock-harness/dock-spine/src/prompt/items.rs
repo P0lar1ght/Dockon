@@ -7,9 +7,11 @@
 //! `refresh`，重不重发、压缩后补、`/resume` 回放旧版都在这里判。
 
 use cordis::Context;
-use dock_base::types::{ContextItem, ContextPlace, LogEvent, Refresh, StepStart};
+use dock_base::types::{
+    ContextItem, ContextPlace, LogEvent, ModelSwitch, Refresh, SessionStart, StartSource, StepStart,
+};
 
-use crate::names::STEP_START;
+use crate::names::{SESSION_START, STEP_START};
 use crate::session::log::Sessions;
 
 /// 解析好的一步：`(前导, 尾部)`，各自按槽位排（同槽按放进来的先后）。
@@ -62,6 +64,35 @@ pub fn step_start(exec: &Context, sessions: &Sessions, step: usize) -> Resolved 
     let start = StepStart::new(step, sessions.identity());
     let seed = start.clone();
     let items = exec.waterfall(STEP_START, start, move || seed).into_items();
+    resolve(sessions, items)
+}
+
+/// 跑一次 `session/start` 再解析：这段会话第一次采样之前，循环只在
+/// [`Sessions::take_start_source`] 回来源时调。task-local 同 [`step_start`]。
+pub fn session_start(exec: &Context, sessions: &Sessions, source: StartSource) -> Resolved {
+    let mut start = SessionStart::new(source, sessions.identity());
+    start.session_id = sessions.live_session_id();
+    start.preset = exec
+        .get::<crate::agent::presets::AgentPresets>(crate::names::AGENT_PRESETS)
+        .map(|p| p.current_id())
+        .unwrap_or_default();
+    start.cwd = crate::session::cwd::session_cwd(exec).display().to_string();
+    let seed = start.clone();
+    let mut start = exec.waterfall(SESSION_START, start, move || seed);
+    if let Some(title) = start.take_title() {
+        sessions.set_live_title(title);
+    }
+    sessions.merge_env(start.take_env());
+    resolve(sessions, start.into_items())
+}
+
+/// 这一页换了模型 / 强度 / 预设：问一次 `model/switch`，插件排的条目（告诉新模型些什么）
+/// 按同一套规则解析。
+pub fn model_switch(exec: &Context, sessions: &Sessions, switch: ModelSwitch) -> Resolved {
+    let seed = switch.clone();
+    let items = exec
+        .waterfall(crate::names::MODEL_SWITCH, switch, move || seed)
+        .into_items();
     resolve(sessions, items)
 }
 

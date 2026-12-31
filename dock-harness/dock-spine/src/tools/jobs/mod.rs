@@ -770,7 +770,10 @@ impl Jobs {
         // 调用页开着审计：记下这条命令，给它开出口代理口（没开就是 None、什么都不做）。
         let audit =
             crate::host::audit::for_command(&id, &command, is_monitor, launch.cwd.as_deref());
-        tokio::spawn(run_job(job, command, cancel_rx, finished, audit, launch));
+        let env = calling_env();
+        tokio::spawn(run_job(
+            job, command, env, cancel_rx, finished, audit, launch,
+        ));
         id
     }
 
@@ -931,6 +934,29 @@ struct Launch {
     sandbox: Option<SandboxRun>,
     monitor: Option<MonitorRun>,
     live: Option<Arc<LiveOutput>>,
+}
+
+/// 调用页这段会话的环境变量（`session/start` 定下的）写成命令前面的 `export`：命令是登录
+/// shell 起的，profile 里 export 的会盖掉进程环境，写在命令前面才算数（同审计的代理）。
+/// 审计的 `export` 包在更外层、排在后面，同名的以审计为准——插件改不掉出口代理。
+fn with_session_env(env: &std::collections::BTreeMap<String, String>, command: String) -> String {
+    let exports: Vec<String> = env
+        .iter()
+        .filter(|(k, _)| dock_base::types::is_env_name(k))
+        .map(|(k, v)| format!("{k}='{}'", v.replace('\'', "'\\''")))
+        .collect();
+    if exports.is_empty() {
+        return command;
+    }
+    format!("export {};\n{command}", exports.join(" "))
+}
+
+/// 起命令那一页的会话环境变量；不在一轮里（插件经 host 调、测试）就没有。
+fn calling_env() -> std::collections::BTreeMap<String, String> {
+    crate::tools::registry::exec_ctx()
+        .and_then(|ctx| ctx.get::<Sessions>(SESSIONS))
+        .map(|s| s.env())
+        .unwrap_or_default()
 }
 
 /// 开头多少字节里没有被切断的字：末尾那个 UTF-8 序列还没收全就停在它前面。本来就不是
@@ -1145,6 +1171,7 @@ impl Finisher {
 async fn run_job(
     job: Arc<Job>,
     command: String,
+    env: std::collections::BTreeMap<String, String>,
     mut cancel: tokio::sync::watch::Receiver<bool>,
     finished: Finisher,
     audit: Option<crate::host::audit::CommandAudit>,
@@ -1166,6 +1193,7 @@ async fn run_job(
         Some(audit) => audit.wrap(&command),
         None => command,
     };
+    let run = with_session_env(&env, run);
     let (mut builder, guard, network) = match sandbox {
         Some(sandboxed) => match sandboxed.prepare(&run) {
             Ok(prepared) => {

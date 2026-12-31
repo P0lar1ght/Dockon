@@ -178,7 +178,7 @@ Rust 写的 handler 用的也是同一组类型（`ContextItem`、`PromptAssembl
 | `goal.checkin`、`goal.continue` | 请求计数和预算停止在目标服务里；续跑票的 `on_win` 要改它的状态 |
 | `subagents.checkin` | 按子代理记的到点间隔 |
 | `user-edits`、`mcp-apps.*`、`hooks.context` | 「取一次就消耗」的队列：网关 / MCP App / hooks 交来的东西，取了就清 |
-| `hooks.stop` | hooks-bridge 跑命令式 hook 的结果 |
+| `hooks.stop`、`hooks.batch` | hooks-bridge 跑命令式 hook 的结果（`Stop` / `SubagentStop` 让它接着干、`PostToolBatch` 停下这一轮） |
 | `plugin:<id>` | 磁盘插件回字符串时的默认 id |
 
 循环自己写进去的（插话、停止、空采样之外的采样失败、换预设叠加、信箱、压缩摘要）不是条目：

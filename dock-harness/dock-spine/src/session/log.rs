@@ -11,9 +11,9 @@ use dock_sandbox::space::Space;
 use crate::host::permissions::RunApproval;
 use crate::host::settings::AppSettings;
 use crate::names::{
-    SESSIONS, SESSION_CHILD_EVENT, SESSION_COMPACTION, SESSION_EVENT, SESSION_PAGE_EVENT,
-    SESSION_RESET, SESSION_RETRY, SESSION_TOOL_INPUT, SESSION_TOOL_OUTPUT, SESSION_TURN_END,
-    SETTINGS,
+    SESSIONS, SESSION_CHILD_EVENT, SESSION_COMPACTION, SESSION_END, SESSION_EVENT,
+    SESSION_PAGE_EVENT, SESSION_RESET, SESSION_RETRY, SESSION_TOOL_INPUT, SESSION_TOOL_OUTPUT,
+    SESSION_TURN_END, SETTINGS,
 };
 use crate::session::compaction::{
     CompactPhase, CompactProgress, CompactStatus, CompactTrigger, PageCompaction,
@@ -313,6 +313,14 @@ pub struct Sessions {
     live_preset_id: Arc<Mutex<Option<String>>>,
     /// 这个会话的来源（docs/SUBAGENT-FORK.md 第 4 节）。`None` = 根会话。
     lineage: Arc<Mutex<Option<crate::session::lineage::Lineage>>>,
+    /// 这段会话的 `session/start` 发过了没有。清空、恢复后重新算。
+    start_fired: Arc<AtomicBool>,
+    /// 下一次 `session/start` 的来源，由清空 / 恢复 / fork 记下；没记的在发的时候按历史推。
+    start_hint: Arc<Mutex<Option<dock_base::types::StartSource>>>,
+    /// 上一次采样时这一页的 `(模型, 强度, 预设)`，用来发 `model/switch`。清空、恢复后重来。
+    last_sampling: Arc<Mutex<Option<dock_base::types::Sampling>>>,
+    /// `session/start` 定下的环境变量：这段会话里之后每条命令都带上。清空、恢复后重来。
+    env: Arc<Mutex<std::collections::BTreeMap<String, String>>>,
     /// 最近一次采样实际发出的请求头（fork 的种子）。
     last_head: Arc<Mutex<Option<RequestHead>>>,
     /// fork 出来的子代理一生都用这份系统提示和工具表（父会话的），不自己拼：前缀不动，缓存才中。
@@ -382,6 +390,59 @@ pub use dock_base::types::TurnEndStatus;
 pub struct PageTurnEnd {
     pub page: Arc<str>,
     pub status: TurnEndStatus,
+}
+
+/// [`SESSION_END`] 的载荷：哪一页的哪段会话结束了、为什么。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionEnded {
+    pub identity: String,
+    /// 结束的那段会话的落盘 id；还没落过盘是空串。
+    pub session: String,
+    /// `close`（页关掉）、`clear`（`/new`）、`resume`（换成了另一段会话）、`exit`（进程退出）。
+    pub reason: &'static str,
+}
+
+/// [`crate::names::NOTIFY`] 的载荷：哪一页有什么事在等人。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notify {
+    /// `permission`（审批）、`question`（`ask_user_question`）、`elicitation`（MCP 要用户输入）、
+    /// `idle`（主会话一轮跑完，等下一句）。
+    pub kind: &'static str,
+    /// 在等的那一页（主会话的身份；子代理的事算在它所在那一页头上）。认不出是空串。
+    pub identity: String,
+    /// 给人看的一句：审批的摘要、问题、服务器的话。
+    pub summary: String,
+}
+
+/// [`crate::names::PERMISSION_DENIED`] 的载荷：权限门拒了一次调用。
+#[derive(Clone, Debug)]
+pub struct PermissionDenied {
+    /// 被拒的那次调用所在的页（子代理是它自己的身份）。
+    pub identity: String,
+    pub name: String,
+    pub arguments: String,
+    /// 权限键。
+    pub key: String,
+    /// `user`（点了拒绝）、`rule`（「始终拒绝」）、`timeout`（没人看着、等审批超时）、
+    /// `plugin`（插件在 `permission/request` 上替用户拒了）。
+    pub by: &'static str,
+    /// 插件给的理由；别的是空串。
+    pub reason: String,
+}
+
+impl Notify {
+    /// 发一条：`page` 是这件事所在那一页的 ctx（子代理的隔离 ctx 也行）。
+    pub fn emit(ctx: &Context, kind: &'static str, summary: impl Into<String>) {
+        let identity = Sessions::page_of(ctx).unwrap_or_default();
+        ctx.emit(
+            crate::names::NOTIFY,
+            Notify {
+                kind,
+                identity,
+                summary: summary.into(),
+            },
+        );
+    }
 }
 
 /// [`SESSION_RETRY`] 的载荷：哪一页的 LLM 采样进入重试或故障切换阶段（`None` = 已恢复或结束）。
@@ -570,6 +631,10 @@ impl Sessions {
             live_id: Arc::new(Mutex::new(String::new())),
             live_preset_id: Arc::new(Mutex::new(None)),
             lineage: Arc::new(Mutex::new(None)),
+            start_fired: Arc::new(AtomicBool::new(false)),
+            start_hint: Arc::new(Mutex::new(None)),
+            last_sampling: Arc::new(Mutex::new(None)),
+            env: Arc::default(),
             last_head: Arc::new(Mutex::new(None)),
             fixed_head: Arc::new(Mutex::new(None)),
             prefix_locked: Arc::new(AtomicBool::new(false)),
@@ -841,6 +906,83 @@ impl Sessions {
     /// 这个会话的来源；根会话（用户新开的对话）没有。
     pub fn lineage(&self) -> Option<crate::session::lineage::Lineage> {
         self.lineage.lock().unwrap().clone()
+    }
+
+    /// 记下这段会话是怎么开始的（fork 的子代理种完历史时用）。发过 `session/start` 之后再记
+    /// 不起作用。
+    pub fn mark_start(&self, source: dock_base::types::StartSource) {
+        *self.start_hint.lock().unwrap() = Some(source);
+    }
+
+    /// 这段会话的 `session/start` 该发了：回来源，同一段会话只回一次。来源先看记下的
+    /// （清空、恢复、fork），再看来源记录（分出来的页），再看历史里在这条之前有没有用户
+    /// 消息（打开归档、复活子代理）。
+    pub fn take_start_source(&self) -> Option<dock_base::types::StartSource> {
+        use dock_base::types::StartSource;
+        if self.start_fired.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        if let Some(source) = self.start_hint.lock().unwrap().take() {
+            return Some(source);
+        }
+        let forked = self
+            .lineage()
+            .is_some_and(|l| l.context == crate::session::lineage::Seed::Fork);
+        if forked {
+            return Some(StartSource::Fork);
+        }
+        let users = self.with_log(|events, _| {
+            events
+                .iter()
+                .filter(|e| matches!(e, LogEvent::User(_)))
+                .count()
+        });
+        Some(if users > 1 {
+            StartSource::Resume
+        } else {
+            StartSource::Startup
+        })
+    }
+
+    /// 这一步采样按 `now`（模型、强度、预设）跑：和上一步不一样就回一个 `model/switch`
+    /// 载荷，循环拿去问插件。这段会话的第一步只记下来。子代理不算。
+    pub fn note_sampling(
+        &self,
+        now: dock_base::types::Sampling,
+    ) -> Option<dock_base::types::ModelSwitch> {
+        if !self.emit {
+            return None;
+        }
+        let before = self.last_sampling.lock().unwrap().replace(now.clone());
+        before
+            .filter(|b| *b != now)
+            .map(|from| dock_base::types::ModelSwitch::new(self.identity.to_string(), from, now))
+    }
+
+    /// 并进 `session/start` 定下的环境变量（同名的后来者盖掉）。
+    pub fn merge_env(&self, env: std::collections::BTreeMap<String, String>) {
+        self.env.lock().unwrap().extend(env);
+    }
+
+    /// 这段会话里命令要带上的环境变量。
+    pub fn env(&self) -> std::collections::BTreeMap<String, String> {
+        self.env.lock().unwrap().clone()
+    }
+
+    /// 发 [`SESSION_END`]：这段会话有过内容才算一段。子代理不发。清空、恢复自己发；
+    /// 关页（`close`）、进程退出（`exit`）由分页服务和 `dock-cli` 调。
+    pub fn announce_end(&self, reason: &'static str) {
+        if !self.emit || self.events.lock().unwrap().is_empty() {
+            return;
+        }
+        self.ctx.emit(
+            SESSION_END,
+            SessionEnded {
+                identity: self.identity.to_string(),
+                session: self.live_session_id(),
+                reason,
+            },
+        );
     }
 
     /// 记下来源。来源出生时写一次（分叉、派子代理时），之后不改；新开对话时随 [`Self::clear`] 清掉。
@@ -2257,6 +2399,13 @@ impl Sessions {
     }
 
     pub fn clear(&self) {
+        // 先发结束：同步的观察者还看得到这段会话。
+        let had = !self.events.lock().unwrap().is_empty();
+        self.announce_end("clear");
+        self.start_fired.store(false, Ordering::SeqCst);
+        *self.start_hint.lock().unwrap() = had.then_some(dock_base::types::StartSource::Clear);
+        *self.last_sampling.lock().unwrap() = None;
+        self.env.lock().unwrap().clear();
         self.steers.lock().unwrap().clear();
         self.side_notes.lock().unwrap().clear();
         self.events.lock().unwrap().clear();
@@ -2669,6 +2818,11 @@ impl Sessions {
         else {
             return false;
         };
+        self.announce_end("resume");
+        self.start_fired.store(false, Ordering::SeqCst);
+        *self.start_hint.lock().unwrap() = Some(dock_base::types::StartSource::Resume);
+        *self.last_sampling.lock().unwrap() = None;
+        self.env.lock().unwrap().clear();
         let mut item = item;
         // 归档里的图是懒加载的引用：恢复成活会话时才读像素（采样、压缩要用）。
         crate::session::attachments::hydrate_events(&mut item.events);
@@ -4357,6 +4511,101 @@ mod tests {
         assert_eq!(sessions.context_anchor().map(|a| a.tokens), Some(900_001));
         assert!(sessions.restore(&small.id));
         assert_eq!(sessions.context_anchor(), None);
+    }
+
+    /// `session/start` 的来源：新开的是 startup、只发一次；清空后是 clear；恢复后是 resume；
+    /// fork 记下的是 fork；没人记、历史里在这条之前已有用户消息的（打开归档）是 resume。
+    #[tokio::test]
+    async fn start_source_follows_how_the_session_began() {
+        use dock_base::types::StartSource;
+        let sessions = Sessions::new(Context::new());
+        sessions.append(LogEvent::User("hi".into()));
+        assert_eq!(sessions.take_start_source(), Some(StartSource::Startup));
+        assert_eq!(sessions.take_start_source(), None, "同一段只发一次");
+
+        let archived = sessions.archive_current().unwrap();
+        sessions.clear();
+        assert_eq!(sessions.take_start_source(), Some(StartSource::Clear));
+        sessions.clear();
+        assert_eq!(
+            sessions.take_start_source(),
+            Some(StartSource::Startup),
+            "空会话清空不算换了一段"
+        );
+
+        assert!(sessions.restore(&archived.id));
+        assert_eq!(sessions.take_start_source(), Some(StartSource::Resume));
+
+        let opened = Sessions::new(Context::new());
+        opened.seed(vec![
+            LogEvent::User("早先".into()),
+            LogEvent::User("现在".into()),
+        ]);
+        assert_eq!(opened.take_start_source(), Some(StartSource::Resume));
+
+        let forked = Sessions::new(Context::new());
+        forked.seed(vec![
+            LogEvent::User("父会话的".into()),
+            LogEvent::User("任务".into()),
+        ]);
+        forked.mark_start(StartSource::Fork);
+        assert_eq!(forked.take_start_source(), Some(StartSource::Fork));
+    }
+
+    /// `session/end`：清空、恢复、关页、退出各报一次，带结束的那段会话的 id；空的不报，子代理不报。
+    #[tokio::test]
+    async fn session_end_reports_the_session_that_ended() {
+        let ctx = Context::new();
+        let ended = Arc::new(Mutex::new(Vec::<(String, &'static str)>::new()));
+        let _on = ctx
+            .on(SESSION_END, {
+                let ended = ended.clone();
+                move |e: &SessionEnded| ended.lock().unwrap().push((e.session.clone(), e.reason))
+            })
+            .unwrap();
+        let sessions = Sessions::new(ctx.clone());
+        *sessions.live_id.lock().unwrap() = "s1".into();
+        sessions.append(LogEvent::User("hi".into()));
+        let archived = sessions.archive_current().unwrap();
+        sessions.clear();
+        sessions.clear();
+        sessions.append(LogEvent::User("again".into()));
+        *sessions.live_id.lock().unwrap() = "s2".into();
+        assert!(sessions.restore(&archived.id));
+        let _page = ctx.provide(SESSIONS, sessions.clone()).unwrap();
+        crate::host::tabs::announce_exit(&ctx);
+        assert_eq!(
+            *ended.lock().unwrap(),
+            vec![
+                ("s1".to_string(), "clear"),
+                ("s2".to_string(), "resume"),
+                (sessions.live_session_id(), "exit"),
+            ]
+        );
+
+        let child = Sessions::isolated_as(ctx.clone(), "child-1");
+        child.append(LogEvent::User("子任务".into()));
+        child.announce_end("close");
+        assert_eq!(ended.lock().unwrap().len(), 3, "子代理不报");
+    }
+
+    /// `model/switch`：和上一步不一样才回载荷，第一步只记下；清空后从头记，环境变量也清掉。
+    #[tokio::test]
+    async fn model_switch_fires_only_on_change() {
+        let sessions = Sessions::new(Context::new());
+        let at = |m: &str| (m.to_string(), String::new(), "code".to_string());
+        let mut seen = Vec::new();
+        for m in ["a", "a", "b"] {
+            if let Some(sw) = sessions.note_sampling(at(m)) {
+                seen.push(format!("{}>{}", sw.from.0, sw.to.0));
+            }
+        }
+        sessions.merge_env([("K".to_string(), "v".to_string())].into());
+        sessions.append(LogEvent::User("hi".into()));
+        sessions.clear();
+        assert!(sessions.note_sampling(at("c")).is_none());
+        assert_eq!(seen, vec!["a>b".to_string()]);
+        assert!(sessions.env().is_empty(), "清空后环境变量重来");
     }
 
     #[tokio::test]

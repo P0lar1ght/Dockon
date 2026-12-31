@@ -14,15 +14,15 @@ use crate::host::permissions::{Decision, Permissions};
 use crate::host::sandbox::Gate as SandboxGate;
 use crate::host::settings::PermissionMode;
 use crate::names::{
-    AGENT_PRESETS, CAPABILITY, CRON, JOBS, PERMISSIONS, SESSIONS, TOOLS, TOOLS_EXECUTE,
-    TOOLS_PRE_EXECUTE, TOOLS_START, TURN,
+    AGENT_PRESETS, CAPABILITY, CRON, JOBS, PERMISSIONS, PERMISSION_REQUEST, SESSIONS, TOOLS,
+    TOOLS_EXECUTE, TOOLS_PRE_EXECUTE, TOOLS_START, TURN,
 };
 use crate::session::log::Sessions;
 use crate::tools::cron::Cron;
 use crate::tools::workspace;
 use dock_base::acp;
 use dock_base::types::ApprovalBy;
-use dock_base::types::{PreExecute, ToolCall, ToolResult, ToolSpec};
+use dock_base::types::{PermissionAsk, PreExecute, ToolCall, ToolResult, ToolSpec};
 
 tokio::task_local! {
     static EXEC_CTX: Context;
@@ -746,17 +746,32 @@ impl Tools {
                                 permission_request(exec, pre.name(), pre.arguments())
                             });
                         let summary = format!("{reason}\n{summary}");
-                        perms.decide_strict(&key, &summary, subagent_of(exec)).await
+                        let decision = ask_person(
+                            exec,
+                            &perms,
+                            pre.name(),
+                            pre.arguments(),
+                            &key,
+                            &summary,
+                            Some(reason.clone()),
+                            true,
+                        )
+                        .await;
+                        report_denied(exec, &perms, pre.name(), pre.arguments(), &key, &decision);
+                        decision
                     }
-                    None => Decision::Denied,
+                    None => Ok(Decision::Denied),
                 };
                 let refused = match decision {
-                    Decision::Allowed => None,
-                    Decision::Denied => Some(format!(
+                    Ok(Decision::Allowed) => None,
+                    Ok(Decision::Denied) => Some(format!(
                         "{}（{reason}）",
                         dock_base::types::PERMISSION_DENIED_TOOL_RESULT
                     )),
-                    Decision::TimedOut(waited) => Some(approval_timed_out(exec, &call.id, waited)),
+                    Ok(Decision::TimedOut(waited)) => {
+                        Some(approval_timed_out(exec, &call.id, waited))
+                    }
+                    Err(why) => Some(plugin_refused(&why)),
                 };
                 if let Some(content) = refused {
                     return finish(
@@ -822,22 +837,42 @@ impl Tools {
                 let decision = if plugin_cleared
                     || dock_base::read_only_shell::is_read_only_command(&command)
                 {
-                    Decision::Allowed
+                    Ok(Decision::Allowed)
                 } else {
                     match exec.get::<Permissions>(PERMISSIONS) {
                         Some(perms) => {
                             let summary = permission_summary(&call.name, &call.arguments);
-                            perms
-                                .decide_strict(&call.name, &summary, subagent_of(exec))
-                                .await
+                            let decision = ask_person(
+                                exec,
+                                &perms,
+                                &call.name,
+                                &call.arguments,
+                                &call.name,
+                                &summary,
+                                Some("只读场景里要改东西的命令".into()),
+                                true,
+                            )
+                            .await;
+                            report_denied(
+                                exec,
+                                &perms,
+                                &call.name,
+                                &call.arguments,
+                                &call.name,
+                                &decision,
+                            );
+                            decision
                         }
-                        None => Decision::Denied,
+                        None => Ok(Decision::Denied),
                     }
                 };
                 let refused = match decision {
-                    Decision::Allowed => None,
-                    Decision::Denied => Some(crate::tools::read_only::DENIED.to_string()),
-                    Decision::TimedOut(waited) => Some(approval_timed_out(exec, &call.id, waited)),
+                    Ok(Decision::Allowed) => None,
+                    Ok(Decision::Denied) => Some(crate::tools::read_only::DENIED.to_string()),
+                    Ok(Decision::TimedOut(waited)) => {
+                        Some(approval_timed_out(exec, &call.id, waited))
+                    }
+                    Err(why) => Some(plugin_refused(&why)),
                 };
                 if let Some(content) = refused {
                     return finish(
@@ -867,14 +902,17 @@ impl Tools {
                 if let Some(perms) = exec.get::<Permissions>(PERMISSIONS) {
                     let (key, summary) = own
                         .unwrap_or_else(|| permission_request(exec, &call.name, &call.arguments));
-                    let refused = match gate(exec, &perms, &call, &key, &summary).await {
-                        Decision::Allowed => None,
-                        Decision::Denied => {
+                    let decision = gate(exec, &perms, &call, &key, &summary).await;
+                    report_denied(exec, &perms, &call.name, &call.arguments, &key, &decision);
+                    let refused = match decision {
+                        Ok(Decision::Allowed) => None,
+                        Ok(Decision::Denied) => {
                             Some(dock_base::types::PERMISSION_DENIED_TOOL_RESULT.to_string())
                         }
-                        Decision::TimedOut(waited) => {
+                        Ok(Decision::TimedOut(waited)) => {
                             Some(approval_timed_out(exec, &call.id, waited))
                         }
+                        Err(why) => Some(plugin_refused(&why)),
                     };
                     if let Some(content) = refused {
                         return finish(
@@ -1040,22 +1078,24 @@ fn installs_plugin(tool: &str, arguments: &str) -> bool {
 /// 普通权限门：按这次调用实际的档位走。智能授权档先过规则和判断模型（「始终允许 /
 /// 始终拒绝」过的照旧直接算数，只是无人值守的一轮里硬清单不吃「始终允许」），放行了
 /// 不弹框、把判断模型的理由挂到工具卡上；要问人时在审批框末尾写明为什么问。
+/// 普通权限门。`Err(理由)` = 插件在 `permission/request` 上替用户拒了。
 async fn gate(
     exec: &Context,
     perms: &Permissions,
     call: &ToolCall,
     key: &str,
     summary: &str,
-) -> Decision {
+) -> Result<Decision, String> {
     let agent = subagent_of(exec);
     let mode = perms.effective_mode(agent.as_deref());
     // 装插件：它会管住之后的每一次调用，自动批准、智能授权都不替用户点头。点过「始终允许」的
-    // 同一个插件（挂的钩子、要联的网没变）照旧免问，改它的代码不用每次点。
+    // 同一个插件（挂的钩子、要联的网没变）照旧免问，改它的代码不用每次点。这条不过
+    // `permission/request`：别的插件不该替用户决定装不装插件。
     if installs_plugin(&call.name, &call.arguments) && !perms.is_always(key) {
-        return perms.decide_strict(key, summary, agent).await;
+        return Ok(perms.decide_strict(key, summary, agent).await);
     }
     if mode == PermissionMode::Allow || perms.is_never(key) {
-        return perms.decide(key, summary, agent).await;
+        return Ok(perms.decide(key, summary, agent).await);
     }
     if perms.is_always(key) {
         // 点过「始终允许」：交互时照算。无人值守的一轮（定时任务）里硬清单不吃它——
@@ -1065,27 +1105,150 @@ async fn gate(
             if let approval::Rule::Hard(why) =
                 approval::classify_on(exec, &call.name, key, &call.arguments)
             {
-                let summary = format!("{summary}\n智能授权：高风险（{why}），没人看着时需要你确认");
-                return perms.decide_strict(key, &summary, agent).await;
+                let reason = format!("智能授权：高风险（{why}），没人看着时需要你确认");
+                let summary = format!("{summary}\n{reason}");
+                return ask_person(
+                    exec,
+                    perms,
+                    &call.name,
+                    &call.arguments,
+                    key,
+                    &summary,
+                    Some(reason),
+                    true,
+                )
+                .await;
             }
         }
-        return Decision::Allowed;
+        return Ok(Decision::Allowed);
     }
     if mode != PermissionMode::Smart {
-        return perms.decide(key, summary, agent).await;
+        return ask_person(
+            exec,
+            perms,
+            &call.name,
+            &call.arguments,
+            key,
+            summary,
+            None,
+            false,
+        )
+        .await;
     }
     match approval::smart_verdict(exec, &call.name, key, &call.arguments).await {
         approval::Smart::Allow { note } => {
             if let Some(reason) = note {
                 note_approval(exec, &call.id, ApprovalBy::Judge, &reason);
             }
-            Decision::Allowed
+            Ok(Decision::Allowed)
         }
         approval::Smart::Ask(why) => {
             let summary = format!("{summary}\n智能授权：{why}，需要你确认");
-            perms.decide(key, &summary, agent).await
+            ask_person(
+                exec,
+                perms,
+                &call.name,
+                &call.arguments,
+                key,
+                &summary,
+                Some(why),
+                false,
+            )
+            .await
         }
     }
+}
+
+/// 权限门要问人了：先过 `permission/request`（插件替用户拒、或在审批框里补一句），再问。
+/// 插件拒了回 `Err(理由)`，不弹框。`strict` = 自动批准、「始终允许」都不算数的那种问法。
+#[allow(clippy::too_many_arguments)]
+async fn ask_person(
+    exec: &Context,
+    perms: &Permissions,
+    name: &str,
+    arguments: &str,
+    key: &str,
+    summary: &str,
+    why: Option<String>,
+    strict: bool,
+) -> Result<Decision, String> {
+    let agent = subagent_of(exec);
+    let mode = match perms.effective_mode(agent.as_deref()) {
+        PermissionMode::Ask => "ask",
+        PermissionMode::Smart => "smart",
+        PermissionMode::Allow => "allow",
+    };
+    let identity = exec
+        .get::<Sessions>(SESSIONS)
+        .map(|s| s.identity().to_string())
+        .unwrap_or_default();
+    let ask = PermissionAsk::new(
+        name,
+        arguments,
+        key,
+        summary,
+        mode,
+        why,
+        perms.run_approval().is_some(),
+        identity,
+    );
+    let seed = ask.clone();
+    let ask = with_exec_ctx(exec, || {
+        exec.waterfall(PERMISSION_REQUEST, ask, move || seed)
+    });
+    if let Some(reason) = ask.denial() {
+        return Err(reason.to_string());
+    }
+    let summary = ask.shown_summary();
+    Ok(if strict {
+        perms.decide_strict(key, &summary, agent).await
+    } else {
+        perms.decide(key, &summary, agent).await
+    })
+}
+
+/// 权限门拒了（用户点了拒绝、「始终拒绝」、等审批超时、插件替用户拒）：报
+/// [`crate::names::PERMISSION_DENIED`]。只报，结果照旧。
+fn report_denied(
+    exec: &Context,
+    perms: &Permissions,
+    name: &str,
+    arguments: &str,
+    key: &str,
+    decision: &Result<Decision, String>,
+) {
+    let (by, reason) = match decision {
+        Ok(Decision::Allowed) => return,
+        Ok(Decision::Denied) if perms.is_never(key) => ("rule", String::new()),
+        Ok(Decision::Denied) => ("user", String::new()),
+        Ok(Decision::TimedOut(_)) => ("timeout", String::new()),
+        Err(why) => ("plugin", why.clone()),
+    };
+    let identity = exec
+        .get::<Sessions>(SESSIONS)
+        .map(|s| s.identity().to_string())
+        .unwrap_or_default();
+    with_exec_ctx(exec, || {
+        exec.emit(
+            crate::names::PERMISSION_DENIED,
+            crate::session::log::PermissionDenied {
+                identity,
+                name: name.to_string(),
+                arguments: arguments.to_string(),
+                key: key.to_string(),
+                by,
+                reason,
+            },
+        )
+    });
+}
+
+/// 插件在 `permission/request` 上拒了：回给模型的结果。
+fn plugin_refused(reason: &str) -> String {
+    format!(
+        "{}（{reason}）",
+        dock_base::types::PERMISSION_DENIED_TOOL_RESULT
+    )
 }
 
 /// 智能授权替用户做的决定挂到这次调用上（只给人看，跟着会话落盘）。

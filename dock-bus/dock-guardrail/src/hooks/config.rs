@@ -7,8 +7,8 @@
 //! ```
 //!
 //! 差别只在 matcher 怎么解读：Claude Code / Dock 是整串匹配（`Edit|Write`、`mcp__.*`），
-//! Codex 是不锚定的正则。只跑 `command` 类型；`http` / `prompt` / `agent` / `async` 的
-//! 跳过并记一句。
+//! Codex 是不锚定的正则。只跑 `command` 类型；`http` / `prompt` / `agent` / `mcp_tool` 的
+//! 跳过并记一句。`async: true` / `asyncRewake: true` 的放后台跑（[`HookMode`]）。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -17,14 +17,26 @@ use std::time::Duration;
 use dock_base::config::HooksImport;
 use serde_json::Value;
 
-/// 认得的事件（Claude Code 的名字）。
-pub const EVENTS: [&str; 6] = [
+/// 认得的事件（Claude Code 的名字）。每个落在 Dock 的哪个时机见 docs/HOOKS.md。
+pub const EVENTS: [&str; 18] = [
     "SessionStart",
     "UserPromptSubmit",
     "PreToolUse",
+    "PermissionRequest",
+    "PermissionDenied",
     "PostToolUse",
-    "Stop",
+    "PostToolUseFailure",
+    "PostToolBatch",
+    "Notification",
+    "SubagentStart",
     "SubagentStop",
+    "Stop",
+    "StopFailure",
+    "Interrupt",
+    "PreCompact",
+    "PostCompact",
+    "PostModelSwitch",
+    "SessionEnd",
 ];
 
 /// 没写 `timeout` 时等多久（Claude Code / Codex 的默认值）。
@@ -50,10 +62,35 @@ impl Dialect {
     }
 }
 
+/// 一条命令怎么跑。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HookMode {
+    /// 同步跑完再往下走（默认）。
+    #[default]
+    Wait,
+    /// `async: true`：后台跑，不挡这一步；回答一律不看。
+    Background,
+    /// `asyncRewake: true`：后台跑；退出码 2 时把 stderr（没有就 stdout）交给模型，
+    /// 空闲的会话被叫醒。
+    Rewake,
+}
+
+impl HookMode {
+    /// 给人看的标记（确认框、`/hooks`）：同步的是空串。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Wait => "",
+            Self::Background => "后台",
+            Self::Rewake => "后台，出错叫醒",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct CommandHook {
     pub command: String,
     pub timeout: Duration,
+    pub mode: HookMode,
 }
 
 #[derive(Clone, Debug)]
@@ -209,9 +246,18 @@ pub fn parse(path: &Path, raw: &str, dialect: Dialect, project: bool) -> Result<
                     warnings.push(format!("{event}：只跑 command 类型的 hook，跳过 {kind}"));
                     continue;
                 }
-                if hook.get("async").and_then(Value::as_bool) == Some(true) {
-                    warnings.push(format!("{event}：async hook 不支持，跳过"));
-                    continue;
+                let flag = |key: &str| hook.get(key).and_then(Value::as_bool) == Some(true);
+                let mut mode = if flag("asyncRewake") {
+                    HookMode::Rewake
+                } else if flag("async") {
+                    HookMode::Background
+                } else {
+                    HookMode::Wait
+                };
+                // 同 Claude Code：被停的一轮马上就结束了，`Interrupt` 上的 async 不算数。
+                if event == "Interrupt" && mode != HookMode::Wait {
+                    warnings.push(format!("{event}：async 在这里不算数，照常同步跑"));
+                    mode = HookMode::Wait;
                 }
                 let Some(command) = hook
                     .get("command")
@@ -244,6 +290,7 @@ pub fn parse(path: &Path, raw: &str, dialect: Dialect, project: bool) -> Result<
                 hooks.push(CommandHook {
                     command: command.to_string(),
                     timeout,
+                    mode,
                 });
             }
             if !hooks.is_empty() {
@@ -329,9 +376,44 @@ pub fn claude_tool_input(dock: &str, args: &Value) -> Value {
     out
 }
 
+/// [`claude_tool_input`] 反过来：hook 用 `updatedInput` 交回来的参数（Claude 的键名）改回
+/// Dock 工具认的键名，补出来的别名去掉。
+pub fn dock_tool_input(dock: &str, updated: &Value) -> Value {
+    let mut out = updated.clone();
+    let Some(obj) = out.as_object_mut() else {
+        return out;
+    };
+    let back = |obj: &mut serde_json::Map<String, Value>, claude: &str, dock: &str| {
+        if let Some(v) = obj.remove(claude) {
+            obj.insert(dock.to_string(), v);
+        }
+    };
+    match dock {
+        "read_file" => back(obj, "file_path", "target_file"),
+        "write_file" => back(obj, "content", "contents"),
+        _ => {}
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn updated_input_goes_back_to_dock_keys() {
+        let claude = claude_tool_input("read_file", &serde_json::json!({ "target_file": "a" }));
+        let mut edited = claude.clone();
+        edited["file_path"] = "b".into();
+        assert_eq!(
+            dock_tool_input("read_file", &edited),
+            serde_json::json!({ "target_file": "b" })
+        );
+        assert_eq!(
+            dock_tool_input("bash", &serde_json::json!({ "command": "ls" })),
+            serde_json::json!({ "command": "ls" })
+        );
+    }
 
     fn src(raw: &str, dialect: Dialect) -> Source {
         parse(Path::new("/x/hooks.json"), raw, dialect, false).unwrap()
@@ -361,18 +443,21 @@ mod tests {
                     { "type": "command", "command": "./a.sh", "timeout": 5 },
                     { "type": "prompt", "prompt": "?" },
                     { "type": "command", "command": "./b.sh", "async": true } ] } ],
-                "Notification": [ { "hooks": [ { "type": "command", "command": "x" } ] } ],
+                "PreModelSwitch": [ { "hooks": [ { "type": "command", "command": "x" } ] } ],
                 "Stop": [ { "matcher": "(", "hooks": [ { "type": "command", "command": "y" } ] } ]
             } }"#,
             Dialect::ClaudeCode,
         );
         let pre = s.select("PreToolUse", &["Bash"]);
-        assert_eq!(pre.len(), 1);
+        assert_eq!(pre.len(), 2, "async 的放后台跑，不再跳过");
         assert_eq!(pre[0].command, "./a.sh");
         assert_eq!(pre[0].timeout, Duration::from_secs(5));
+        assert_eq!(pre[0].mode, HookMode::Wait);
+        assert_eq!(pre[1].command, "./b.sh");
+        assert_eq!(pre[1].mode, HookMode::Background);
         assert!(s.select("PreToolUse", &["Edit"]).is_empty());
         assert!(!s.events.contains_key("Stop"), "坏 matcher 的组不进来");
-        assert_eq!(s.warnings.len(), 4, "{:?}", s.warnings);
+        assert_eq!(s.warnings.len(), 3, "{:?}", s.warnings);
 
         let bare = src(
             r#"{ "Stop": [ { "hooks": [ { "command": "./done.sh" } ] } ] }"#,
@@ -384,6 +469,24 @@ mod tests {
             src(r#"{ "model": "x" }"#, Dialect::ClaudeCode).command_count(),
             0
         );
+    }
+
+    #[test]
+    fn async_and_rewake_are_read_but_not_on_interrupt() {
+        let s = src(
+            r#"{ "hooks": {
+                "PostToolUse": [ { "hooks": [
+                    { "type": "command", "command": "./bg.sh", "async": true },
+                    { "type": "command", "command": "./check.sh", "asyncRewake": true, "async": true } ] } ],
+                "Interrupt": [ { "hooks": [ { "type": "command", "command": "./log.sh", "async": true } ] } ]
+            } }"#,
+            Dialect::ClaudeCode,
+        );
+        let post = s.select("PostToolUse", &[]);
+        assert_eq!(post[0].mode, HookMode::Background);
+        assert_eq!(post[1].mode, HookMode::Rewake, "asyncRewake 比 async 优先");
+        assert_eq!(s.select("Interrupt", &["user"])[0].mode, HookMode::Wait);
+        assert_eq!(s.warnings.len(), 1, "{:?}", s.warnings);
     }
 
     /// 直接解析未信任的项目 JSON：旧版在 1e20 / 1e308 上先 panic，根本走不到确认。

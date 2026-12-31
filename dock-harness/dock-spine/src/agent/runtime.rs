@@ -14,8 +14,8 @@ use crate::host::settings::ModelOverride;
 use crate::llm::compact::Compact;
 use crate::llm::sampler::Llm;
 use crate::names::{
-    AGENTS, AGENT_PRESETS, COMPACT, LLM, MODEL_OVERRIDE, PRE_STEP, REQUEST_ERROR, SESSIONS,
-    STEP_END, SUBAGENTS, SYSTEM_PROMPT, TOOLS, TURN, TURN_END,
+    AGENTS, AGENT_PRESETS, COMPACT, LLM, LLM_REQUEST, MODEL_OVERRIDE, PRE_STEP, REQUEST_ERROR,
+    SESSIONS, STEP_END, SUBAGENTS, SYSTEM_PROMPT, TOOLS, TURN, TURN_END,
 };
 use crate::prompt::assemble::SystemPrompt;
 use crate::session::log::{Sessions, TurnEndStatus};
@@ -24,8 +24,8 @@ use crate::tools::registry::{with_exec_ctx_async, Tools};
 use crate::tools::task::Subagents;
 use dock_base::llm_error::LlmFailureKind;
 use dock_base::types::{
-    LogEvent, PreStep, PromptRequest, RecoveryAction, RepeatClass, RequestError, StepEnd, StepKind,
-    TurnEnd, TurnEndRound, TurnOutcome,
+    LlmRequest, LogEvent, PreStep, PromptRequest, RecoveryAction, RepeatClass, RequestChoice,
+    RequestError, StepEnd, StepKind, ToolSpec, TurnEnd, TurnEndRound, TurnOutcome,
 };
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -99,11 +99,14 @@ async fn grok_turn(ctx: &Context, prompt: String) -> Result<TurnOutcome> {
     sessions.set_auto_compact_suppressed(false);
     sessions.append(LogEvent::User(prompt.clone().into()));
 
-    let decision = {
+    let mut decision = {
         let step = PreStep::new(prompt.clone(), true, sessions.identity());
         let seed = step.clone();
         ctx.waterfall(PRE_STEP, step, move || seed)
     };
+    if let Some(title) = decision.take_title() {
+        sessions.set_live_title(title);
+    }
     if !decision.enter {
         if let Some(reason) = decision.denial() {
             sessions.append(LogEvent::SystemReminder(format!(
@@ -113,9 +116,13 @@ async fn grok_turn(ctx: &Context, prompt: String) -> Result<TurnOutcome> {
         return Err(Error::PreStepRejected);
     }
     sessions.append(LogEvent::PreStep);
-    if let Some(call) = decision.command {
+    if let Some(call) = decision.command.take() {
         return run_command(ctx, &sessions, &tools, call).await;
     }
+    append_resolved(
+        &sessions,
+        crate::prompt::items::resolve(&sessions, decision.take_items()),
+    );
 
     let system = system_prompt.assemble_on(ctx);
     sessions.append(LogEvent::Prompt(system.clone()));
@@ -240,15 +247,24 @@ async fn grok_sample_loop(
                 // ctx），而 waterfall 不传 ctx —— 挂成 task-local。
                 // 前导那一份（规约、记忆、目录、名册）在还没发过请求时排到首条用户
                 // 消息之前，见 `Sessions::insert_preamble`；其余一律追加在尾部。
-                let (preamble, tail) = crate::tools::registry::with_exec_ctx(ctx, || {
+                // 这段会话的第一次采样：先让 `session/start` 说话，再到每一步的提醒。
+                if let Some(source) = sessions.take_start_source() {
+                    let resolved = crate::tools::registry::with_exec_ctx(ctx, || {
+                        crate::prompt::items::session_start(ctx, sessions, source)
+                    });
+                    append_resolved(sessions, resolved);
+                }
+                // 两步之间这一页换了模型 / 强度 / 预设：先让 `model/switch` 说话。
+                if let Some(switch) = sessions.note_sampling(page_sampling(ctx)) {
+                    let resolved = crate::tools::registry::with_exec_ctx(ctx, || {
+                        crate::prompt::items::model_switch(ctx, sessions, switch)
+                    });
+                    append_resolved(sessions, resolved);
+                }
+                let resolved = crate::tools::registry::with_exec_ctx(ctx, || {
                     crate::prompt::items::step_start(ctx, sessions, steps)
                 });
-                for reminder in preamble {
-                    sessions.insert_preamble(LogEvent::SystemReminder(reminder));
-                }
-                for reminder in tail {
-                    sessions.append(LogEvent::SystemReminder(reminder));
-                }
+                append_resolved(sessions, resolved);
                 steps += 1;
             }
             let key = system_cache_key(ctx);
@@ -275,11 +291,21 @@ async fn grok_sample_loop(
                 }
             }
             sessions.remember_head(&sys, &specs, history.len());
+            let choice = request_choice(
+                ctx,
+                sessions,
+                steps.saturating_sub(1),
+                &specs,
+                &sys,
+                has_images,
+                fallback_model.as_deref(),
+                fallback_model.is_some() || strip_images,
+            );
             let (sample_ctx, _override_hold) =
-                sample_exec_ctx(ctx, fallback_model.as_deref(), strip_images);
+                sample_exec_ctx(ctx, fallback_model.as_deref(), strip_images, &choice);
             let active_model = crate::llm::http::request_model(&sample_ctx).unwrap_or_default();
             let output = llm
-                .stream_on(
+                .stream_step(
                     &sample_ctx,
                     PromptRequest {
                         system: sys,
@@ -541,7 +567,10 @@ async fn grok_sample_loop(
                     // 到这里才算数：跳过的记账不扣配额、也不算「记过账」。
                     round.charge();
                     sessions.append(LogEvent::SystemReminder(round.reminder));
-                    match bookkeeping_step(ctx, sessions, llm, tools, &system, specs, &only).await {
+                    // 记账这一步排在这一轮已经采过的步数之后（不再采样，不用往上数）。
+                    match bookkeeping_step(ctx, sessions, llm, tools, &system, specs, &only, steps)
+                        .await
+                    {
                         Ok(()) => {}
                         // 这一轮已经答完了：记账时按 Stop 只是不记了，不把它记成取消。
                         Err(Error::Cancelled) => {}
@@ -551,6 +580,20 @@ async fn grok_sample_loop(
             }
         }
         return Ok(TurnOutcome::Text(last_text));
+    }
+}
+
+/// 解析好的条目落进历史：前导那一份在还没发过请求时排到首条用户消息之前
+/// （[`Sessions::insert_preamble`]），其余追加在尾部。
+pub(crate) fn append_resolved(
+    sessions: &Sessions,
+    (preamble, tail): crate::prompt::items::Resolved,
+) {
+    for reminder in preamble {
+        sessions.insert_preamble(LogEvent::SystemReminder(reminder));
+    }
+    for reminder in tail {
+        sessions.append(LogEvent::SystemReminder(reminder));
     }
 }
 
@@ -595,20 +638,78 @@ impl Sampled {
     }
 }
 
+/// 这一页的会话现在按什么跑：`(模型, 推理强度, 预设)`。只看这一页的设置（子代理看它的
+/// 委派覆写），出错恢复临时换的备用模型不算。
+fn page_sampling(ctx: &Context) -> (String, String, String) {
+    let model = crate::llm::http::request_model(ctx).unwrap_or_default();
+    let effort = ctx
+        .get::<ModelOverride>(MODEL_OVERRIDE)
+        .and_then(|o| o.effort.clone())
+        .or_else(|| {
+            ctx.get::<crate::host::settings::AppSettings>(crate::names::SETTINGS)
+                .map(|s| s.effort())
+        })
+        .unwrap_or_default();
+    let preset = ctx
+        .get::<AgentPresets>(AGENT_PRESETS)
+        .map(|p| p.current_id())
+        .unwrap_or_default();
+    (model, effort, preset)
+}
+
+/// 跑一次 `llm/request`：插件说这一次采样用哪个模型、推理强度、输出上限。出错恢复里
+/// （`recovering`）换模型不算数，备用模型优先。
+#[allow(clippy::too_many_arguments)]
+fn request_choice(
+    ctx: &Context,
+    sessions: &Sessions,
+    step: usize,
+    specs: &[ToolSpec],
+    system: &str,
+    has_images: bool,
+    fallback_model: Option<&str>,
+    recovering: bool,
+) -> RequestChoice {
+    let (model, effort, _) = page_sampling(ctx);
+    let request = LlmRequest::new(
+        step,
+        sessions.identity(),
+        fallback_model.map(str::to_string).unwrap_or(model),
+        effort,
+        specs.iter().map(|s| s.name.clone()).collect(),
+        crate::prompt::context_usage::context_tokens_used(ctx, system),
+        crate::llm::compact::context_window(ctx, sessions),
+        has_images,
+        recovering,
+    );
+    let seed = request.clone();
+    crate::tools::registry::with_exec_ctx(ctx, || ctx.waterfall(LLM_REQUEST, request, move || seed))
+        .choice()
+        .clone()
+}
+
 fn sample_exec_ctx(
     ctx: &Context,
     fallback_model: Option<&str>,
     strip_images: bool,
+    choice: &RequestChoice,
 ) -> (Context, Option<cordis::Disposable>) {
-    if fallback_model.is_none() && !strip_images {
+    if fallback_model.is_none() && !strip_images && choice.is_empty() {
         return (ctx.clone(), None);
     }
     let mut over = ctx
         .get::<ModelOverride>(MODEL_OVERRIDE)
         .map(|o| (*o).clone())
         .unwrap_or_default();
-    if let Some(model) = fallback_model {
+    // 出错恢复换的备用模型优先于 `llm/request` 选的。
+    if let Some(model) = fallback_model.or(choice.model.as_deref()) {
         over.model = Some(model.to_string());
+    }
+    if let Some(effort) = &choice.effort {
+        over.effort = Some(effort.clone());
+    }
+    if let Some(tokens) = choice.max_output_tokens {
+        over.max_output_tokens = Some(tokens);
     }
     if strip_images {
         over.strip_images = true;
@@ -684,6 +785,7 @@ fn append_tool_result(
 /// context, it only lets the model settle what it already did (the caller
 /// skips it at the compact threshold). The step's text is muted — it is not a
 /// second reply, so it stays out of the transcript and the next turn's history.
+#[allow(clippy::too_many_arguments)]
 async fn bookkeeping_step(
     ctx: &Context,
     sessions: &Sessions,
@@ -692,8 +794,11 @@ async fn bookkeeping_step(
     system: &str,
     specs: Vec<dock_base::types::ToolSpec>,
     only: &[String],
+    step: usize,
 ) -> Result<()> {
     abort_if_cancelled(ctx, sessions)?;
+    let choice = request_choice(ctx, sessions, step, &specs, system, false, None, false);
+    let (sample_ctx, _override_hold) = sample_exec_ctx(ctx, None, false, &choice);
     let output = {
         // 回合被整个丢掉（future drop）时也要解除静音，否则下一轮的回复全丢。
         struct Unmute<'a>(&'a Sessions);
@@ -704,8 +809,8 @@ async fn bookkeeping_step(
         }
         sessions.mute_llm_text(true);
         let _unmute = Unmute(sessions);
-        llm.stream_on(
-            ctx,
+        llm.stream_step(
+            &sample_ctx,
             PromptRequest {
                 system: system.to_string(),
                 history: sessions.model_history(),
@@ -714,6 +819,7 @@ async fn bookkeeping_step(
         )
         .await
     };
+    drop(_override_hold);
     abort_if_cancelled(ctx, sessions)?;
     for call in output.tool_calls {
         let arguments = call.arguments.clone();
@@ -1070,8 +1176,17 @@ impl LoopHandle {
             Err(Error::Cancelled) => TurnEndStatus::Cancelled,
             Err(e) => TurnEndStatus::Failed(e.to_string()),
         };
+        let finished = matches!(status, TurnEndStatus::Completed);
         if let Some(sessions) = self.ctx.get::<Sessions>(SESSIONS) {
             sessions.end_turn(status);
+            // 主会话的一轮正常跑完：在等下一句了（`notify` 的 `idle`）。子代理的不算。
+            if finished && sessions.is_main() {
+                let summary = match out {
+                    Ok(TurnOutcome::Text(text)) => text.chars().take(200).collect::<String>(),
+                    _ => String::new(),
+                };
+                crate::session::log::Notify::emit(&self.ctx, "idle", summary);
+            }
         }
     }
 }
@@ -1082,6 +1197,70 @@ mod tests {
     use crate::tools::registry::Tools;
     use dock_base::types::ToolSpec;
     use std::time::Duration;
+
+    /// `llm/request` 选的模型、强度、输出上限挂成这一次采样的覆写；先定的算数（waterfall 里
+    /// 后挂上的先表态，同 `agent/request-error`）；出错恢复里备用模型优先，插件选的模型不算数，
+    /// 强度照样生效。
+    #[tokio::test]
+    async fn llm_request_choice_becomes_this_samples_override() {
+        let root = Context::new();
+        let sessions = Sessions::new(root.clone());
+        let _s = root.provide(SESSIONS, sessions.clone()).unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(usize, bool)>::new()));
+        let _first = root
+            .on_waterfall(LLM_REQUEST, {
+                let seen = seen.clone();
+                move |req: LlmRequest, args| {
+                    let mut next = args.next::<LlmRequest>().unwrap_or(req);
+                    seen.lock().unwrap().push((next.step, next.recovering));
+                    next.set_model("picked");
+                    next.set_effort("high");
+                    next.set_max_output_tokens(512);
+                    next
+                }
+            })
+            .unwrap();
+        let _second = root
+            .on_waterfall(LLM_REQUEST, |req: LlmRequest, args| {
+                let mut next = args.next::<LlmRequest>().unwrap_or(req);
+                next.set_model("later");
+                next
+            })
+            .unwrap();
+        let specs = vec![ToolSpec {
+            name: "read_file".into(),
+            description: String::new(),
+            parameters_json: "{}".into(),
+        }];
+
+        let choice = request_choice(&root, &sessions, 3, &specs, "", false, None, false);
+        let (sample, _hold) = sample_exec_ctx(&root, None, false, &choice);
+        let over = sample.get::<ModelOverride>(MODEL_OVERRIDE).unwrap();
+        assert_eq!(
+            over.model.as_deref(),
+            Some("later"),
+            "后挂上的先表态，先定的算数"
+        );
+        assert_eq!(over.effort.as_deref(), Some("high"));
+        assert_eq!(over.max_output_tokens, Some(512));
+        assert!(
+            root.get::<ModelOverride>(MODEL_OVERRIDE).is_none(),
+            "只挂在这一次采样的 ctx 上"
+        );
+
+        let choice = request_choice(&root, &sessions, 4, &specs, "", false, Some("backup"), true);
+        let (sample, _hold) = sample_exec_ctx(&root, Some("backup"), false, &choice);
+        let over = sample.get::<ModelOverride>(MODEL_OVERRIDE).unwrap();
+        assert_eq!(over.model.as_deref(), Some("backup"), "备用模型优先");
+        assert_eq!(over.effort.as_deref(), Some("high"));
+        assert_eq!(*seen.lock().unwrap(), vec![(3, false), (4, true)]);
+
+        let (plain, _hold) = sample_exec_ctx(&root, None, false, &RequestChoice::default());
+        assert!(
+            plain.get::<ModelOverride>(MODEL_OVERRIDE).is_none(),
+            "没人改就不挂"
+        );
+    }
 
     /// Stop 必须能打断已经在跑的工具。
     ///

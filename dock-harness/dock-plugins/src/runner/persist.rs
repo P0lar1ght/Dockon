@@ -890,7 +890,7 @@ fn trust_key(spec: &DiskSpec) -> (PathBuf, String) {
         .path
         .canonicalize()
         .unwrap_or_else(|_| spec.path.clone());
-    let digest = dock_spine::host::hooks_bridge::trust::digest(&format!(
+    let digest = dock_spine::host::hooks::trust::digest(&format!(
         "plugin.toml\0{manifest}\0source.rhai\0{source}"
     ));
     (dir, digest)
@@ -903,7 +903,7 @@ impl DynamicRunner {
             return true;
         }
         let (dir, digest) = trust_key(spec);
-        dock_spine::host::hooks_bridge::trust::is_trusted_at(&self.trust_store(), &dir, &digest)
+        dock_spine::host::hooks::trust::is_trusted_at(&self.trust_store(), &dir, &digest)
     }
 
     /// 记下用户批准加载了这个项目插件现在这份内容。
@@ -916,7 +916,7 @@ impl DynamicRunner {
 
     fn remember_trust_key(&self, spec: &DiskSpec, (dir, digest): &(PathBuf, String)) {
         let store = self.trust_store();
-        if let Err(e) = dock_spine::host::hooks_bridge::trust::remember_at(&store, dir, digest) {
+        if let Err(e) = dock_spine::host::hooks::trust::remember_at(&store, dir, digest) {
             eprintln!("[cordis] 记不下插件 {} 的信任：{e}", spec.id);
         }
     }

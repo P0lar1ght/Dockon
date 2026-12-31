@@ -2,7 +2,9 @@
 
 `host.on(名字, 回调)` 挂两类东西：
 
-- **观察者**：`session/event`、`session/entry`，会话日志追加之后异步、按先后跑，返回值忽略。任何插件都能挂。
+- **观察者**：只看、不改流程，返回值忽略，任何插件都能挂。除了 `session/end`，都是异步的：同一个观察者的事件按发出的先后一条跑完再跑下一条，不同观察者之间不保证先后：
+  `session/event`、`session/entry`（会话日志）、`session/end`、`notify`、`job/finished`、`subagent/changed`、
+  `compact/finished`、`permission/denied`，见下面「观察者」。
 - **控制点**：agent 循环里让插件插手的地方，下表全部。回调收到一张 map，回 `()` = 没意见，
   回表里写的形状 = 改这一步。表里的形状按 JSON 写，Rhai 里 map 是 `#{ }`。
 
@@ -15,15 +17,21 @@
 <!-- control-points:begin（由 control::markdown_table 生成，别手改） -->
 | 控制点 | 谁能用 | 时机 | 收到 | 返回 |
 | --- | --- | --- | --- | --- |
-| `agent/pre-step` | 插件目录装的 | 用户的消息进来、这一轮第一次采样之前 | `{ user, identity, main }` | `{ deny: "理由" }`（或只回理由字符串）拒掉这一轮 |
+| `agent/pre-step` | 插件目录装的 | 用户的消息进来、这一轮第一次采样之前 | `{ user, identity, main }` | `{ deny: "理由" }`（或只回理由字符串）拒掉这一轮；`{ context: [条目] }` 随这条消息送进去（条目同 agent/step-start；拒掉的一轮、直接跑工具的命令不落）；`{ title: "…" }` 给这段会话起标题（同改名：同一个钩子上先定的算数，后跑的钩子盖掉先跑的） |
 | `system-prompt/assemble` | 插件目录装的 | 拼系统提示时（每次采样前，结果按内容缓存） | `{ tools }` | 字符串 = 加一段；`{ sections: [{ id, order, body }], base: 正文, replace: 正文 \| { id, body }, suppress: [id] }`（Dock 的段：base、persona、collab，外加 hook:<插件 id>） |
+| `session/start` | 任何插件 | 一段会话第一次采样之前，只发一次（新开、恢复、清空之后、分出来；在这一步的 agent/step-start 之前） | `{ source: startup \| resume \| clear \| fork, identity, main, session_id, preset, cwd }` | 字符串 = 插一条 <system-reminder>；`{ context: [条目], title: "…", env: { 名字: 值 } }`：条目同 agent/step-start；title 给这段会话起标题（同改名：同一个钩子上先定的算数，后跑的钩子盖掉先跑的）；env 是这段会话里之后每条命令都带上的环境变量（只认插件目录装的插件；清空、恢复后重来） |
+| `model/switch` | 任何插件 | 这一页换了模型、推理强度或预设：下一次采样前发现，问一次（在这一步的 agent/step-start 之前；llm/request 临时换的不算） | `{ identity, main, from: { model, effort, preset }, to: { model, effort, preset } }` | 字符串 = 插一条 <system-reminder>（告诉新模型些什么）；`{ context: [条目] }`（条目同 agent/step-start） |
 | `agent/step-start` | 任何插件 | 回合里每次采样之前 | `{ step, identity, main }` | 字符串 = 这次采样前插一条 <system-reminder>；`{ context: [{ id, place: preamble \| tail, order, body, refresh: every \| changed \| replace \| once, marker }], suppress: [id 或 前缀*] }` |
-| `llm/stream` | 插件目录装的 | 一次采样的输出收齐之后 | `{ text, tool_calls（工具名） }` | 字符串 = 换掉这次回答的正文 |
+| `llm/request` | 插件目录装的 | agent 循环里每次采样之前（agent/step-start 之后、请求发出之前；出错恢复的重发、收尾记账那一步也算） | `{ step, identity, main, model, effort（不改会用的）, tools（这一次的工具名）, used_tokens, window, has_images, recovering（在出错恢复里重发） }` | `{ model, effort, max_output_tokens }` 只改这一次采样，每一项先定的算数。model 要是模型目录里有的，没有就不算数；recovering 时换模型不算数（备用模型优先）。工具表改不了（冻结的，按步改会打掉前缀缓存） |
+| `llm/stream` | 插件目录装的 | agent 循环里一次采样的输出收齐之后（压缩摘要、智能授权、记忆整理、host.llm 这些旁路采样不经过这里） | `{ text, tool_calls（工具名）, identity, main }` | 字符串 = 换掉这次回答的正文 |
 | `agent/request-error` | 插件目录装的 | 一次采样失败、还没出正文时（一轮最多自动恢复 4 次；前面的插件已经定了办法就不再叫后面的） | `{ kind: rate_limit \| quota_exceeded \| context_window \| payload_too_large \| auth \| unsupported \| overloaded \| timeout \| transport \| empty_response \| circuit_open \| invalid_request, retry_after_ms, error, model, primary_model, tried_models, has_images, attempt, identity, main }` | `"retry"` 原样重发、`"compact"` 压缩后重发、`"strip_images"` 去掉图片重发、`{ switch_model: "模型 id" }` 换模型重发；插件先于 Dock 自带的恢复（轮换订阅账号、备用模型、上下文超了先压缩、413 去图）表态，回 () 才轮到自带的；先定的算数 |
 | `tools/pre-execute` | 插件目录装的 | 一次工具调用跑之前 | `{ called（模型叫的名字）, name（改道后真正要跑的）, arguments（JSON 文本）, args（解析好的，解不开是 null）, identity, main }` | `{ deny: "理由" }`（或只回理由字符串）拒掉；`{ ask: "理由" }` 要用户点头（自动批准也问）；`{ rewrite: { name, arguments } }` 改道。脚本出错或回错形状时，这次要过权限门的调用一律问人 |
+| `permission/request` | 插件目录装的 | 权限门决定要问人之前（自动批准、始终允许、智能授权直接放行的到不了这里；装插件那条不经过它） | `{ name, arguments, args, key（权限键）, summary, mode: ask \| smart \| allow, why（为什么要问人：智能授权的理由、插件要求确认、只读场景）, unattended（定时任务、没人看着）, identity, main }` | `{ deny: "理由" }`（或只回理由字符串）不问了直接拒；`{ note: "…" }` 在审批框里补一句。不能替用户点头：hook 只能收紧，不能放宽 |
 | `tools/execute` | 插件目录装的 | 一次工具调用跑完、结果交给模型之前（已经跑过了，拦不住） | `{ name, call_id, arguments, args, content, is_error, identity, main }` | 字符串 = 换掉模型看到的结果（裁剪、脱敏、摘要） |
 | `agent/step-end` | 任何插件 | 一步的工具结果都落完（或一次只有推理的空采样）之后、下一次采样之前 | `{ step, identity, main, kind: tools \| empty, tools, empty_streak, repeat_run, repeat_tool, repeat_class: tight \| normal \| noop }` | 字符串 = 下一次采样前插一条提醒；`{ context: [条目], stop: "理由" \| { reason, id, order }, suppress: [id] }`（Dock 的票：loop.empty、loop.stationary） |
 | `agent/turn-end` | 任何插件 | 模型回了正文、回合想结束时（用户已经排了下一条消息就不问） | `{ text, rounds, identity, main }` | 字符串 = 插一条提醒、接着干；`{ keep_working: "理由" \| { reason, only_tools: [工具], order, id }, suppress: [id] }`（带 only_tools 只再采一步、只给这几颗工具；Dock 的票：todo.bookkeeping、diagnostics、goal.continue、hooks.stop） |
+| `compact/pre` | 插件目录装的 | 压缩开始之前（手动 /compact、到门槛的自动压缩、上游报上下文超长后的恢复） | `{ trigger: manual \| auto \| overflow, extra（用户在 /compact 后面写的）, used_tokens, window, identity, main }` | `{ instructions: "…" }` 补给写摘要的模型的说明（拼在用户写的后面）；`{ deny: "理由" }` 拦下：手动的报给用户，自动的这一轮不再自动压；overflow 拦不住（拦了这一轮只能失败），只认 instructions |
+| `compact/post` | 任何插件 | 压缩成功之后、下一次采样之前 | `{ trigger: manual \| auto \| overflow, before_tokens, after_tokens, identity, main }` | 字符串 = 插一条 <system-reminder>；`{ context: [条目] }`（条目同 agent/step-start），落在压缩后的新历史里。Dock 自带的规约、记忆、目录压缩后本来就会补回去 |
 | `session/spawn` | 插件目录装的 | 分出子代理 / 独立会话之前 | `{ kind: subagent \| independent, parent, identity, agent, context: fork \| empty, read_only, cwd, git, isolate, reminder（isolate / reminder 是前面已经给的决定） }` | `{ isolate: 布尔, reminder: "…" }` 改决定：要不要给它单独的 git 工作树、给它一条什么提醒（reminder 写非字符串 = 去掉） |
 <!-- control-points:end -->
 
@@ -70,6 +78,61 @@ host.on("session/event", |line| {
 - 「今天开过哪些会话」没有现成的：`host.session_list()` 只有开着的，也不带时间。要就在这里自己记。
 - 子代理的条目 `main` 是 `false`，没有自己的页：视图是 `()`，历史是空的，查不出是哪个会话、哪个项目的。
   只记本项目的账时单独列一行「子代理」，别悄悄丢掉。
+
+### 其它观察者
+
+| 名字 | 什么时候 | 收到 |
+| --- | --- | --- |
+| `session/end` | 一段会话结束：页关掉、`/new` 清空、`/resume` 换成别的会话、进程退出。子代理不发；空的会话不算一段 | `#{ reason: close\|clear\|resume\|exit, identity, main, session_id }` |
+| `notify` | 有事在等人：审批进了队、`ask_user_question` 提了问、MCP 服务器要用户输入（只在进队时发一次）；主会话一轮正常跑完、等下一句（`idle`，`summary` 是这一轮回答的开头） | `#{ kind: permission\|question\|elicitation\|idle, identity, main, summary }` |
+| `job/finished` | 一条后台任务跑完（后台 bash、转入后台的命令、monitor） | `#{ id, identity, session_id, command, description, monitor, end: exited\|signaled\|killed\|spawn_failed\|expired, exit_code, elapsed_ms, ending }` |
+| `subagent/changed` | 子代理出现了、开始跑、空闲、结束 | `#{ id, identity（派它的会话）, main, agent, description, status: running\|idle\|completed\|failed\|cancelled }` |
+| `compact/finished` | 一次压缩结束：成功、失败、被取消、被插件拦下都发 | `#{ trigger: manual\|auto\|overflow, status: completed\|failed\|cancelled\|denied, error, before_tokens, after_tokens, identity, main }` |
+| `permission/denied` | 权限门拒了一次调用：用户点了拒绝（`user`）、「始终拒绝」（`rule`）、没人看着时等审批超时（`timeout`）、插件在 `permission/request` 上替用户拒（`plugin`，`reason` 是理由） | `#{ identity, main, name, arguments, args, key, by: user\|rule\|timeout\|plugin, reason }` |
+
+```rhai
+host.on("notify", |n| {
+    // 等人的事推到手机上（http_request 见 http.md；主机名写进 plugin.toml 的 [permissions] http 就不再逐次问）。
+    if n.main { http_request(#{ url: "https://ntfy.sh/my-dock", method: "POST", body: n.kind + "：" + n.summary }); }
+});
+```
+
+- `session/end` **就地跑完**才往下走：进程退出时异步的来不及跑。所以回调要快，别在里面问模型。
+  清空、关页时它跑在会话被换掉之前，`host.view("session")` 读到的还是结束的那一段。
+- 用户中断、请求出错导致的结束不另开名字：`session/entry` 的 `turn-end` 带着 `cancelled` / `failed`。
+
+### `session/start`
+
+- 一段会话只发一次，在它第一次采样之前、这一步的 `agent/step-start` 之前。清空、恢复之后再发一次。
+- `source`：`startup` 新开、`resume` 接着以前的会话（`/resume`、打开归档、复活子代理）、`clear` 清空之后、
+  `fork` 从别的会话分出来（带着它的历史）。
+- 回的条目和 `agent/step-start` 一样解析；只想给这段会话一份固定背景就用 `refresh: "once"`。
+- `title`：给这段会话起标题，同用户改名。同一个钩子上先定的算数；`agent/pre-step` 也能起，
+  后跑的盖掉先跑的（pre-step 在 session/start 前面）。
+- `env`：这段会话里之后 `bash` 跑的每条命令都带上的环境变量（写在命令前面的 `export`，登录 shell 的
+  profile 盖不掉）。只认插件目录装的插件；名字不合法的记一笔跳过；清空、恢复后重来（session/start
+  会再发一次，要的话再给）。审计开着时出口代理的变量排在后面，改不掉。
+
+```rhai
+host.on("session/start", |s| {
+    if s.source == "startup" { #{ title: "在 " + s.cwd + " 干活", env: #{ NODE_ENV: "development" } } }
+    else { () }
+});
+```
+
+### `model/switch`
+
+- 这一页换了模型、推理强度或预设（用户在设置里换的，子代理是委派覆写），下一次采样前问一次，
+  在这一步的 `agent/step-start` 之前。`llm/request` 临时换的不算；一段会话的第一步只记下来，不问。
+- 回的条目和 `agent/step-start` 一样解析，落在回答之前——告诉新模型些什么：
+
+```rhai
+host.on("model/switch", |m| {
+    if m.main && m.to.model != m.from.model {
+        "<system-reminder>\n刚从 " + m.from.model + " 换成了 " + m.to.model + "，前面的计划照旧。\n</system-reminder>"
+    } else { () }
+});
+```
 
 ### `agent/step-start`
 
@@ -223,16 +286,20 @@ host.on("system-prompt/assemble", |p| {
 
 `session/spawn`（分出子代理前定要不要单独的工作树、给什么提醒）见 docs/SUBAGENT-FORK.md 7.4。
 
-### `agent/pre-step` —— 拒掉一整轮
+### `agent/pre-step` —— 拒掉一整轮、随消息送上下文、起标题
 
 载荷 `#{ user, identity, main }`。
 
 ```rhai
 host.on("agent/pre-step", |s| {
-    if s.user.contains("别动生产") { #{ deny: "这一轮不接生产相关的活" } } else { () }
+    if s.user.contains("别动生产") { #{ deny: "这一轮不接生产相关的活" } }
+    else if s.user.contains("发版") { #{ context: [#{ id: "release", body: "<system-reminder>\n发版前先跑 CHANGELOG 检查。\n</system-reminder>" }] } }
+    else { () }
 });
 ```
 
+返回 `#{ context: [条目] }` = 随这条消息送进去（落在用户消息之后、第一次回答之前；条目写法同 `agent/step-start`）。
+返回 `#{ title: "…" }` = 给这段会话起标题（同用户改名，可以和 `deny` / `context` 一起给；拒掉的一轮也算数）。
 返回 `#{ deny: "理由" }`（或一个裸字符串）= 这一轮不开始。理由由循环写进
 **正在开轮的那一页**的 system-reminder（子代理写进子会话，不进父会话），模型看得见为什么没跑。`()` = 没意见。
 
@@ -312,7 +379,8 @@ Rhai 没有 `slice`（字符串截取用 `sub_string(start, len)`）；写错函
 
 ### `llm/stream` —— 改写采样输出
 
-载荷 `#{ text, tool_calls }`（`tool_calls` 是工具名数组）。
+载荷 `#{ text, tool_calls, identity, main }`（`tool_calls` 是工具名数组）。只在 agent 循环里的采样上跑：
+压缩摘要、智能授权的判断、记忆整理、`host.llm` 这些旁路采样不经过这里，脱敏插件不会把摘要也改掉。
 
 ```rhai
 host.on("llm/stream", |o| {
@@ -352,6 +420,60 @@ host.on("agent/request-error", |e| {
 | `#{ switch_model: "模型 id" }` | 换这个模型重发（这一轮内有效） |
 
 一轮最多自动恢复 4 次，到了就报错，脚本一直回 `"retry"` 也停得下来。`attempt` 是这是第几次。
+
+### `llm/request` —— 这一步换个模型
+
+每次采样之前（`agent/step-start` 之后）问一次。只改**这一次**：
+
+```rhai
+host.on("llm/request", |r| {
+    // 只是读文件、搜索的一步用便宜模型；快满了换窗口大的。
+    if r.window > 0 && r.used_tokens * 10 > r.window * 7 { #{ model: "deepseek-v4-pro" } }
+    else if r.step > 0 && !r.recovering { #{ effort: "low" } }
+    else { () }
+});
+```
+
+- `model` 要是模型目录（`config.toml`）里有的；没有就不算数，插件报警里看得到。
+- 出错恢复里重发（`recovering`）时换模型不算数：`agent/request-error` 选的备用模型优先。
+- 每一项先定的算数（同 `agent/request-error`）。
+- **工具表改不了**：它是冻结的，按步改会让每一步都打不中前缀缓存。要限工具用 `agent/turn-end` 的
+  `only_tools`，或者在 `tools/pre-execute` 里拒。
+- 这一页的设置不变：下一步不回就回到原来的模型。要真换模型用设置；`model/switch` 只认设置的变化。
+
+### `permission/request` —— 替用户拒，或在审批框里补一句
+
+权限门决定**要问人**之前叫它：自动批准、「始终允许」、智能授权直接放行的都到不了这里；装插件那条也不经过它。
+插件要求确认（`tools/pre-execute` 回 `ask`）、只读场景里要改东西的命令也会走到这里，`why` 写着为什么要问。
+
+```rhai
+host.on("permission/request", |p| {
+    if p.unattended && p.name == "bash" && p.args.command.contains("deploy") { #{ deny: "定时任务里不部署" } }
+    else if p.name == "bash" { #{ note: "工作目录：" + host.view("session").cwd } }
+    else { () }
+});
+```
+
+- `#{ deny }` = 不弹框直接拒，理由回给模型（`权限被拒绝（理由（插件 id））`）。
+- `#{ note }` = 审批框里补一句，用户照样自己点。
+- **不能替用户点头**：回 `allow` 不算数、记一笔，照样问人。hook 只能收紧。
+
+### `compact/pre`、`compact/post` —— 压缩前后
+
+```rhai
+host.on("compact/pre", |c| {
+    if c.trigger == "auto" && (host.view("goal")?.active ?? false) { #{ deny: "目标在跑，先别压" } }
+    else { #{ instructions: "摘要里保留所有改过的文件路径和没跑通的命令。" } }
+});
+host.on("compact/post", |c| {
+    "<system-reminder>\n刚压缩过（" + c.before_tokens + " → " + c.after_tokens + "），先重读 PLAN.md。\n</system-reminder>"
+});
+```
+
+- `instructions` 拼在用户 `/compact` 后面写的说明后面，一起给写摘要的模型。
+- `deny`：手动的把理由报给用户；自动的这一轮不再自动压，不算失败；`overflow`（上游报超长后的紧急压缩）拦不住，
+  拦了这一轮只能失败，所以只认 `instructions`。
+- `compact/post` 的条目落在压缩后的新历史里。Dock 自带的规约、记忆、目录压缩后本来就会补回去，不用再写。
 
 ## 全部钩子的规矩
 

@@ -38,6 +38,9 @@ pub(crate) type NoteFn = Arc<dyn Fn(&str, &str) + Send + Sync>;
 pub(crate) struct Env {
     pub ctx: Context,
     pub plugin_id: String,
+    /// 从插件目录装的（用户放进去、或点过头的）或宿主自己（hooks 桥接跑用户的 hooks 配置）。
+    /// 会话环境变量这类能改每条命令行为的效果只认它。
+    pub trusted: bool,
     /// 形状不对、条目写错这类不致命的错往这里记。
     pub note: NoteFn,
 }
@@ -55,6 +58,11 @@ impl Who<'_> {
 
     pub fn ctx(&self) -> &Context {
         &self.env.ctx
+    }
+
+    /// 见 [`Env::trusted`]。
+    pub fn trusted(&self) -> bool {
+        self.env.trusted
     }
 
     /// 记一笔不致命的错（跳过的条目之类）。
@@ -122,13 +130,19 @@ const fn entry<P: ControlPoint>() -> PointEntry {
 pub(crate) const POINTS: &[PointEntry] = &[
     entry::<dock_base::types::PreStep>(),
     entry::<dock_spine::prompt::assemble::PromptAssembly>(),
+    entry::<dock_base::types::SessionStart>(),
+    entry::<dock_base::types::ModelSwitch>(),
     entry::<dock_base::types::StepStart>(),
+    entry::<dock_base::types::LlmRequest>(),
     entry::<dock_base::types::LlmOutput>(),
     entry::<dock_base::types::RequestError>(),
     entry::<dock_base::types::PreExecute>(),
+    entry::<dock_base::types::PermissionAsk>(),
     entry::<dock_base::types::ToolResult>(),
     entry::<dock_base::types::StepEnd>(),
     entry::<dock_base::types::TurnEnd>(),
+    entry::<dock_base::types::CompactPre>(),
+    entry::<dock_base::types::CompactPost>(),
     entry::<dock_spine::session::spawn_plan::SpawnPlan>(),
 ];
 

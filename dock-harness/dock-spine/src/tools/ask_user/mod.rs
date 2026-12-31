@@ -205,6 +205,11 @@ impl Ask {
         if questions.is_empty() {
             return format::CANCEL_TEXT.to_string();
         }
+        let summary = questions
+            .iter()
+            .map(|q| q.question.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
         let (tx, rx) = oneshot::channel();
         let seq = self
             .next_seq
@@ -219,6 +224,9 @@ impl Ask {
             tx,
         });
         self.ctx.emit(ASK_EVENT, ());
+        // 问的是正在跑的那个 agent 所在的页（子代理的问题也算在它那一页头上）。
+        let page = crate::tools::registry::exec_ctx().unwrap_or_else(|| self.ctx.clone());
+        crate::session::log::Notify::emit(&page, "question", summary);
         let timeout = timeout::response_timeout();
         tokio::select! {
             ok = rx => ok.unwrap_or_else(|_| format::CANCEL_TEXT.to_string()),
@@ -308,6 +316,44 @@ mod tests {
             multi_select: None,
             id: None,
         }
+    }
+
+    /// 提问进队时报一次 `notify`（kind `question`，带着问题），翻题、作答不再报。
+    #[tokio::test]
+    async fn a_queued_question_notifies_once() {
+        use std::sync::{Arc, Mutex};
+        let ctx = cordis::Context::new();
+        let _s = ctx
+            .provide(
+                crate::names::SESSIONS,
+                crate::session::log::Sessions::new(ctx.clone()),
+            )
+            .unwrap();
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let _on = ctx
+            .on(crate::names::NOTIFY, {
+                let seen = seen.clone();
+                move |n: &crate::session::log::Notify| {
+                    seen.lock()
+                        .unwrap()
+                        .push(format!("{}:{}:{}", n.kind, n.identity, n.summary))
+                }
+            })
+            .unwrap();
+        let ask = Arc::new(Ask::new(ctx));
+        let asking = tokio::spawn({
+            let ask = ask.clone();
+            async move { ask.ask(vec![q("用哪个？", &["A", "B"])]).await }
+        });
+        while ask.front().is_none() {
+            tokio::task::yield_now().await;
+        }
+        ask.answer_current(vec!["A".into()], None);
+        asking.await.unwrap();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec!["question:main:用哪个？".to_string()]
+        );
     }
 
     #[test]
