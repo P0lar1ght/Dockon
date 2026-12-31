@@ -60,14 +60,17 @@ impl HostCore {
             let execute = execute.clone();
             let last_page = last_page_outer.clone();
             Box::pin(async move {
-                // 按函数自己收几个参数传（同网页调的函数）：`||` 不传；`|args|` 一定传，模型给了
-                // 空参数或坏 JSON 就给空 map——不然脚本那边报「找不到函数」，模型看不懂。
-                let arguments = (execute.params > 0).then(|| {
-                    match serde_json::from_str::<Value>(call.arguments.trim()) {
-                        Ok(Value::Null) | Err(_) => Value::Object(JsonMap::new()),
-                        Ok(v) => v,
+                // 按函数自己收几个参数传（同网页调的函数）：`||` 不传；`|args|` 一定传，模型没给
+                // 参数（空、`null`）就给空 map——不然脚本那边报「找不到函数」，模型看不懂。非空却
+                // 不是 JSON（输出截断了）不执行：拿空 map 跑，有副作用的工具会做出不是模型本意的事。
+                let arguments = if execute.params == 0 {
+                    None
+                } else {
+                    match parse_tool_arguments(&call.arguments) {
+                        Ok(args) => Some(args),
+                        Err(e) => return tool_result(call, e),
                     }
-                });
+                };
                 // 脚本跑在阻塞线程上，task-local 的「当前页」跟不过去。在这里抓住，
                 // 进线程再挂上：脚本里的 `host.call_tool` / HTTP 确认才会落到发起
                 // 调用的那一页，而不是插件 fiber 所在的根（GUI 里那一页多半没人看）。
@@ -474,6 +477,21 @@ impl HostCore {
 
     pub(crate) fn remove_card(&self, id: &str) -> Result<(), String> {
         self.turn_cards()?.remove(&self.plugin_id, id)
+    }
+}
+
+/// 模型给 `|args|` 工具的参数：空的、`null` 是空 map；非空却不是 JSON 回一条模型看得懂的错误。
+fn parse_tool_arguments(raw: &str) -> Result<Value, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(Value::Object(JsonMap::new()));
+    }
+    match serde_json::from_str::<Value>(raw) {
+        Ok(Value::Null) => Ok(Value::Object(JsonMap::new())),
+        Ok(v) => Ok(v),
+        Err(e) => Err(format!(
+            "Error: 参数不是合法的 JSON（{e}），这次没有执行。检查参数是不是写完整了，再调一次"
+        )),
     }
 }
 

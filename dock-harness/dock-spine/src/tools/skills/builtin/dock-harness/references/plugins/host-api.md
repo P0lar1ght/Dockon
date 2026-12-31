@@ -52,7 +52,8 @@ host.register_tool(#{
 - `parameters` 是 **JSON Schema 的 map**，不是 JSON 字符串。
   根 `type` 为 `"object"`；`required` 里的名字必须在 `properties` 里。省略 = 空对象。
 - `execute: |args|` 收到的是参数 map，返回字符串（别的类型会被转成字符串）。
-  可选参数没传时取到的是 `()`，用 `args.x ?? 默认值`。
+  可选参数没传时取到的是 `()`，用 `args.x ?? 默认值`。模型一个参数都没给时 `args` 是空 map；
+  给的参数不是合法 JSON（输出截断了）时工具不执行，模型收到一条错误。不收参数的工具写 `execute: || …`。
 - 抛错 = 工具结果是一条 `Error: …`。给用户能照着做的提示时，**返回**字符串，别抛。
 - `view: |tc| #{ … }`：自定义这颗工具在终端和 GUI 的卡片，同 `register_tool_view`（见 `ui.md`）。
 

@@ -6198,8 +6198,9 @@ async fn a_disk_plugin_decides_how_a_failed_request_recovers() {
     assert_eq!(fire(LlmFailureKind::Auth), RecoveryAction::CompactAndRetry);
 }
 
-/// 模型偶尔给空参数或坏 JSON：收一个参数的 `|args|` 工具照样跑，拿到的是空 map（同网页调的函数），
-/// 不该报「找不到函数」；不收参数的 `||` 工具也照样跑。
+/// 模型偶尔不给参数：收一个参数的 `|args|` 工具照样跑，拿到的是空 map（同网页调的函数），不该报
+/// 「找不到函数」；不收参数的 `||` 工具也照样跑。参数非空却不是 JSON（输出截断了）时 `|args|`
+/// 工具不执行——拿空 map 跑，有副作用的工具会做出不是模型本意的事。
 #[tokio::test(flavor = "multi_thread")]
 async fn a_tool_gets_an_empty_map_when_the_model_sends_no_usable_arguments() {
     let root = boot().await;
@@ -6208,11 +6209,20 @@ async fn a_tool_gets_an_empty_map_when_the_model_sends_no_usable_arguments() {
     host.register_tool(#{ name: "takes_none", execute: || "ok" });
 } }"#;
     load_plugin(&root, "argless", src).await;
-    for raw in ["", "   ", "not json", "{}"] {
+    for raw in ["", "   ", "null", "{}"] {
         let out = exec(&root, "takes_args", raw).await;
         assert_eq!(out, "keys=0", "参数 {raw:?}：{out}");
         let out = exec(&root, "takes_none", raw).await;
         assert_eq!(out, "ok", "参数 {raw:?}：{out}");
     }
     assert_eq!(exec(&root, "takes_args", r#"{"a":1}"#).await, "keys=1");
+    assert_eq!(exec(&root, "takes_none", r#"{"path":"#).await, "ok");
+    for truncated in [r#"{"path":"#, "not json"] {
+        let probe = format!("{truncated} ");
+        let out = exec(&root, "takes_args", &probe).await;
+        assert!(
+            out.starts_with("Error: 参数不是合法的 JSON") && out.contains("没有执行"),
+            "{truncated:?}：{out}"
+        );
+    }
 }
