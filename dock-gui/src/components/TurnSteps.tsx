@@ -204,7 +204,8 @@ export function TurnSteps({
                     hot={hot === step.key}
                     first={first}
                     last={tail}
-                    expandable={hidden || (step.said?.text.length ?? 0) > 20}
+                    // 只有收着东西才能点：模型的话本来就整句折行露着，点开不会多出什么。
+                    expandable={hidden}
                     onToggle={() => toggle(step.key)}
                   />
                 </div>
@@ -512,8 +513,9 @@ function SmallButton({ open, onClick, accent = false, children }: { open: boolea
 function Clip({ clip, footer, children }: { clip: boolean; footer: (tall: boolean) => ReactNode; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
   const inner = useRef<HTMLDivElement>(null);
-  const [tall, setTall] = useState(false);
-  const clipped = clip && tall;
+  // null = 还没量过：量到之前不动高度，第一次量完直接定到位（冷开旧会话不演一遍收起）。
+  const [tall, setTall] = useState<boolean | null>(null);
+  const clipped = clip && tall === true;
   const was = useRef<boolean | null>(null);
 
   useLayoutEffect(() => {
@@ -528,7 +530,7 @@ function Clip({ clip, footer, children }: { clip: boolean; footer: (tall: boolea
 
   useLayoutEffect(() => {
     const el = box.current;
-    if (!el) return;
+    if (!el || tall === null) return;
     const before = was.current;
     was.current = clipped;
     if (before === clipped) return;
@@ -543,14 +545,14 @@ function Clip({ clip, footer, children }: { clip: boolean; footer: (tall: boolea
     if (clipped) return;
     const timer = setTimeout(() => (el.style.maxHeight = "none"), CLIP_SETTLE_MS);
     return () => clearTimeout(timer);
-  }, [clipped]);
+  }, [clipped, tall === null]);
 
   return (
     <>
       <div ref={box} className="step-clip" data-clipped={clipped}>
         <div ref={inner}>{children}</div>
       </div>
-      {footer(tall)}
+      {footer(tall === true)}
     </>
   );
 }
