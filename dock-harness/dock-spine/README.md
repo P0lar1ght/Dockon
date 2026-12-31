@@ -28,3 +28,5 @@ println!("{reply}");
 ```bash
 cargo run --example run -- "列出仓库文件"
 ```
+
+The product tree (`install_app`) lives one crate up, in `dock-plugins`: spine's `install_services` plus the plugin host and the bundled `harness` plugin, which supplies the system prompt, conventions, memory and the loop guard.

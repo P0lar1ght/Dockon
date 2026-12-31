@@ -6,9 +6,10 @@
 
 use cordis::Context;
 use dock_base::types::{RepeatClass, StepEnd, StepKind, StepStart, TurnEnd};
+use dock_plugins::install_policies;
 use dock_spine::{
-    install_policies, install_without_llm, AgentPreset, AgentPresets, PluginSettings, SystemPrompt,
-    Views, AGENT_PRESETS, PLUGIN_SETTINGS, STEP_END, STEP_START, SYSTEM_PROMPT, TURN_END, VIEWS,
+    install_without_llm, AgentPreset, AgentPresets, PluginSettings, SystemPrompt, Views,
+    AGENT_PRESETS, PLUGIN_SETTINGS, STEP_END, STEP_START, SYSTEM_PROMPT, TURN_END, VIEWS,
 };
 use serde_json::{json, Value};
 
@@ -176,9 +177,9 @@ async fn another_plugin_can_replace_just_the_base() {
     let mut preset = AgentPreset::new("p");
     preset.persona = "你是发布助手。".into();
     let root = tree(Some(preset)).await;
-    root.require::<dock_spine::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
+    root.require::<dock_plugins::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
         .unwrap()
-        .boot_disk_from(&[(dock_spine::PersistScope::User, plugins)])
+        .boot_disk_from(&[(dock_plugins::PersistScope::User, plugins)])
         .await;
     let (ids, text) = assembled(&root);
     assert_eq!(ids, ["base", "persona"]);

@@ -134,7 +134,7 @@ async fn ask(page: &Context, what: &str, seen: &Seen, lines: Vec<String>) -> boo
 /// 在 `page` 上问要不要信任项目自带的东西（配置、插件）。`None` 是没人理就翻篇了：闲着时问的，
 /// 用户没答就发了下一句；一轮里问的，这一轮已经结束。请求跟着撤回——界面在一轮的交界处会收起
 /// 没答的卡片，留在队首就成了看不见的拦路石，后面真要批的一条都显示不出来。
-pub(crate) async fn ask_trust(page: &Context, key: &str, summary: &str) -> Option<bool> {
+pub async fn ask_trust(page: &Context, key: &str, summary: &str) -> Option<bool> {
     let perms = page.get::<Permissions>(PERMISSIONS)?;
     tokio::select! {
         yes = perms.request_strict(key, summary, None) => Some(yes),

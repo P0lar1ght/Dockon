@@ -1,0 +1,38 @@
+[package]
+name = "dock-plugins"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+description = "Dock plugin host: runs .dock/plugins/<id>/ (Rhai today), the language-neutral control points they hook, the bundled harness plugin and the cordis_plugin / cordis_inspect tools"
+license = "Apache-2.0"
+
+[dependencies]
+base64 = "0.22"
+cordis = { path = "../../dock-bus/cordis" }
+dock-base = { path = "../../dock-bus/dock-base" }
+dock-spine = { path = "../dock-spine" }
+dock-web = { path = "../dock-web" }
+hmac = "0.12"
+indexmap = { version = "2", features = ["serde"] }
+percent-encoding = "2.3"
+rand = "0.9"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["charset", "system-proxy", "rustls-tls-manual-roots", "json", "stream", "gzip", "brotli", "deflate", "multipart"] }
+# `internals` 只为读编译后的语法树（流程图、工具登记）。不改脚本怎么跑。
+rhai = { version = "1.25", features = ["serde", "sync", "internals"] }
+# Rhai 生态里只做计算的包（runner/rhai_packages.rs）。别加 rhai-fs / rhai-http /
+# rhai-dylib：它们绕开权限门，要这些能力走 host.call_tool。rand 与 rhai-rand 同版本。
+rhai-rand = { version = "0.2", default-features = false, features = ["float", "array"] }
+rhai-url = "0.0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "macros", "time", "fs"] }
+toml = "0.8"
+toml_edit = "0.22"
+url = "2"
+
+[dev-dependencies]
+dock-llm = { path = "../../dock-infra/dock-llm", features = ["test-util"] }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }

@@ -12,6 +12,7 @@ anstyle = "1.0"
 cordis = { path = "../../dock-bus/cordis" }
 dock-markdown = { path = "../dock-render/markdown" }
 dock-spine = { path = "../../dock-harness/dock-spine" }
+dock-plugins = { path = "../../dock-harness/dock-plugins" }
 dock-base = { path = "../../dock-bus/dock-base" }
 dock-memory = { path = "../../dock-infra/dock-memory" }
 blake3 = "1"

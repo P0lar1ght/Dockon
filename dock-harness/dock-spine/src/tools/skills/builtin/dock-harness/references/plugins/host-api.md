@@ -9,7 +9,7 @@ HTTP 与编解码见 `http.md`。
 | `host.register_tool(#{ name, description, parameters, execute, view? })` | `tools` | 注册一颗模型工具，见下 |
 | `host.call_tool(name, args)` | `tools` | 调一颗活着的工具，回文本；`args` 是 map 或 JSON 字符串。照样过权限门，见「哪些命令不弹确认」 |
 | `host.call_tool_result(name, args)` | `tools` | 同上，回 `#{ name, text, json, is_error, images }`，见下 |
-| `host.provide(name, map)` | — | 把一张 map 挂成命名服务（RhaiBag）。重名失败；停包时撤掉 |
+| `host.provide(name, map)` | — | 把一张 map 挂成命名服务（PluginBag）。重名失败；停包时撤掉 |
 | `host.get(name)` | — | bag → map 的拷贝；活着的非 bag 服务 → `true`；没有 → `()` |
 | `host.view(name)` | — | harness 状态的只读视图（`session` / `todos` / `goal` / `preset` / `instructions` / `memory` / `environment` / `chat` / `skills` / `workflows` / `roster` / `team` / `on_demand` / `mcp` / `diagnostics`，按这一页取），见 `hooks.md`「读状态」；没有这份视图抛错 |
 | `host.history(filter?)` | — | 这一页模型看得到的历史（压缩、撤回之后是新的那份），见下 |
@@ -52,7 +52,8 @@ host.register_tool(#{
 - `parameters` 是 **JSON Schema 的 map**，不是 JSON 字符串。
   根 `type` 为 `"object"`；`required` 里的名字必须在 `properties` 里。省略 = 空对象。
 - `execute: |args|` 收到的是参数 map，返回字符串（别的类型会被转成字符串）。
-  可选参数没传时取到的是 `()`，用 `args.x ?? 默认值`。
+  可选参数没传时取到的是 `()`，用 `args.x ?? 默认值`。模型一个参数都没给时 `args` 是空 map；
+  给的参数不是合法 JSON（输出截断了）时工具不执行，模型收到一条错误。不收参数的工具写 `execute: || …`。
 - 抛错 = 工具结果是一条 `Error: …`。给用户能照着做的提示时，**返回**字符串，别抛。
 - `view: |tc| #{ … }`：自定义这颗工具在终端和 GUI 的卡片，同 `register_tool_view`（见 `ui.md`）。
 

@@ -882,7 +882,7 @@ mod tests {
     fn the_sentinel_survives_the_hook_preview() {
         let state = seeded();
         let reminder = bookkeeping_reminder(&state).expect("owed items must ask for bookkeeping");
-        let preview = crate::tools::dynamic_runner::preview(&reminder, 80);
+        let preview = crate::session::log::event_preview(&reminder, 80);
         assert!(
             preview.contains(TODO_BOOKKEEPING_SENTINEL),
             "the preview cuts the reminder: {preview}"

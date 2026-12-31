@@ -312,7 +312,7 @@ async fn harness_root_tools_hold(
     root.plugin(mcp_client(), ()).unwrap().wait().await.unwrap();
     root.plugin(agent_loop(), ()).unwrap().wait().await.unwrap();
     // 系统提示（人设、协作段）、规约、循环守卫……是自带插件 `harness` 给的，和 `install_app` 一样装上。
-    dock_spine::install_policies(&root).await.unwrap();
+    dock_plugins::install_policies(&root).await.unwrap();
     // 但关掉工作区隔离：测试进程的 cwd 在 Dock 仓库里，它会给能写的子代理在这个仓库建隔离
     // 工作树和分支（真跑出来过）。这里的用例本来就不测隔离（隔离在 spine 里测）。
     root.require::<dock_spine::PluginSettings>(dock_spine::PLUGIN_SETTINGS)
@@ -9016,9 +9016,12 @@ async fn a_page_call_never_lands_in_another_session() {
         } }"#,
     )
     .unwrap();
-    root.require::<dock_spine::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
+    root.require::<dock_plugins::DynamicRunner>(dock_spine::DYNAMIC_CORDIS_RUNNER)
         .unwrap()
-        .boot_disk_from(&[(dock_spine::PersistScope::User, plugins.path().to_path_buf())])
+        .boot_disk_from(&[(
+            dock_plugins::PersistScope::User,
+            plugins.path().to_path_buf(),
+        )])
         .await;
     let (addr, ticket, _serve) = serve_trusted(&root).await;
     let (mut gui, _) = Rpc::connect_as(addr, &ticket, GUI_ORIGIN).await;

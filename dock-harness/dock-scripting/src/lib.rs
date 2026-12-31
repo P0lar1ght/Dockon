@@ -23,7 +23,7 @@ fn compile(script: &str) -> Result<rhai::AST, String> {
     let mut engine = Engine::new();
     engine.set_optimization_level(OptimizationLevel::None);
     // 调试构建的默认深度只有 32/16，长一点的字符串拼接就过不了。和插件引擎
-    // （dynamic_runner/rhai_host.rs 的 sandboxed_engine）用同一档：Dock 能跑的就能看。
+    // （dock-plugins/src/runner/rhai_host.rs 的 sandboxed_engine）用同一档：Dock 能跑的就能看。
     engine.set_max_expr_depths(128, 64);
     engine.set_max_string_size(16 * 1024 * 1024);
     engine.set_max_array_size(16 * 1024 * 1024);

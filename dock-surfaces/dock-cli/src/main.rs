@@ -4,9 +4,10 @@ use dock_cli::{cron_driver, session_actor, tab_mount, tab_mount_headless};
 use dock_gateway::{
     devices, gateway, gateway_remote, gateway_serve, ServeConfig, ServeControl, GATEWAY_SERVE,
 };
+use dock_plugins::install_app;
 use dock_spine::{
-    agent_loop, apply_restored_preset, install_app, AgentPresets, ApplyRestoredPreset, Sessions,
-    AGENT_PRESETS, SESSIONS,
+    agent_loop, apply_restored_preset, AgentPresets, ApplyRestoredPreset, Sessions, AGENT_PRESETS,
+    SESSIONS,
 };
 use dock_spine::{tabs, GatewayRef, GATEWAY};
 use dock_tui::{tui, views};

@@ -16,7 +16,7 @@ async fn auth_command_and_provider_are_mounted() {
     std::env::set_var("DOCK_CUA_DRIVER", "off");
 
     let ctx = Context::new();
-    dock_spine::install_app(&ctx).await.unwrap();
+    dock_spine::install_services(&ctx).await.unwrap();
 
     let slash = ctx
         .get::<dock_spine::Slash>(dock_spine::SLASH)

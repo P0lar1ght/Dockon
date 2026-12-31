@@ -16,7 +16,7 @@ export interface TrustPrompt {
 /**
  * 项目自带的东西（配置、hooks、插件）第一次用之前的确认，不是某次工具调用。
  * 它要跑什么、连哪里必须看得全，也没有「始终允许」——点一次头就记住了。
- * 写法见 dock-spine 的 `host/project_trust.rs`、`host/hooks_bridge`、`dynamic_runner/persist.rs`。
+ * 写法见 dock-spine 的 `host/project_trust.rs`、`host/hooks_bridge`、dock-plugins 的 `runner/persist.rs`。
  */
 export function trustPrompt(tool: string, summary: string): TrustPrompt | null {
   const [head = "", ...rest] = summary.split("\n");

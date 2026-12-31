@@ -21,12 +21,12 @@ use crate::tools::ask_user::Ask;
 
 /// 一次钩子调用里一共最多等多久。`agent/turn-end` 宽一些：在那里跑验收（测试、平台检查）
 /// 是正经用法；别的钩子每一步、每次调用都跑，等久了就是卡。
-pub(super) fn hook_limit(hook: &str) -> Duration {
+pub fn hook_limit(hook: &str) -> Duration {
     Duration::from_secs(if hook == TURN_END { 600 } else { 60 })
 }
 
 /// 用户停了这一轮。不是插件的错：不记进插件的报错。
-pub(super) const STOPPED: &str = "这一轮已停止";
+pub const STOPPED: &str = "这一轮已停止";
 
 /// 多久看一眼是不是在等用户。
 const TICK: Duration = Duration::from_millis(200);
@@ -38,10 +38,10 @@ thread_local! {
 
 /// 在这个线程上跑一次钩子期间开始计时；出作用域（含 panic 展开）恢复原样。钩子里调的工具
 /// 又触发别的钩子时，里面那次不会比外面剩的更长。
-pub(super) struct HookClock(Option<Duration>);
+pub struct HookClock(Option<Duration>);
 
 impl HookClock {
-    pub(super) fn start(limit: Duration) -> Self {
+    pub fn start(limit: Duration) -> Self {
         LEFT.with(|left| {
             let outer = left.get();
             left.set(Some(outer.map_or(limit, |o| o.min(limit))));
@@ -58,7 +58,7 @@ impl Drop for HookClock {
 
 /// 在当前线程上等 `fut`。`what` 是给人看的名字（报错里用），`own` 是这件事自己的上限；
 /// 在钩子里还要受 [`HookClock`] 剩下的时间约束，取短的那个。
-pub(crate) fn block<T>(
+pub fn block<T>(
     page: &Context,
     what: &str,
     own: Option<Duration>,

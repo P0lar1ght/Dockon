@@ -242,7 +242,7 @@ mod tests {
 
     /// 这一步真的会进历史的那份：条目经循环同一个解析（[`crate::prompt::items::resolve`]）。
     /// `harness` 插件的 `instructions` 部分会排的那条（前导 5、`changed`，见
-    /// `dynamic_runner/builtin/harness/source.rhai`），经循环同一个解析。脚本排的条目
+    /// `dock-plugins/src/runner/builtin/harness/source.rhai`），经循环同一个解析。脚本排的条目
     /// 和这里一致由 `tests/dynamic.rs` 的自带插件用例保证。
     fn pending(exec: &Context) -> Option<String> {
         use dock_base::types::{ContextItem, Refresh};

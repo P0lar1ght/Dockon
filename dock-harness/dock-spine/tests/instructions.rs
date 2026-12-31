@@ -10,9 +10,8 @@
 use std::sync::Arc;
 
 use cordis::Context;
-use dock_spine::{
-    agent_loop, install_fakes, install_policies, GrokStep, LogEvent, LoopHandle, Sessions, SESSIONS,
-};
+use dock_plugins::install_policies;
+use dock_spine::{agent_loop, install_fakes, GrokStep, LogEvent, LoopHandle, Sessions, SESSIONS};
 
 const RULE: &str = "本仓库的规约：改完必须跑 cargo test。";
 

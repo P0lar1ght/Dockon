@@ -5,9 +5,10 @@
 use std::time::{Duration, Instant};
 
 use dock_spine::{
-    install_app, Browser, BrowserState, Mcp, ToolCall, Tools, BROWSER, BROWSER_MCP_SERVER, MCP,
-    TOOLS,
+    Browser, BrowserState, Mcp, ToolCall, Tools, BROWSER, BROWSER_MCP_SERVER, MCP, TOOLS,
 };
+
+use dock_plugins::install_app;
 
 fn isolated_home() {
     let home = tempfile::tempdir().unwrap().keep();

@@ -4,7 +4,7 @@
 
 ## `harness` 插件的 `instructions` 部分（+ 视图 `instructions`）
 
-- **ctx**：自带插件 `harness`（`dynamic_runner/builtin/harness/source.rhai`）的 `instructions` 部分挂 `agent/step-start`；读、中和、截断在 Rust（`prompt/project_instructions.rs`），经视图 `host.view("instructions")` 交给脚本（`body`、`marker`、各层原文 `layers`）
+- **ctx**：自带插件 `harness`（`dock-plugins/src/runner/builtin/harness/source.rhai`）的 `instructions` 部分挂 `agent/step-start`；读、中和、截断在 Rust（`prompt/project_instructions.rs`），经视图 `host.view("instructions")` 交给脚本（`body`、`marker`、各层原文 `layers`）
 - **模型工具**：—
 - **换写法**：自己的插件 `suppress: ["instructions"]`，再用 `layers` 拼一条；不想要就关掉 `harness` 的「规约」开关
 

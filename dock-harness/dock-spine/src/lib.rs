@@ -4,17 +4,17 @@
 //! The loop injects those five and provides `agentLoop`. Swap the loop by
 //! disposing that one plugin and mounting another that injects the same five.
 
-mod agent;
-mod auth;
+pub mod agent;
+pub mod auth;
 mod bundle;
 mod error;
-mod host;
-mod llm;
-mod names;
-mod net;
-mod prompt;
-mod session;
-mod tools;
+pub mod host;
+pub mod llm;
+pub mod names;
+pub mod net;
+pub mod prompt;
+pub mod session;
+pub mod tools;
 
 pub use agent::agents::{agents, Agent, Agents};
 pub use agent::collab::{SharedState, TeamDef};
@@ -33,8 +33,8 @@ pub use auth::{
     GrokProvider, LoginState,
 };
 pub use bundle::{
-    install_app, install_core, install_fakes, install_foundation, install_offline,
-    install_policies, install_spine, install_without_llm,
+    install_core, install_fakes, install_foundation, install_offline_services, install_services,
+    install_spine, install_without_llm,
 };
 pub use dock_base::acp::PermissionOptionKind;
 pub use dock_base::config::{
@@ -93,9 +93,11 @@ pub use host::mcp_app_views::{
 pub use host::permissions::{
     permissions, permissions_on, Decision, GateHost, PermissionPrompt, Permissions, RunApproval,
 };
+pub use host::plugin_bag::PluginBag;
 pub use host::plugin_settings::{plugin_settings, FieldErrors, PluginSettings};
 pub use host::project_trust::confirm_project;
 pub use host::sandbox::{export_sandbox, sandbox as sandbox_plugin, set_sandbox};
+pub use host::secrets::{delete_secret, secret_names, set_secret};
 pub use host::session_port::{QueuedItem, SessionPort, SessionRef};
 pub use host::settings::{settings, AppSettings, MermaidEngineKind, ModelOverride, PermissionMode};
 pub use host::settings_commands::settings_commands;
@@ -131,11 +133,11 @@ pub use llm::sampler::{llm, sampling_cancel_token, Llm, LlmConfig, LlmMode, Samp
 pub use names::{
     AGENTS, AGENT_LOOP, AGENT_PRESETS, APP_EVENT, APP_OPEN, ASK, ASK_EVENT, AUTH, AUTH_CHANGED,
     BROWSER, COMPACT, COMPUTER, CONTEXT, CRON, DYNAMIC_CORDIS_RUNNER, GATEWAY, GATEWAY_PAIRING,
-    GOAL, JOBS, JOB_CHANGED, JOB_FINISHED, JOB_REPORTED, LLM, LLM_FINISHED, LLM_STREAM, LSP, MCP,
-    MCP_APP_CONTEXT_STORE, MCP_APP_VIEWS, MCP_APP_VIEW_CALL, MCP_ELICIT_EVENT, MEMORY, PAGE,
-    PERMISSIONS, PERMISSION_EVENT, PLUGIN_SETTINGS, PLUGIN_SETTINGS_CHANGED, PRE_STEP,
-    PROMPT_ASSEMBLE, REQUEST_ERROR, RHAI_BAGS, RHAI_EXTENSIONS, ROSTER, SCHEDULE_CHANGED, SESSION,
-    SESSIONS, SESSION_CHILD_EVENT, SESSION_COMPACTION, SESSION_EVENT, SESSION_PAGE_EVENT,
+    GOAL, HOST_EXTENSIONS, JOBS, JOB_CHANGED, JOB_FINISHED, JOB_REPORTED, LLM, LLM_FINISHED,
+    LLM_STREAM, LSP, MCP, MCP_APP_CONTEXT_STORE, MCP_APP_VIEWS, MCP_APP_VIEW_CALL,
+    MCP_ELICIT_EVENT, MEMORY, PAGE, PERMISSIONS, PERMISSION_EVENT, PLUGIN_BAGS, PLUGIN_SETTINGS,
+    PLUGIN_SETTINGS_CHANGED, PRE_STEP, PROMPT_ASSEMBLE, REQUEST_ERROR, ROSTER, SCHEDULE_CHANGED,
+    SESSION, SESSIONS, SESSION_CHILD_EVENT, SESSION_COMPACTION, SESSION_EVENT, SESSION_PAGE_EVENT,
     SESSION_PORT, SESSION_RESET, SESSION_RETRY, SESSION_TOOL_INPUT, SESSION_TOOL_OUTPUT,
     SESSION_TURN_END, SETTINGS, SKILLS, SLASH, STATUS_CHANGED, STATUS_ITEMS, STEP_END, STEP_START,
     SUBAGENTS, SUBAGENT_CHANGED, SYSTEM_PROMPT, TABS, TABS_PAGE_CLOSED, TABS_PAGE_OPENED, TODOS,
@@ -203,14 +205,6 @@ pub use tools::cron::{
     DEFAULT_CHECK_EVERY, DEFAULT_FILES_DEBOUNCE, HISTORY_LEN, MAX_SCHEDULED_TASKS, MIN_CHECK_EVERY,
     MISSED_GRACE, RECURRING_TASK_TTL_DAYS, SCHEDULES_FILE,
 };
-pub use tools::dynamic_runner::extend::{rhai_extensions, RhaiExtension, RhaiExtensions, RhaiHost};
-pub use tools::dynamic_runner::{
-    builtins_lines, bundled_root, delete_secret, dynamic_runner, find_disk, is_bundled_dir,
-    is_bundled_id, persist_root, plugin_roots, project_root, secret_names, set_secret,
-    DisableReceipt, DiskPluginView, DiskSpec, DynEcho, DynNote, DynamicRunner, PersistScope,
-    PluginOrigin, PluginReference, PluginSel, ReloadReceipt, ReloadStatus, RhaiBag, RhaiBags,
-    RunMode, SourceInput, Surface, DYN_ECHO, DYN_ECHO_TOOL, DYN_NOTE, RHAI_FACTORY,
-};
 pub use tools::goal::{
     goal_command, goal_composer_fill, goal_continuation_directive, goal_instruction,
     goal_offer_addon, goal_service, goal_tool_registration, goal_usage_message, start_goal,
@@ -259,7 +253,6 @@ pub use tools::todo_write::{
     todo_service, todo_tool_registration, tool_todo, TodoItem, TodoStats, TodoStatus, Todos,
     TEST_BUILD_COMMANDS, TODO_ALL_CLOSED, TODO_ALL_DONE, TODO_BOOKKEEPING_SENTINEL,
 };
-pub use tools::tool_cordis::{check_plugin_dir, tool_cordis, PluginCheck};
 pub use tools::tool_images::{
     cap_images, user_image_from_bytes, user_image_from_path, IMAGE_INLINE_PLACEHOLDER,
     MAX_TOOL_IMAGES,

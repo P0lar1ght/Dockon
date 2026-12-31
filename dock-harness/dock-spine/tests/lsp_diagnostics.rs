@@ -9,12 +9,13 @@ use std::time::{Duration, Instant};
 
 use cordis::Context;
 use dock_lsp::fake::Fake;
+use dock_plugins::{install_policies, DynamicRunner, PersistScope};
 use dock_spine::{
-    agent_loop, install_core, install_policies, jobs, permissions, settings, tool_lsp, turn,
-    workspace_tools, AppSettings, BoxFuture, DynamicRunner, Llm, LlmOutput, LogEvent, LoopHandle,
-    PermissionMode, PermissionOptionKind, Permissions, PersistScope, PluginSettings, PromptRequest,
-    Sampler, Sessions, StreamDelta, ToolCall, AGENT_LOOP, DYNAMIC_CORDIS_RUNNER, LLM, PERMISSIONS,
-    PLUGIN_SETTINGS, SESSIONS, SETTINGS,
+    agent_loop, install_core, jobs, permissions, settings, tool_lsp, turn, workspace_tools,
+    AppSettings, BoxFuture, Llm, LlmOutput, LogEvent, LoopHandle, PermissionMode,
+    PermissionOptionKind, Permissions, PluginSettings, PromptRequest, Sampler, Sessions,
+    StreamDelta, ToolCall, AGENT_LOOP, DYNAMIC_CORDIS_RUNNER, LLM, PERMISSIONS, PLUGIN_SETTINGS,
+    SESSIONS, SETTINGS,
 };
 use serde_json::{json, Value};
 

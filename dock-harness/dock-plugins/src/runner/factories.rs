@@ -5,10 +5,10 @@ use std::sync::Mutex;
 
 use cordis::{plugin, Inject, Plugin};
 
-use crate::host::slash::{Slash, SlashEntry};
-use crate::names::{SLASH, TOOLS};
-use crate::tools::registry::{own_registered, tool_result, ToolBody, Tools};
 use dock_base::types::{ToolCall, ToolResult, ToolSpec};
+use dock_spine::host::slash::{Slash, SlashEntry};
+use dock_spine::names::{SLASH, TOOLS};
+use dock_spine::tools::registry::{own_registered, tool_result, ToolBody, Tools};
 
 pub const DYN_ECHO: &str = "dynEcho";
 pub const DYN_NOTE: &str = "dynNote";

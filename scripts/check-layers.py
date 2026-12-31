@@ -16,7 +16,7 @@ import json
 import subprocess
 import sys
 
-PLUGIN = {"dock-spine", "dock-orchestrator", "dock-gateway", "dock-tui", "dock-cli"}
+PLUGIN = {"dock-spine", "dock-plugins", "dock-orchestrator", "dock-gateway", "dock-tui", "dock-cli"}
 ORCHESTRATION = {"dock-orchestrator"}
 SURFACES = {"dock-gateway", "dock-tui", "dock-cli"}
 KERNEL = "cordis"

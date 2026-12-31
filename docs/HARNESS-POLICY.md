@@ -10,7 +10,7 @@
 
 **内置策略和用户插件用同一套 API 写。**
 系统提示、规约、记忆、目录、名册、日常聊天背景、MCP 工具清单、循环守卫、代码检查、工作区策略都在 Dock 自带的一颗 Rhai
-插件 `harness` 里（`dock-harness/dock-spine/src/tools/dynamic_runner/builtin/harness/source.rhai`，启动时物化到
+插件 `harness` 里（`dock-harness/dock-plugins/src/runner/builtin/harness/source.rhai`，启动时物化到
 `$DOCK_HOME/bundled/plugins/harness/`）。每一部分有自己的开关；只嫌某一条多余就用 `suppress` 压掉。
 Rust 负责的是不论谁写策略都必须对的那部分：渲染内容（读文件、中和标签、算预算）、放在哪、
 要不要重发、压缩后补、兜底上限、权限门。
@@ -138,7 +138,7 @@ Rust 写的 handler 用的也是同一组类型（`ContextItem`、`PromptAssembl
   那份不再跟着 Dock 更新，所以只改一处时别用它。删掉它，自带的又装回来。
   插件是进程级的，一个 id 同时只跑一份：项目级的只在 Dock 启动目录的那个项目里生效（GUI 里各会话的项目不同，要换放用户级）。
   没确认过的项目级同名插件先退回自带的那份、照样问，点头之后才换上——克隆来的仓库放个同名目录拿不掉系统提示、循环守卫。
-- **改自带脚本不用重编**：设 `DOCK_BUNDLED_DIR` 为**自己这份克隆**里 `dynamic_runner/builtin/` 的绝对路径（`docs/DEVELOPMENT.md`）。每次扫插件根从那个目录重读 `source.rhai`，`cordis_plugin reload harness` 即生效。没设就还是编译进二进制、启动时物化。
+- **改自带脚本不用重编**：设 `DOCK_BUNDLED_DIR` 为**自己这份克隆**里 `dock-plugins/src/runner/builtin/` 的绝对路径（`docs/DEVELOPMENT.md`）。每次扫插件根从那个目录重读 `source.rhai`，`cordis_plugin reload harness` 即生效。没设就还是编译进二进制、启动时物化。
 - **整颗停用**：能停（写进 bundled 目录的 `plugin.toml`，重启保留），停了系统提示、规约、记忆这些就都没有了。自带的不能删。
 - **预设名单管不住它**：预设 YAML 的 `plugins` 名单只管第三方行为插件；`harness`（以及盖住它的同名插件）总在
   （`AgentPresets::allows_plugin`），预设页也不列出来勾。否则写了名单的预设会悄悄丢掉系统提示、AGENTS.md 和记忆。
@@ -151,7 +151,7 @@ Rust 写的 handler 用的也是同一组类型（`ContextItem`、`PromptAssembl
 
 ## 7. 哪些在 `harness` 里、哪些还在 Rust
 
-`harness` 的各部分（一个脚本，`dynamic_runner/builtin/harness/source.rhai`）。每一部分各挂各的钩子：一部分抛错，别的照常，
+`harness` 的各部分（一个脚本，`dock-plugins/src/runner/builtin/harness/source.rhai`）。每一部分各挂各的钩子：一部分抛错，别的照常，
 操作数上限也各算各的。
 
 | 部分（开关的 key） | 钩子 | 做什么 | 条目 / 段 / 票 |

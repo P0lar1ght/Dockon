@@ -19,24 +19,26 @@ use std::sync::Arc;
 use cordis::{plugin, Context, Inject, Plugin};
 use serde_json::Value;
 
-use crate::host::turn_cards::TurnCards;
-use crate::names::{DYNAMIC_CORDIS_RUNNER, PRE_STEP, SESSIONS, SUBAGENTS, TOOLS, TURN_CARDS};
-use crate::session::log::Sessions;
-use crate::tools::dynamic_runner::{
+use crate::runner::{
     project_root, DiskGrants, DiskSpec, DynamicRunner, PersistScope, ReloadReceipt, ReloadStatus,
     Surface,
 };
-use crate::tools::registry::{exec_ctx, own_registered, tool_result, ToolBody, Tools};
-use crate::tools::task::Subagents;
 use dock_base::config::dock_home;
 use dock_base::types::{LogEvent, PreStep, ToolCall, ToolResult, ToolSpec, ROOT_IDENTITY};
+use dock_spine::host::turn_cards::TurnCards;
+use dock_spine::names::{DYNAMIC_CORDIS_RUNNER, PRE_STEP, SESSIONS, SUBAGENTS, TOOLS, TURN_CARDS};
+use dock_spine::session::log::Sessions;
+use dock_spine::tools::registry::{
+    exec_ctx, own_registered, tool_result, PermissionFn, ToolBody, Tools,
+};
+use dock_spine::tools::task::Subagents;
 
 use inspect::{plugin_now, render_inspect, render_overview, render_plugin};
 
 type ExecFut = Pin<Box<dyn Future<Output = ToolResult> + Send + 'static>>;
 
 pub(crate) const INSPECT: &str = "cordis_inspect";
-pub(crate) const PLUGIN: &str = "cordis_plugin";
+pub(crate) const PLUGIN: &str = dock_spine::names::CORDIS_PLUGIN;
 
 const INSPECT_DESC: &str = "Read-only view of the plugin host; never runs plugin code. No arguments: this session's plugin directories and every plugin with its status (running, failed and why, disabled). `plugin`: one plugin — directory, enabled, what its running version registered (tools, slash commands, slots, hooks), declared HTTP hosts, last error. `what`: one reference section — services (what a Rhai host can reach), tools (live tool names), builtins (Rhai host API signatures), events (hook names and payloads), slots (panels). Load the dock-harness skill (references/plugins.md) before writing a plugin.";
 const INSPECT_PARAMS: &str = r#"{"type":"object","properties":{"plugin":{"type":"string","description":"Plugin id (its directory name under .dock/plugins/)."},"what":{"type":"string","enum":["plugins","services","tools","builtins","events","slots"],"description":"One reference section. Ignored when plugin is given."}}}"#;
@@ -104,14 +106,18 @@ fn spec(
         let ctx = ctx.clone();
         Box::pin(async move { exec(ctx, call).await })
     });
-    tools.register(
-        ToolSpec {
-            name: name.into(),
-            description: description.into(),
-            parameters_json: params.into(),
-        },
-        body,
-    )
+    let spec = ToolSpec {
+        name: name.into(),
+        description: description.into(),
+        parameters_json: params.into(),
+    };
+    if name != PLUGIN {
+        return tools.register(spec, body);
+    }
+    // 按插件记「始终允许」（[`permission_request`]）。装插件那一下从严确认是 spine 权限门
+    // 自己的规则（`is_plugin_install_action`），这里改不了它。
+    let ask: PermissionFn = Arc::new(|exec, arguments| Some(permission_request(exec, arguments)));
+    tools.register_with_permission(spec, body, ask)
 }
 
 /// 发起这次调用的那一页：项目目录、会话身份都按它算。插件 fiber 和这两颗工具都
@@ -123,14 +129,11 @@ fn page(ctx: &Context) -> Context {
 /// 这一页能看到的两个插件根：用户级在前、项目级在后（后者覆盖前者）。
 pub(crate) fn roots_for(page: &Context) -> Vec<(PersistScope, PathBuf)> {
     vec![
-        (
-            PersistScope::User,
-            crate::tools::dynamic_runner::bundled_root(),
-        ),
+        (PersistScope::User, crate::runner::bundled_root()),
         (PersistScope::User, dock_home().join("plugins")),
         (
             PersistScope::Project,
-            project_root(&crate::session::cwd::session_cwd(page)),
+            project_root(&dock_spine::session::cwd::session_cwd(page)),
         ),
     ]
 }
@@ -169,8 +172,10 @@ enum Action {
 /// 宽松地认动作名：模型常写 enable / load / stop，意思都明白，就别为一个同义词
 /// 再让它重来一轮。
 fn parse_action(raw: &str) -> Result<Action, String> {
+    if dock_spine::tools::registry::is_plugin_install_action(raw) {
+        return Ok(Action::Reload);
+    }
     match raw.trim().to_ascii_lowercase().as_str() {
-        "reload" | "load" | "enable" | "start" | "run" | "update" => Ok(Action::Reload),
         "disable" | "stop" | "unload" => Ok(Action::Disable),
         "" => Err("action 是必填的：\"reload\" 或 \"disable\"".into()),
         other => Err(format!(
@@ -212,7 +217,7 @@ fn plugin_tool(ctx: Context, call: ToolCall) -> ExecFut {
         };
         let page = page(&ctx);
         let roots = roots_for(&page);
-        let (spec, shadowed) = match crate::tools::dynamic_runner::find_disk(&id, scope, &roots) {
+        let (spec, shadowed) = match crate::runner::find_disk(&id, scope, &roots) {
             Ok(found) => found,
             Err(e) => return error_result(call, e),
         };
@@ -261,7 +266,7 @@ pub struct PluginCheck {
     pub tools: Vec<String>,
     /// 挂上的钩子。
     pub hooks: Vec<String>,
-    timers: crate::tools::dynamic_runner::Trial,
+    timers: crate::runner::Trial,
 }
 
 impl PluginCheck {
@@ -354,7 +359,7 @@ pub async fn check_plugin_dir(ctx: &Context, dir: &std::path::Path) -> Result<Pl
         .and_then(|n| n.to_str())
         .unwrap_or_default()
         .to_string();
-    if !crate::tools::dynamic_runner::valid_disk_id(&id) {
+    if !crate::runner::valid_disk_id(&id) {
         return Err(format!(
             "插件目录名就是插件 id：{id:?} 不合法（2–32 位，小写字母开头，只含 a-z 0-9 -）"
         ));
@@ -373,13 +378,14 @@ pub async fn check_plugin_dir(ctx: &Context, dir: &std::path::Path) -> Result<Pl
     } else {
         PersistScope::Project
     };
-    let mut spec = crate::tools::dynamic_runner::load_dir(&dir, &id, scope)
-        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut spec =
+        crate::runner::load_dir(&dir, &id, scope).map_err(|e| format!("{}: {e}", dir.display()))?;
     let was_disabled = !spec.enabled;
     spec.enabled = true;
     pretend_session(ctx, &dir, scope);
     let receipt =
-        crate::tools::registry::with_exec_ctx_async(ctx.clone(), runner.reload_disk(&spec)).await;
+        dock_spine::tools::registry::with_exec_ctx_async(ctx.clone(), runner.reload_disk(&spec))
+            .await;
     let _ = std::fs::remove_file(&trust);
     let r = receipt?;
     let mut report = render_reload(&spec, &r, None);
@@ -532,7 +538,7 @@ pub(crate) fn surface_line(s: &Surface) -> String {
 /// 加载，批的就是这些；所以 reload 的键是 `cordis_plugin <id>` 再带上它们的指纹
 /// （[`DiskGrants::fingerprint`]），多挂一个钩子、多声明一个 host 就换了键、要再问。
 /// 两样都没有的就是 `cordis_plugin <id>`。停用是 `cordis_plugin disable <id>`。
-pub(crate) fn permission_request(exec: &Context, arguments: &str) -> (String, String) {
+fn permission_request(exec: &Context, arguments: &str) -> (String, String) {
     let v: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
     let id = text_arg(&v, "id")
         .or_else(|| text_arg(&v, "pluginId"))
@@ -544,7 +550,7 @@ pub(crate) fn permission_request(exec: &Context, arguments: &str) -> (String, St
         _ => format!("{PLUGIN} {id}"),
     };
     let scope = parse_scope(&v).ok().flatten();
-    let found = crate::tools::dynamic_runner::find_disk(&id, scope, &roots_for(exec)).ok();
+    let found = crate::runner::find_disk(&id, scope, &roots_for(exec)).ok();
     let mut summary = match (action, found.as_ref()) {
         (Some(Action::Disable), Some((spec, _))) => {
             format!("停用插件 {id}（{}）", spec.path.display())
@@ -565,13 +571,6 @@ pub(crate) fn permission_request(exec: &Context, arguments: &str) -> (String, St
         }
     }
     (key, summary)
-}
-
-/// 这次调用是不是要装（或重装）一个插件。停用不算：那是收回权限。
-pub(crate) fn installs(tool: &str, arguments: &str) -> bool {
-    let v: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
-    let action = parse_action(&text_arg(&v, "action").unwrap_or_default());
-    tool == PLUGIN && matches!(action, Ok(Action::Reload))
 }
 
 fn json(call: &ToolCall) -> Value {
@@ -602,7 +601,7 @@ fn inject_plugin_mentions(ctx: &Context, page: &Context, user: &str) {
     };
     let roots = roots_for(page);
     for id in mentioned_plugin_ids(user) {
-        let Ok((spec, _)) = crate::tools::dynamic_runner::find_disk(&id, None, &roots) else {
+        let Ok((spec, _)) = crate::runner::find_disk(&id, None, &roots) else {
             continue;
         };
         let running = runner
@@ -672,7 +671,7 @@ mod tests {
             ("PLUGIN_PARAMS", PLUGIN_PARAMS),
             (
                 "INLINE_TOO_LARGE",
-                crate::tools::dynamic_runner::rhai_host_inline_too_large(),
+                crate::runner::rhai_host_inline_too_large(),
             ),
         ];
         // Retired verbs. Prefixed-name matching alone would wave through a bare
@@ -710,7 +709,7 @@ mod tests {
         }
         // The bundled skill is the authoring contract (tool descriptions point
         // at it). References and examples get the same two checks.
-        let skill_files: Vec<_> = crate::tools::skills::builtin::BUILTIN_FILES
+        let skill_files: Vec<_> = dock_spine::tools::skills::builtin::BUILTIN_FILES
             .iter()
             .filter(|(rel, _)| rel.starts_with("dock-harness/"))
             .collect();

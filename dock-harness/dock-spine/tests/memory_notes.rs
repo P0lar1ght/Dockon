@@ -13,11 +13,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use cordis::Context;
+use dock_plugins::install_policies;
 use dock_spine::{
-    agent_loop, install_core, install_policies, permissions, settings, tool_memory, turn,
-    workspace_tools, AppSettings, BoxFuture, Llm, LlmOutput, LogEvent, LoopHandle, Memory,
-    PermissionMode, PromptRequest, Sampler, Sessions, StreamDelta, ToolCall, AGENT_LOOP, LLM,
-    MEMORY, SESSIONS, SETTINGS,
+    agent_loop, install_core, permissions, settings, tool_memory, turn, workspace_tools,
+    AppSettings, BoxFuture, Llm, LlmOutput, LogEvent, LoopHandle, Memory, PermissionMode,
+    PromptRequest, Sampler, Sessions, StreamDelta, ToolCall, AGENT_LOOP, LLM, MEMORY, SESSIONS,
+    SETTINGS,
 };
 
 /// 按顺序回 `steps`，用完了回一句话收尾；flush 的旁路调用（系统提示词是记忆助手）回
@@ -371,4 +372,43 @@ async fn deposits_keep_dead_ends_typed_from_flush_to_dream() {
         "{index}"
     );
     assert!(!line("**登录查询参数化**").contains("负向"), "{index}");
+}
+
+/// 记忆和工作区规约一样是整场对话的背景：新会话里排在第一条用户消息之前，
+/// 不同新会话的请求头才能逐字节相同、跨会话命中上游前缀缓存。
+#[tokio::test]
+async fn fresh_session_puts_memory_before_the_first_prompt() {
+    use dock_spine::names::SESSIONS;
+    use dock_spine::session::log::Sessions;
+    let _env = dock_base::test_env::scoped().home().set("DOCK_MEMORY", "1");
+    let root = Context::new();
+    dock_spine::install_fakes(&root).await.unwrap();
+    root.plugin(tool_memory(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    // 记忆怎么进对话是 `harness` 插件的 `memory` 部分的策略。
+    dock_plugins::install_policies(&root).await.unwrap();
+    root.plugin(dock_spine::agent_loop(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let sessions = root.require::<Sessions>(SESSIONS).unwrap();
+    dock_spine::LoopHandle::new(root.clone(), std::sync::Arc::new(dock_spine::GrokStep))
+        .run("hello")
+        .await
+        .unwrap();
+
+    let history = sessions.model_history();
+    let memory = history
+        .iter()
+        .position(|e| matches!(e, LogEvent::SystemReminder(t) if t.starts_with(dock_spine::tools::memory::MEMORY_MARKER)))
+        .expect("记忆没注入");
+    let user = history
+        .iter()
+        .position(|e| matches!(e, LogEvent::User(_)))
+        .expect("user");
+    assert!(memory < user, "{:?}", sessions.kinds());
 }

@@ -26,8 +26,8 @@ use cordis::Context;
 use rhai::{Array, Dynamic, Engine, EvalAltResult, Map};
 use url::Url;
 
-use crate::host::permissions::Permissions;
-use crate::names::PERMISSIONS;
+use dock_spine::host::permissions::Permissions;
+use dock_spine::names::PERMISSIONS;
 use dock_web::{ssrf, WebFetchParams};
 
 /// 与 `web_fetch` 的 `MAX_URL_LENGTH` 同值，安全边界，不可配。
@@ -319,7 +319,7 @@ fn dynamic_text(value: &Dynamic) -> String {
         .unwrap_or_else(|| value.to_string())
 }
 
-/// Rhai 是同步的，这里和 `host.call_tool` 用同一套桥（[`super::wait::block`]）。
+/// Rhai 是同步的，这里和 `host.call_tool` 用同一套桥（[`dock_spine::host::hook_wait::block`]）。
 ///
 /// 确认框弹在哪一页见 [`super::rhai_host::page_in_charge`]。
 fn run_blocking(
@@ -329,9 +329,9 @@ fn run_blocking(
     params: &WebFetchParams,
     spec: RequestSpec,
 ) -> Result<Map, String> {
-    let page = super::rhai_host::page_in_charge(ctx);
+    let page = super::host_core::page_in_charge(ctx);
     // 请求自己的 `timeout_secs` 由 HTTP 客户端管；这里管「在钩子里一共等多久」和停止。
-    super::wait::block(
+    dock_spine::host::hook_wait::block(
         &page,
         "http_request",
         None,
@@ -381,7 +381,7 @@ async fn send_allowing(
     }
 
     // 与 web_fetch 一致：不自动跟重定向。SSRF 只校验初始 URL，跟跳会绕过。
-    let mut builder = crate::net::client_builder()
+    let mut builder = dock_spine::net::client_builder()
         .timeout(spec.timeout)
         .redirect(reqwest::redirect::Policy::none());
     if let Some(proxy) = params.proxy_endpoint.as_deref() {

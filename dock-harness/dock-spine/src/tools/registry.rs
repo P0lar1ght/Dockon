@@ -162,7 +162,7 @@ pub(crate) fn finish_for_test(exec: &Context, arguments: &str, result: ToolResul
 /// 插件脚本经 `host.call_tool` 发起的调用（结果给代码解析，不是给模型看）。
 const SCRIPT_CALL: &str = "rhai-";
 
-pub(crate) fn script_call_id(plugin_id: &str) -> String {
+pub fn script_call_id(plugin_id: &str) -> String {
     format!("{SCRIPT_CALL}{plugin_id}")
 }
 
@@ -170,17 +170,14 @@ pub(crate) fn from_script(call_id: &str) -> bool {
     call_id.starts_with(SCRIPT_CALL)
 }
 
-pub(crate) fn with_exec_ctx<R>(ctx: &Context, f: impl FnOnce() -> R) -> R {
+pub fn with_exec_ctx<R>(ctx: &Context, f: impl FnOnce() -> R) -> R {
     EXEC_CTX.sync_scope(ctx.clone(), f)
 }
 
 /// 异步版 [`with_exec_ctx`]。工具体本身跑在 `Tools::execute_on` 的 scope 里；
 /// 整轮（[`crate::LoopHandle`]）也挂一层，让系统提示、压缩这些轮内逻辑能拿到
 /// 当前这页。传输层测试要复现「两页各调一次」时也走这里。
-pub(crate) async fn with_exec_ctx_async<T>(
-    ctx: Context,
-    fut: impl std::future::Future<Output = T>,
-) -> T {
+pub async fn with_exec_ctx_async<T>(ctx: Context, fut: impl std::future::Future<Output = T>) -> T {
     EXEC_CTX.scope(ctx, fut).await
 }
 
@@ -1005,7 +1002,7 @@ fn finish(ctx: &Context, arguments: &str, mut result: ToolResult) -> ToolResult 
 }
 
 /// 正在跑 `tools/execute` 的这次调用的参数（JSON 文本）；不在那条链里是 `None`。
-pub(crate) fn call_arguments() -> Option<String> {
+pub fn call_arguments() -> Option<String> {
     CALL_ARGUMENTS.try_with(|a| a.clone()).ok()
 }
 
@@ -1019,6 +1016,25 @@ fn subagent_of(exec: &Context) -> Option<String> {
     exec.get::<crate::session::log::Sessions>(SESSIONS)
         .filter(|s| !s.is_main())
         .map(|s| s.identity().to_string())
+}
+
+/// `cordis_plugin` 的 `action` 是不是「装 / 重载」（含它认的别名，不分大小写）。插件工具解析
+/// `action` 也用这一份，免得两边认的别名对不上、权限门漏掉一种写法。
+pub fn is_plugin_install_action(action: &str) -> bool {
+    matches!(
+        action.trim().to_ascii_lowercase().as_str(),
+        "reload" | "load" | "enable" | "start" | "run" | "update"
+    )
+}
+
+/// 这次调用是在装 / 重载插件。装上的插件会管住之后的每一次调用，所以权限门对它单独从严
+/// （[`gate`]）。这条规则留在 spine：插件宿主那一侧放不松它。
+fn installs_plugin(tool: &str, arguments: &str) -> bool {
+    tool == crate::names::CORDIS_PLUGIN
+        && serde_json::from_str::<serde_json::Value>(arguments)
+            .ok()
+            .and_then(|v| v.get("action")?.as_str().map(is_plugin_install_action))
+            .unwrap_or(false)
 }
 
 /// 普通权限门：按这次调用实际的档位走。智能授权档先过规则和判断模型（「始终允许 /
@@ -1035,7 +1051,7 @@ async fn gate(
     let mode = perms.effective_mode(agent.as_deref());
     // 装插件：它会管住之后的每一次调用，自动批准、智能授权都不替用户点头。点过「始终允许」的
     // 同一个插件（挂的钩子、要联的网没变）照旧免问，改它的代码不用每次点。
-    if crate::tools::tool_cordis::installs(&call.name, &call.arguments) && !perms.is_always(key) {
+    if installs_plugin(&call.name, &call.arguments) && !perms.is_always(key) {
         return perms.decide_strict(key, summary, agent).await;
     }
     if mode == PermissionMode::Allow || perms.is_never(key) {
@@ -1100,13 +1116,10 @@ fn approval_timed_out(exec: &Context, call_id: &str, waited: std::time::Duration
     dock_base::types::approval_timed_out_tool_result(waited)
 }
 
-/// 权限请求的键（「始终允许 / 始终拒绝」按它记）和给用户看的摘要。大多数工具
-/// 按工具名记；`cordis_plugin` 按插件记——迭代同一个插件不用每次点，换一个插件
-/// 还会再问，摘要里列着它挂的钩子和声明的 HTTP host。
+/// 没有自己定权限请求（[`Tools::register_with_permission`]）的工具：权限键（「始终允许 /
+/// 始终拒绝」按它记）和给用户看的摘要。大多数按工具名记；带条件命令的 `scheduler_create`
+/// 另有键。`cordis_plugin` 按插件记的那套在 crate `dock-plugins` 里，经 `register_with_permission` 给。
 fn permission_request(exec: &Context, name: &str, arguments: &str) -> (String, String) {
-    if name == crate::tools::tool_cordis::PLUGIN {
-        return crate::tools::tool_cordis::permission_request(exec, arguments);
-    }
     if name == "scheduler_create" {
         if let Some(asked) =
             scheduler_watch_request(arguments).or_else(|| scheduler_files_request(exec, arguments))

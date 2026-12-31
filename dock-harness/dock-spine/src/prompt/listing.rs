@@ -54,7 +54,7 @@ pub(crate) fn budget_chars(window_tokens: u64) -> usize {
 ///
 /// Fails open on both: no `"sessions"` counts as main, and no `"tools"` (unit
 /// tests, bare harnesses) counts as visible.
-pub(crate) fn wants_listing(exec: &Context, loader: &str) -> bool {
+pub fn wants_listing(exec: &Context, loader: &str) -> bool {
     let wanted = exec.get::<Sessions>(SESSIONS).is_none_or(|s| s.is_main())
         || exec
             .get::<AgentPresets>(AGENT_PRESETS)

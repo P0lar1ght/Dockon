@@ -4,7 +4,7 @@
 //! setup 脚本设环境变量（`cargo test` 跑单测时同样受益）。
 
 /// [`dock_base::http::client_builder`]；spine 单测里加 `no_proxy()`。
-pub(crate) fn client_builder() -> reqwest::ClientBuilder {
+pub fn client_builder() -> reqwest::ClientBuilder {
     let builder = dock_base::http::client_builder();
     if cfg!(test) {
         builder.no_proxy()

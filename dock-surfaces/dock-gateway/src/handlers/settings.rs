@@ -8,9 +8,10 @@ use serde_json::{json, Value};
 
 use dock_base::config::{self, edit};
 use dock_base::cua::Perms;
+use dock_plugins::{DynamicRunner, PersistScope};
 use dock_spine::{
-    AppSettings, Browser, BrowserState, Computer, ComputerState, CuaAction, DynamicRunner, Mcp,
-    Memory, PersistScope, BROWSER, COMPUTER, DYNAMIC_CORDIS_RUNNER, MCP, MEMORY, SETTINGS,
+    AppSettings, Browser, BrowserState, Computer, ComputerState, CuaAction, Mcp, Memory, BROWSER,
+    COMPUTER, DYNAMIC_CORDIS_RUNNER, MCP, MEMORY, SETTINGS,
 };
 
 use crate::devices;
@@ -927,14 +928,14 @@ fn known_projects(gateway: &GatewayHandle) -> Vec<std::path::PathBuf> {
 /// Dock 的默认行为（`harness`，docs/HARNESS-POLICY.md）：能看、能启停、能复制到用户级去改，不能删。
 fn plugin_roots_all(gateway: &GatewayHandle) -> Vec<(PersistScope, std::path::PathBuf)> {
     let mut roots = vec![
-        (PersistScope::User, dock_spine::bundled_root()),
+        (PersistScope::User, dock_plugins::bundled_root()),
         (
             PersistScope::User,
-            dock_spine::persist_root(PersistScope::User),
+            dock_plugins::persist_root(PersistScope::User),
         ),
     ];
     for project in known_projects(gateway) {
-        roots.push((PersistScope::Project, dock_spine::project_root(&project)));
+        roots.push((PersistScope::Project, dock_plugins::project_root(&project)));
     }
     roots
 }
@@ -971,7 +972,7 @@ pub fn plugin_list(gateway: &GatewayHandle) -> Result<Value, RpcError> {
         .disk_plugins_in(&roots)
         .into_iter()
         .map(|p| {
-            let scope = if dock_spine::is_bundled_dir(&p.path) {
+            let scope = if dock_plugins::is_bundled_dir(&p.path) {
                 "bundled"
             } else {
                 scope_name(p.scope)
@@ -983,7 +984,7 @@ pub fn plugin_list(gateway: &GatewayHandle) -> Result<Value, RpcError> {
                 .filter(|_| p.scope == PersistScope::Project)
                 .map(|d| d.display().to_string());
             json!({
-                "policy": dock_spine::is_bundled_id(&p.id),
+                "policy": dock_plugins::is_bundled_id(&p.id),
                 "id": p.id,
                 "name": p.name,
                 "purpose": p.purpose,
@@ -1008,8 +1009,8 @@ pub fn plugin_list(gateway: &GatewayHandle) -> Result<Value, RpcError> {
         .collect();
     Ok(json!({
         "disk": disk,
-        "userRoot": dock_spine::persist_root(PersistScope::User).display().to_string(),
-        "bundledRoot": dock_spine::bundled_root().display().to_string(),
+        "userRoot": dock_plugins::persist_root(PersistScope::User).display().to_string(),
+        "bundledRoot": dock_plugins::bundled_root().display().to_string(),
         "projects": projects.iter().map(|p| p.display().to_string()).collect::<Vec<_>>()
     }))
 }

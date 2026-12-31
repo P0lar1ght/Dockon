@@ -1,12 +1,15 @@
 use cordis::Context;
 use dock_base::acp::PermissionOptionKind;
+use dock_plugins::{
+    dynamic_runner, tool_cordis, DynEcho, DynamicRunner, PersistScope, PluginOrigin, PluginSel,
+    RunMode, SourceInput, DYN_ECHO, DYN_ECHO_TOOL,
+};
 use dock_spine::{
-    agent_loop, agent_presets, dynamic_runner, llm, permissions, settings, slash, tool_cordis,
-    tool_todo, tools, tui_slots, AgentPresets, DynEcho, DynamicRunner, LlmConfig, LlmMode,
-    LogEvent, LoopHandle, PermissionMode, Permissions, PersistScope, PluginOrigin, PluginSel,
-    PreStep, RhaiBag, RunMode, Sessions, Slash, SourceInput, ToolCall, Tools, TurnOutcome,
-    AGENT_LOOP, AGENT_PRESETS, DEFAULT_PRESET_ID, DYNAMIC_CORDIS_RUNNER, DYN_ECHO, DYN_ECHO_TOOL,
-    PERMISSIONS, PRE_STEP, SESSIONS, SETTINGS, SLASH, TOOLS, TUI_SLOTS,
+    agent_loop, agent_presets, llm, permissions, settings, slash, tool_todo, tools, tui_slots,
+    AgentPresets, LlmConfig, LlmMode, LogEvent, LoopHandle, PermissionMode, Permissions, PluginBag,
+    PreStep, Sessions, Slash, ToolCall, Tools, TurnOutcome, AGENT_LOOP, AGENT_PRESETS,
+    DEFAULT_PRESET_ID, DYNAMIC_CORDIS_RUNNER, PERMISSIONS, PRE_STEP, SESSIONS, SETTINGS, SLASH,
+    TOOLS, TUI_SLOTS,
 };
 use serde_json::json;
 
@@ -345,6 +348,8 @@ async fn inspect_overview_plugin_and_sections() {
         "tools/pre-execute",
         "tools/execute",
         "llm/stream",
+        "agent/request-error",
+        "session/spawn",
     ] {
         assert!(events.contains(hook), "{hook}: {events}");
     }
@@ -797,14 +802,14 @@ async fn reload_rejects_a_source_symlinked_out_of_the_plugin_directory() {
 #[tokio::test]
 async fn rhai_run_registers_tool_provide_and_slot_then_stop_unregisters() {
     let root = boot().await;
-    assert!(root.get::<RhaiBag>("dynMemo").is_none());
+    assert!(root.get::<PluginBag>("dynMemo").is_none());
     let ran = load_plugin(&root, "memo", RHAI_MEMO).await;
     // 回执把这一版登记的东西列全：模型下一步该试调哪颗，不用再去猜。
     assert!(
         ran.contains("登记：工具 memo_get；面板 memo、later；服务 dynMemo、dynMemoLimit；设置卡"),
         "{ran}"
     );
-    let bag = root.get::<RhaiBag>("dynMemo").expect("provide dynMemo");
+    let bag = root.get::<PluginBag>("dynMemo").expect("provide dynMemo");
     assert_eq!(bag.get()["text"], "hi");
     assert_eq!(exec(&root, "memo_get", "{}").await, "memo-ok");
 
@@ -876,7 +881,7 @@ async fn rhai_run_registers_tool_provide_and_slot_then_stop_unregisters() {
         settings.list(),
         vec![("memo".to_string(), "便签".to_string())]
     );
-    let bag = root.require::<RhaiBag>("dynMemoLimit").unwrap().get();
+    let bag = root.require::<PluginBag>("dynMemoLimit").unwrap().get();
     assert_eq!(bag["limit"], serde_json::json!(10), "{bag}");
     assert!(bag.get("none").is_none_or(|v| v.is_null()), "{bag}");
 
@@ -905,7 +910,7 @@ async fn rhai_run_registers_tool_provide_and_slot_then_stop_unregisters() {
     );
     assert!(views.names().is_empty(), "包停了卡片视图要跟着走");
     assert!(settings.list().is_empty(), "包停了设置卡要跟着走");
-    assert!(root.get::<RhaiBag>("dynMemo").is_none());
+    assert!(root.get::<PluginBag>("dynMemo").is_none());
     let names: Vec<_> = tools_of(&root)
         .specs()
         .into_iter()
@@ -1451,7 +1456,7 @@ async fn rhai_apply_throw_rolls_back_register_tool_and_provide() {
     let names = extra_names(&root);
     assert!(!names.iter().any(|n| n == "orb_list"), "{names:?}");
     assert!(!names.iter().any(|n| n == "orb_list_get"), "{names:?}");
-    assert!(root.get::<RhaiBag>("dynOrphan").is_none());
+    assert!(root.get::<PluginBag>("dynOrphan").is_none());
     let slash = root.require::<Slash>(SLASH).unwrap();
     assert!(
         !slash.list().iter().any(|e| e.command == "agents"),
@@ -1482,7 +1487,7 @@ async fn update_replaces_entire_fiber_not_overlay() {
     let root = boot().await;
     load_plugin(&root, "aagt", RHAI_TWO_TOOLS).await;
     assert!(extra_names(&root).iter().any(|n| n == "aagt_list"));
-    assert!(root.get::<RhaiBag>("dynAgentList").is_some());
+    assert!(root.get::<PluginBag>("dynAgentList").is_some());
 
     write_plugin(&root, "aagt", &[("source.rhai", RHAI_SLASH_ONLY)]);
     let updated = reload(&root, "aagt").await;
@@ -1490,7 +1495,7 @@ async fn update_replaces_entire_fiber_not_overlay() {
     let names = extra_names(&root);
     assert!(!names.iter().any(|n| n == "aagt_list"), "{names:?}");
     assert!(!names.iter().any(|n| n == "aagt_list_get"), "{names:?}");
-    assert!(root.get::<RhaiBag>("dynAgentList").is_none());
+    assert!(root.get::<PluginBag>("dynAgentList").is_none());
     let slash = root.require::<Slash>(SLASH).unwrap();
     assert!(
         slash.list().iter().any(|e| e.command == "agls"),
@@ -3609,7 +3614,7 @@ async fn the_manual_app_skeleton_works_as_shipped() {
     macro_rules! file {
         ($name:literal) => {
             include_str!(concat!(
-                "../src/tools/skills/builtin/dock-harness/examples/plugins/app/",
+                "../../dock-spine/src/tools/skills/builtin/dock-harness/examples/plugins/app/",
                 $name
             ))
         };
@@ -3812,7 +3817,7 @@ async fn an_app_validates_its_functions_and_leaves_with_the_plugin() {
 async fn bundled_skill_examples_define_run_and_work() {
     const DIR: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/src/tools/skills/builtin/dock-harness/examples/plugins/"
+        "/../dock-spine/src/tools/skills/builtin/dock-harness/examples/plugins/"
     );
     let read = |name: &str| std::fs::read_to_string(format!("{DIR}{name}")).unwrap();
     let home = tempfile::tempdir().unwrap();
@@ -4132,7 +4137,7 @@ async fn disk_rhai_result_hook_works_in_the_full_app_tree() {
     // 结束时把变量还原，避免下一个用例还指着已经删掉的临时目录。
     let _env = dock_base::test_env::scoped().home();
     let root = Context::new();
-    dock_spine::install_app(&root).await.unwrap();
+    dock_plugins::install_app(&root).await.unwrap();
     root.get::<dock_spine::AppSettings>(SETTINGS)
         .unwrap()
         .set_permission_mode(PermissionMode::Allow);
@@ -5227,8 +5232,8 @@ async fn checking_a_plugin_leaves_its_saved_data_alone() {
     };
     assert_eq!(saved(), r#"{"n":1}"#);
     let offline = Context::new();
-    dock_spine::install_offline(&offline).await.unwrap();
-    let checked = dock_spine::check_plugin_dir(&offline, &plugins_root(&root).join("counter"))
+    dock_plugins::install_offline(&offline).await.unwrap();
+    let checked = dock_plugins::check_plugin_dir(&offline, &plugins_root(&root).join("counter"))
         .await
         .unwrap();
     assert!(checked.ok, "{}", checked.report);
@@ -5245,8 +5250,9 @@ async fn checking_a_plugin_leaves_its_saved_data_alone() {
 /// 超长行、不是 UTF-8 的字节、换了新文件、文件名里有空格和引号都过得去；文件不在会说出来。
 #[tokio::test(flavor = "multi_thread")]
 async fn the_manual_log_reader_works_as_shipped() {
-    let manual =
-        include_str!("../src/tools/skills/builtin/dock-harness/references/plugins/host-api.md");
+    let manual = include_str!(
+        "../../dock-spine/src/tools/skills/builtin/dock-harness/references/plugins/host-api.md"
+    );
     let block = |has: &str| {
         manual
             .split("```rhai\n")
@@ -5567,7 +5573,7 @@ async fn prompt_and_stop_hooks_shape_the_turn() {
 
 fn skill_example(name: &str) -> String {
     std::fs::read_to_string(format!(
-        "{}/src/tools/skills/builtin/dock-harness/examples/plugins/{name}",
+        "{}/../dock-spine/src/tools/skills/builtin/dock-harness/examples/plugins/{name}",
         env!("CARGO_MANIFEST_DIR")
     ))
     .unwrap()
@@ -5748,7 +5754,7 @@ async fn the_bundled_harness_decides_isolation() {
     let home = tempfile::tempdir().unwrap();
     let _env = dock_base::test_env::scoped().set("DOCK_HOME", home.path());
     let root = boot().await;
-    let bundled = dock_spine::bundled_root();
+    let bundled = dock_plugins::bundled_root();
     assert!(bundled.join("harness/source.rhai").is_file());
     let runner = root
         .require::<DynamicRunner>(DYNAMIC_CORDIS_RUNNER)
@@ -5799,8 +5805,8 @@ async fn the_bundled_harness_decides_isolation() {
         "#{ inject: [], apply: |host| {} }",
     )
     .unwrap();
-    let roots = dock_spine::plugin_roots();
-    let (found, shadowed) = dock_spine::find_disk("harness", None, &roots).unwrap();
+    let roots = dock_plugins::plugin_roots();
+    let (found, shadowed) = dock_plugins::find_disk("harness", None, &roots).unwrap();
     assert_eq!(found.path, user);
     assert_eq!(shadowed.unwrap(), bundled.join("harness"));
 }
@@ -6031,7 +6037,7 @@ async fn rhai_can_replace_the_builtin_instructions_with_its_own() {
         .expect("boot pins a project");
     std::fs::write(project.join("AGENTS.md"), "先跑测试。\n").unwrap();
     // 自带的 `harness` 装上（它会排内置的规约），再装要压掉那一条的插件。
-    dock_spine::install_policies(&root).await.unwrap();
+    dock_plugins::install_policies(&root).await.unwrap();
     run_rhai(&root, "own-rules", RHAI_OWN_RULES).await;
     root.require::<LoopHandle>(AGENT_LOOP)
         .unwrap()
@@ -6130,4 +6136,93 @@ async fn rhai_step_end_replaces_the_stationary_policy() {
         !seen.iter().any(|t| t.contains("完全相同的参数")),
         "{seen:?}"
     );
+}
+
+const RHAI_DISK_REQUEST_ERROR: &str = r#"#{
+    inject: [],
+    apply: |host| {
+        host.on("agent/request-error", |e| {
+            if e.kind == "rate_limit" { #{ switch_model: "backup-model" } }
+            else if e.kind == "timeout" { "retry" }
+            else { () }
+        });
+    }
+}"#;
+
+/// `agent/request-error` 开放给插件之后：限流换模型、超时重发由脚本定；前面已经有人定了的
+/// 不再问脚本（先定的算数）。
+#[tokio::test]
+async fn a_disk_plugin_decides_how_a_failed_request_recovers() {
+    use dock_base::llm_error::LlmFailureKind;
+    use dock_base::types::{RecoveryAction, RequestError};
+    let root = boot().await;
+    let _dir = boot_disk_rhai(&root, "recover", RHAI_DISK_REQUEST_ERROR).await;
+    let fire = |kind: LlmFailureKind| {
+        let req = RequestError::new(MAIN, kind, "boom", "main-model", false, 0, vec![]);
+        let seed = req.clone();
+        root.waterfall(dock_spine::REQUEST_ERROR, req, move || seed)
+            .action
+    };
+    assert_eq!(
+        fire(LlmFailureKind::RateLimit {
+            retry_after_ms: None
+        }),
+        RecoveryAction::SwitchModelAndRetry("backup-model".into())
+    );
+    assert_eq!(fire(LlmFailureKind::Timeout), RecoveryAction::Retry);
+    assert_eq!(fire(LlmFailureKind::Auth), RecoveryAction::Unhandled);
+
+    // 像产品里一样，Dock 自带的恢复先挂（装应用时）、插件后挂：插件先表态，自带的看到已经有人管了
+    // 就不动；插件回 () 才轮到自带的。
+    let root = boot().await;
+    let _rust = root
+        .on_waterfall(dock_spine::REQUEST_ERROR, |req: RequestError, args| {
+            let mut next = args.next::<RequestError>().unwrap_or(req);
+            next.compact_and_retry();
+            next
+        })
+        .unwrap();
+    let _dir = boot_disk_rhai(&root, "recover", RHAI_DISK_REQUEST_ERROR).await;
+    let fire = |kind: LlmFailureKind| {
+        let req = RequestError::new(MAIN, kind, "boom", "main-model", false, 0, vec![]);
+        let seed = req.clone();
+        root.waterfall(dock_spine::REQUEST_ERROR, req, move || seed)
+            .action
+    };
+    assert_eq!(
+        fire(LlmFailureKind::RateLimit {
+            retry_after_ms: None
+        }),
+        RecoveryAction::SwitchModelAndRetry("backup-model".into())
+    );
+    assert_eq!(fire(LlmFailureKind::Auth), RecoveryAction::CompactAndRetry);
+}
+
+/// 模型偶尔不给参数：收一个参数的 `|args|` 工具照样跑，拿到的是空 map（同网页调的函数），不该报
+/// 「找不到函数」；不收参数的 `||` 工具也照样跑。参数非空却不是 JSON（输出截断了）时 `|args|`
+/// 工具不执行——拿空 map 跑，有副作用的工具会做出不是模型本意的事。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_gets_an_empty_map_when_the_model_sends_no_usable_arguments() {
+    let root = boot().await;
+    let src = r#"#{ inject: ["tools"], apply: |host| {
+    host.register_tool(#{ name: "takes_args", execute: |args| `keys=${args.keys().len()}` });
+    host.register_tool(#{ name: "takes_none", execute: || "ok" });
+} }"#;
+    load_plugin(&root, "argless", src).await;
+    for raw in ["", "   ", "null", "{}"] {
+        let out = exec(&root, "takes_args", raw).await;
+        assert_eq!(out, "keys=0", "参数 {raw:?}：{out}");
+        let out = exec(&root, "takes_none", raw).await;
+        assert_eq!(out, "ok", "参数 {raw:?}：{out}");
+    }
+    assert_eq!(exec(&root, "takes_args", r#"{"a":1}"#).await, "keys=1");
+    assert_eq!(exec(&root, "takes_none", r#"{"path":"#).await, "ok");
+    for truncated in [r#"{"path":"#, "not json"] {
+        let probe = format!("{truncated} ");
+        let out = exec(&root, "takes_args", &probe).await;
+        assert!(
+            out.starts_with("Error: 参数不是合法的 JSON") && out.contains("没有执行"),
+            "{truncated:?}：{out}"
+        );
+    }
 }

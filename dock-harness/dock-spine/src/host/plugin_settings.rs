@@ -242,7 +242,7 @@ impl PluginSettings {
 }
 
 /// 把插件的一个开关写成关。插件还没登记设置卡时用（升级搬旧设置），所以不按 schema 校验。
-pub(crate) fn turn_off(plugin_id: &str, key: &str) -> std::io::Result<()> {
+pub fn turn_off(plugin_id: &str, key: &str) -> std::io::Result<()> {
     let settings = PluginSettings::at(dock_base::config::dock_home().join(FILE));
     let mut values = settings.stored(plugin_id);
     values.insert(key.to_string(), json!(false));

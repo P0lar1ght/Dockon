@@ -1308,6 +1308,7 @@ dependencies = [
  "dock-gateway",
  "dock-mcp-apps",
  "dock-orchestrator",
+ "dock-plugins",
  "dock-spine",
  "dock-tui",
  "semver",
@@ -1330,6 +1331,7 @@ dependencies = [
  "dock-base",
  "dock-browser",
  "dock-memory",
+ "dock-plugins",
  "dock-scripting",
  "dock-spine",
  "futures-util",
@@ -1481,11 +1483,40 @@ name = "dock-orchestrator"
 version = "0.4.0"
 dependencies = [
  "cordis",
+ "dock-plugins",
  "dock-spine",
  "indexmap",
- "rhai",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "dock-plugins"
+version = "0.4.0"
+dependencies = [
+ "base64 0.22.1",
+ "cordis",
+ "dock-base",
+ "dock-llm",
+ "dock-spine",
+ "dock-web",
+ "hmac",
+ "indexmap",
+ "percent-encoding",
+ "rand 0.9.5",
+ "regex",
+ "reqwest 0.12.28",
+ "rhai",
+ "rhai-rand",
+ "rhai-url",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "toml",
+ "toml_edit",
+ "url",
 ]
 
 [[package]]
@@ -1543,7 +1574,9 @@ dependencies = [
  "dock-lsp",
  "dock-mcp",
  "dock-memory",
+ "dock-plugins",
  "dock-sandbox",
+ "dock-spine",
  "dock-triggers",
  "dock-web",
  "dock-workflow",
@@ -1634,6 +1667,7 @@ dependencies = [
  "dock-base",
  "dock-markdown",
  "dock-memory",
+ "dock-plugins",
  "dock-spine",
  "nucleo",
  "pretty_assertions",

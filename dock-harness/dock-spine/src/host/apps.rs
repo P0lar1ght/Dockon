@@ -24,7 +24,7 @@ pub const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
 /// 一次调用的参数、结果各最大多少（JSON 文本）。脚本引擎里一个值的文字总量也是这个数。
 pub const MAX_CALL_BYTES: usize = 1024 * 1024;
-pub(crate) const TOO_LARGE: &str = "结果超过 1 MB：分几次取";
+pub const TOO_LARGE: &str = "结果超过 1 MB：分几次取";
 /// 一条推送最大多少（JSON 文本）。
 pub const MAX_EVENT_BYTES: usize = 64 * 1024;
 

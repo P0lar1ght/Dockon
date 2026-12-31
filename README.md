@@ -102,7 +102,7 @@
 - `system-prompt/assemble`：追加一段系统提示，不是整份替换
 - `host.card` / `host.every`：一轮下面挂卡片；定时检查外部状态并叫醒 agent
 
-另外可以登记工具、斜杠、面板、状态项、设置卡。不知道从哪下手就 `/dock 写个插件：…`：内置技能 `dock-harness` 会先问清楚、起草给你看、用 `dock check` 离线检查过再装。目录是项目 `.dock/plugins/<id>/`（覆盖用户级 `~/.dock/plugins/<id>/`），`cordis_plugin reload` 热装；新版跑不起来时上一版照跑。写法见技能 `cordis-plugin-development`。
+另外可以登记工具、斜杠、面板、状态项、设置卡。不知道从哪下手就 `/dock 写个插件：…`：内置技能 `dock-harness` 会先问清楚、起草给你看、用 `dock check` 离线检查过再装。目录是项目 `.dock/plugins/<id>/`（覆盖用户级 `~/.dock/plugins/<id>/`），`cordis_plugin reload` 热装；新版跑不起来时上一版照跑。写法见内置技能 `dock-harness` 的 `references/plugins.md`。
 
 界面边界：视图树（面板、工具卡、状态项、设置卡）TUI 和桌面端都会画；**网页界面**（[Dock App](docs/DOCK-APP.md)，插件自带网页）只在桌面端，终端显示一段文字。
 

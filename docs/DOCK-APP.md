@@ -160,7 +160,7 @@ Mac                                        远程机器
 
 ## 代码在哪
 
-- 脚本侧 `dock-spine/src/host/apps.rs`（文件、调用）、`tools/dynamic_runner/rhai_host/app.rs`（`host.*`）。
+- 脚本侧 `dock-spine/src/host/apps.rs`（文件、调用）、`dock-plugins/src/runner/rhai_host/app.rs`（`host.*`）。
 - 网关 `dock-gateway/src/handlers/app.rs`；桌面端 `dock-gui/src/features/plugins/`（`AppPage` 画、`appSite` 取文件、
   `bridge` 是 `window.dock`，`SurfaceBody` 是右侧面板和插件页共用的正文）；外壳 `dock-gui/src-tauri/src/dock_app.rs`（`dockapp://`）。
 - 示例：`examples/plugins/deploy-board`（最小的一个）、`examples/plugins/trajectory`（图表、长列表、实时）；给模型看的写法 `dock-harness` 技能的 `references/plugins/app.md`。

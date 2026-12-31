@@ -5,45 +5,45 @@ use std::path::PathBuf;
 
 use cordis::Context;
 
-use crate::agent::agents::Agents;
-use crate::agent::presets::AgentPresets;
-use crate::agent::runtime::LoopHandle;
-use crate::agent::turn::TurnControl;
-use crate::host::permissions::Permissions;
-use crate::host::settings::AppSettings;
-use crate::host::slash::Slash;
-use crate::host::status_items::StatusItems;
-use crate::host::tui_slots::TuiSlots;
-use crate::llm::compact::Compact;
-use crate::llm::sampler::Llm;
-use crate::names::{
-    AGENTS, AGENT_LOOP, AGENT_PRESETS, ASK, BROWSER, COMPACT, COMPUTER, CONTEXT, CRON,
-    DYNAMIC_CORDIS_RUNNER, GOAL, JOBS, LLM, LSP, MCP, MEMORY, PAGE, PERMISSIONS, RHAI_BAGS, ROSTER,
-    SESSIONS, SETTINGS, SKILLS, SLASH, STATUS_ITEMS, SUBAGENTS, SYSTEM_PROMPT, TODOS, TOOLS,
-    TUI_SLOTS, TURN, WORKFLOWS,
-};
-use crate::prompt::assemble::SystemPrompt;
-use crate::prompt::context_book::ContextBook;
-use crate::session::log::Sessions;
-use crate::session::roster::Roster;
-use crate::tools::ask_user::Ask;
-use crate::tools::browser::Browser;
-use crate::tools::computer::Computer;
-use crate::tools::cron::Cron;
-use crate::tools::dynamic_runner::{
-    builtins_lines, find_disk, DiskPluginView, DynamicRunner, Fault, PersistScope, RhaiBags,
+use crate::runner::{
+    builtins_lines, find_disk, DiskPluginView, DynamicRunner, Fault, PersistScope, PluginBags,
     PERSIST_SESSION,
 };
-use crate::tools::goal::Goal;
-use crate::tools::jobs::Jobs;
-use crate::tools::lsp::LspHub;
-use crate::tools::mcp::Mcp;
-use crate::tools::memory::Memory;
-use crate::tools::registry::Tools;
-use crate::tools::skills::Skills;
-use crate::tools::task::Subagents;
-use crate::tools::todo_write::Todos;
-use crate::tools::workflow::Workflows;
+use dock_spine::agent::agents::Agents;
+use dock_spine::agent::presets::AgentPresets;
+use dock_spine::agent::runtime::LoopHandle;
+use dock_spine::agent::turn::TurnControl;
+use dock_spine::host::permissions::Permissions;
+use dock_spine::host::settings::AppSettings;
+use dock_spine::host::slash::Slash;
+use dock_spine::host::status_items::StatusItems;
+use dock_spine::host::tui_slots::TuiSlots;
+use dock_spine::llm::compact::Compact;
+use dock_spine::llm::sampler::Llm;
+use dock_spine::names::{
+    AGENTS, AGENT_LOOP, AGENT_PRESETS, ASK, BROWSER, COMPACT, COMPUTER, CONTEXT, CRON,
+    DYNAMIC_CORDIS_RUNNER, GOAL, JOBS, LLM, LSP, MCP, MEMORY, PAGE, PERMISSIONS, PLUGIN_BAGS,
+    ROSTER, SESSIONS, SETTINGS, SKILLS, SLASH, STATUS_ITEMS, SUBAGENTS, SYSTEM_PROMPT, TODOS,
+    TOOLS, TUI_SLOTS, TURN, WORKFLOWS,
+};
+use dock_spine::prompt::assemble::SystemPrompt;
+use dock_spine::prompt::context_book::ContextBook;
+use dock_spine::session::log::Sessions;
+use dock_spine::session::roster::Roster;
+use dock_spine::tools::ask_user::Ask;
+use dock_spine::tools::browser::Browser;
+use dock_spine::tools::computer::Computer;
+use dock_spine::tools::cron::Cron;
+use dock_spine::tools::goal::Goal;
+use dock_spine::tools::jobs::Jobs;
+use dock_spine::tools::lsp::LspHub;
+use dock_spine::tools::mcp::Mcp;
+use dock_spine::tools::memory::Memory;
+use dock_spine::tools::registry::Tools;
+use dock_spine::tools::skills::Skills;
+use dock_spine::tools::task::Subagents;
+use dock_spine::tools::todo_write::Todos;
+use dock_spine::tools::workflow::Workflows;
 
 pub fn render_inspect(
     ctx: &Context,
@@ -58,9 +58,7 @@ pub fn render_inspect(
         "tools" => section("tools", describe_tools(tools)),
         "builtins" => section("builtins", {
             let mut lines = builtins_lines();
-            lines.extend(crate::tools::dynamic_runner::extend::extension_builtins(
-                ctx,
-            ));
+            lines.extend(crate::runner::extend::extension_builtins(ctx));
             lines
         }),
         "events" => section("events", describe_events()),
@@ -164,7 +162,7 @@ fn fault_line(f: &Fault) -> String {
 }
 
 /// 这颗插件的面板正文、状态项此刻是什么。
-fn on_screen(exec: &Context, surface: &crate::tools::dynamic_runner::Surface) -> Vec<String> {
+fn on_screen(exec: &Context, surface: &crate::runner::Surface) -> Vec<String> {
     const PANEL_LINES: usize = 15;
     let mut lines = Vec::new();
     if let Some(slots) = exec.get::<TuiSlots>(TUI_SLOTS) {
@@ -201,7 +199,7 @@ fn on_screen(exec: &Context, surface: &crate::tools::dynamic_runner::Surface) ->
 }
 
 /// 插件此刻的样子：面板、状态项写着什么，最近的日志。
-fn shown_now(exec: &Context, surface: &crate::tools::dynamic_runner::Surface) -> Vec<String> {
+fn shown_now(exec: &Context, surface: &crate::runner::Surface) -> Vec<String> {
     let mut lines = on_screen(exec, surface);
     if !surface.log.is_empty() {
         lines.push("log (host.log / print, latest last):".into());
@@ -247,7 +245,7 @@ pub fn render_plugin(
     if !spec.purpose.is_empty() {
         lines.push(format!("purpose: {}", spec.purpose));
     }
-    if spec.factory != crate::tools::dynamic_runner::RHAI_FACTORY {
+    if spec.factory != crate::runner::RHAI_FACTORY {
         lines.push(format!("factory: {}", spec.factory));
     }
     if let Some(path) = &spec.source_path {
@@ -407,7 +405,7 @@ fn probe_spine(ctx: &Context) -> Vec<String> {
     push_live::<TuiSlots>(&mut lines, ctx, TUI_SLOTS);
     push_live::<AgentPresets>(&mut lines, ctx, AGENT_PRESETS);
     push_live::<Todos>(&mut lines, ctx, TODOS);
-    push_live::<crate::session::page::Page>(&mut lines, ctx, PAGE);
+    push_live::<dock_spine::session::page::Page>(&mut lines, ctx, PAGE);
     push_live::<Ask>(&mut lines, ctx, ASK);
     push_live::<Mcp>(&mut lines, ctx, MCP);
     push_live::<Subagents>(&mut lines, ctx, SUBAGENTS);
@@ -422,8 +420,12 @@ fn probe_spine(ctx: &Context) -> Vec<String> {
     push_live::<Compact>(&mut lines, ctx, COMPACT);
     push_live::<Roster>(&mut lines, ctx, ROSTER);
     push_live::<LoopHandle>(&mut lines, ctx, AGENT_LOOP);
-    push_live::<RhaiBags>(&mut lines, ctx, RHAI_BAGS);
-    push_live::<crate::host::turn_cards::TurnCards>(&mut lines, ctx, crate::names::TURN_CARDS);
+    push_live::<PluginBags>(&mut lines, ctx, PLUGIN_BAGS);
+    push_live::<dock_spine::host::turn_cards::TurnCards>(
+        &mut lines,
+        ctx,
+        dock_spine::names::TURN_CARDS,
+    );
     lines
 }
 
@@ -444,19 +446,12 @@ fn describe_tools(tools: &Tools) -> Vec<String> {
 }
 
 fn describe_events() -> Vec<String> {
-    vec![
-        "host.on(name, |payload| { ... }) — a throw or a non-matching return counts as no opinion; the chain always continues.".into(),
-        "- session/event (observe) — line: user\\t… / assistant\\t… / tool\\tname / reminder\\t…; runs after append, in order".into(),
-        "- agent/step-start — #{ step, identity, main }; return a string to inject a <system-reminder> before this sample, #{ context: [#{ id, place: \"preamble\"|\"tail\", order, body, refresh: \"every\"|\"changed\"|\"replace\"|\"once\", marker }], suppress: [id] }, or ()".into(),
-        "- agent/step-end — #{ step, identity, main, kind: \"tools\"|\"empty\", tools, empty_streak, repeat_run, repeat_tool, repeat_class: \"tight\"|\"normal\"|\"noop\" }; after a step's tool results (or an empty sample): return a string to remind before the next sample, #{ context: [item], stop: reason | #{ reason, id, order }, suppress: [id] } (Dock's own: loop.empty, loop.stationary), or ()".into(),
-        "- agent/turn-end — #{ text, rounds, ended_with_text, queued_followups, identity, main }; return a string to keep working, #{ keep_working: reason | #{ reason, only_tools, order, id }, suppress: [id] }, or ()".into(),
-        "- agent/pre-step — #{ user, identity, main }; return #{ deny: \"reason\" } to refuse the turn".into(),
-        "- system-prompt/assemble — #{ tools }; return a string to add one section, or #{ sections: [#{ id, order, body }], base, replace, suppress: [id] }".into(),
-        "- tools/pre-execute — #{ called, name, arguments, identity, main }; return #{ deny: \"…\" } or #{ rewrite: #{ name, arguments } } (rewritten calls pass the permission gate again)".into(),
-        "- tools/execute — #{ name, call_id, content, is_error }; return a string to replace the content".into(),
-        "- llm/stream — #{ text, tool_calls }; return a string to replace the assistant text".into(),
-        "- session/spawn — #{ kind: subagent|independent, parent, identity, agent, context: fork|empty, read_only, cwd, git, isolate, reminder }; return #{ isolate, reminder } to decide whether the new agent gets its own git worktree and what to remind it of".into(),
-    ]
+    let mut lines = vec![
+        "host.on(name, |payload| { ... }) — () = no opinion; a throw or a wrong shape counts as no opinion (except tools/pre-execute: a broken guard asks the user); the chain always continues.".to_string(),
+    ];
+    lines.extend(crate::runner::observer_lines());
+    lines.extend(crate::runner::control::describe_lines());
+    lines
 }
 
 fn describe_slots(ctx: &Context) -> Vec<String> {

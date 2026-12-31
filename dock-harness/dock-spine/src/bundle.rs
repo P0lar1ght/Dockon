@@ -10,7 +10,7 @@ use crate::host::hooks_bridge::{hooks_bridge, hooks_command};
 use crate::host::mcp_app_context::mcp_app_context;
 use crate::host::mcp_app_views::mcp_app_views;
 use crate::host::permissions::permissions;
-use crate::host::plugin_settings::{plugin_settings, PluginSettings};
+use crate::host::plugin_settings::plugin_settings;
 use crate::host::sandbox::sandbox;
 use crate::host::settings::settings;
 use crate::host::settings_commands::settings_commands;
@@ -23,7 +23,6 @@ use crate::host::turn_changes::turn_changes;
 use crate::host::user_edits::user_edits;
 use crate::llm::compact::{compact, compact_command};
 use crate::llm::sampler::{llm, LlmConfig, LlmMode};
-use crate::names::{DYNAMIC_CORDIS_RUNNER, PLUGIN_SETTINGS};
 use crate::prompt::assemble::system_prompt;
 use crate::prompt::context_book::context;
 use crate::session::commands::session_commands;
@@ -33,7 +32,6 @@ use crate::tools::ask_user::tool_ask_user;
 use crate::tools::browser::tool_browser;
 use crate::tools::computer::tool_computer;
 use crate::tools::cron::cron;
-use crate::tools::dynamic_runner::{dynamic_runner, DynamicRunner};
 use crate::tools::goal::{goal_command, goal_service, goal_tool_registration};
 use crate::tools::jobs::{job_notify, jobs, tool_jobs};
 use crate::tools::lsp::tool_lsp;
@@ -45,7 +43,6 @@ use crate::tools::sched::{loop_command, tool_scheduler};
 use crate::tools::skills::{skills, tool_skills};
 use crate::tools::task::{tool_task, TaskConfig};
 use crate::tools::todo_write::{todo_service, todo_tool_registration};
-use crate::tools::tool_cordis::tool_cordis;
 use crate::tools::web::tool_web;
 use crate::tools::workflow::{tool_workflow, workflow_command};
 
@@ -58,8 +55,6 @@ pub async fn install_core(ctx: &Context) -> Result<()> {
         ctx.plugin(crate::host::views::views(), ())?,
         ctx.plugin(system_prompt(), ())?,
         ctx.plugin(agents(), ())?,
-        // Rhai 宿主的扩展点（spine 之外的 crate 往插件的 `host` 上加函数）。
-        ctx.plugin(crate::tools::dynamic_runner::extend::rhai_extensions(), ())?,
     ];
     for fiber in fibers {
         fiber.wait().await?;
@@ -114,11 +109,12 @@ pub async fn install_foundation(ctx: &Context) -> Result<Fiber> {
     Ok(fiber)
 }
 
-/// 离线的一棵树，给 `dock check` 这类一次性检查用：真实的工具表、预设、技能、工作流、
-/// 插件宿主都在，但**不碰外部**——不连 MCP、不拉浏览器 / 桌面控制、不装磁盘插件、
+/// 离线的一棵树，给 `dock check` 这类一次性检查用：真实的工具表、预设、技能、工作流都在，
+/// 但**不碰外部**——不连 MCP、不拉浏览器 / 桌面控制、不装磁盘插件、
 /// 不起定时任务（`"cron"` 是内存里的一份）、不跑 hooks，模型是不出网的假模型。
 /// 工具名单因此少了 MCP 的、桌面控制的（它们本来就不进预设的允许名单）。
-pub async fn install_offline(ctx: &Context) -> Result<()> {
+/// 插件宿主不在这里（crate `dock-plugins` 的 `install_offline` 在这棵树上再挂它）。
+pub async fn install_offline_services(ctx: &Context) -> Result<()> {
     install_core(ctx).await?;
     ctx.plugin(settings(), ())?.wait().await?;
     ctx.plugin(turn(), ())?.wait().await?;
@@ -154,31 +150,15 @@ pub async fn install_offline(ctx: &Context) -> Result<()> {
     ctx.plugin(tool_lsp(), ())?.wait().await?;
     ctx.plugin(tool_skills(), ())?.wait().await?;
     ctx.plugin(tool_workflow(), ())?.wait().await?;
-    ctx.plugin(dynamic_runner(), ())?.wait().await?;
-    ctx.plugin(tool_cordis(), ())?.wait().await?;
     ctx.plugin(llm(), LlmConfig::default())?.wait().await?;
     Ok(())
 }
 
-/// 装上 Dock 的默认行为：自带插件 `harness`（系统提示、规约、记忆、目录、名册、循环守卫、
-/// 工作区，docs/HARNESS-POLICY.md）。它要的插件设置和插件运行器没挂就先挂上。[`install_app`]
-/// 自己会装；别的树（测试、精简的 harness）要产品同款的行为就调它。
-pub async fn install_policies(ctx: &Context) -> Result<()> {
-    if ctx.get::<PluginSettings>(PLUGIN_SETTINGS).is_none() {
-        ctx.plugin(plugin_settings(), ())?.wait().await?;
-    }
-    if ctx.get::<DynamicRunner>(DYNAMIC_CORDIS_RUNNER).is_none() {
-        ctx.plugin(dynamic_runner(), ())?.wait().await?;
-    }
-    if let Some(runner) = ctx.get::<DynamicRunner>(DYNAMIC_CORDIS_RUNNER) {
-        runner.boot_bundled().await;
-    }
-    Ok(())
-}
-
-/// App bundle: workspace tools + capability plugins that `register` into `"tools"`.
-/// Settings + cron are live-looked-up; the loop is not included so the harness can swap it.
-pub async fn install_app(ctx: &Context) -> Result<()> {
+/// App bundle minus the plugin host: workspace tools + capability plugins that `register`
+/// into `"tools"`. Settings + cron are live-looked-up; the loop is not included so the harness
+/// can swap it. 产品那棵树是 crate `dock-plugins` 的 `install_app`：在这上面挂插件宿主和自带
+/// 插件 `harness`（系统提示、规约、记忆、循环守卫都是它给的）。
+pub async fn install_services(ctx: &Context) -> Result<()> {
     // 工具落盘副本（`use_tool` / `grep` 的溢出、超预算 bash 的完整输出）没有
     // 自然的删除时机：写它们的那一轮结束后没人再负责。只在启动扫一次——此刻
     // 本进程一个文件都还没写，删不到正在用的；会话中途跑才有那个风险。
@@ -259,16 +239,6 @@ pub async fn install_app(ctx: &Context) -> Result<()> {
     ctx.plugin(tool_computer(), ())?.wait().await?;
     // 浏览器驾驶舱：工具在内置 MCP `browser` 里，这里只看它的状态。
     ctx.plugin(tool_browser(), ())?.wait().await?;
-    ctx.plugin(dynamic_runner(), ())?.wait().await?;
-    if let Some(runner) = ctx.get::<DynamicRunner>(DYNAMIC_CORDIS_RUNNER) {
-        // 系统提示、规约、记忆、目录、名册、循环守卫都是自带插件 `harness` 给的：
-        // 等它装好再往下走，第一轮之前一定就位。其余插件在后台装。
-        runner.boot_bundled().await;
-        tokio::spawn(async move {
-            runner.boot_disk().await;
-        });
-    }
-    ctx.plugin(tool_cordis(), ())?.wait().await?;
     ctx.plugin(llm(), LlmConfig::from_env())?.wait().await?;
     ctx.plugin(compact(), ())?.wait().await?;
     ctx.plugin(compact_command(), ())?.wait().await?;
