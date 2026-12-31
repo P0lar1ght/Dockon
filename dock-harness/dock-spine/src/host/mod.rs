@@ -16,7 +16,7 @@ pub mod apps;
 pub mod audit;
 pub mod gateway_port;
 pub mod hook_wait;
-pub mod hooks_bridge;
+pub mod hooks;
 pub mod mcp_app_context;
 pub mod mcp_app_views;
 pub mod permissions;

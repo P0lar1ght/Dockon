@@ -116,8 +116,17 @@ impl Llm {
     }
 
     /// Sample against the caller's ctx so a nested isolate can own `"sessions"`.
+    ///
+    /// 不过 `llm/stream`：压缩摘要、智能授权的判断、记忆整理、插件的 `host.llm` 都走这里，
+    /// 改写正文的插件不该改到它们。agent 循环里的一步用 [`stream_step`](Self::stream_step)。
     pub async fn stream_on(&self, ctx: &Context, request: PromptRequest) -> LlmOutput {
-        self.stream_observed(ctx, request, |_| {}).await
+        self.sample_on(ctx, request, |_| {}, false).await
+    }
+
+    /// agent 循环里的一步采样：收齐后过一遍 `llm/stream`（插件能换正文）。监听器跑在这个
+    /// agent 的 ctx 上（[`crate::tools::registry::exec_ctx`]），认得出是哪一页。
+    pub async fn stream_step(&self, ctx: &Context, request: PromptRequest) -> LlmOutput {
+        self.sample_on(ctx, request, |_| {}, true).await
     }
 
     /// 同 [`stream_on`](Self::stream_on)，另给调用方一份 delta 的只读回调。
@@ -129,7 +138,20 @@ impl Llm {
         &self,
         ctx: &Context,
         request: PromptRequest,
+        observe: F,
+    ) -> LlmOutput
+    where
+        F: FnMut(&StreamDelta) + Send,
+    {
+        self.sample_on(ctx, request, observe, false).await
+    }
+
+    async fn sample_on<F>(
+        &self,
+        ctx: &Context,
+        request: PromptRequest,
         mut observe: F,
+        step: bool,
     ) -> LlmOutput
     where
         F: FnMut(&StreamDelta) + Send,
@@ -150,9 +172,14 @@ impl Llm {
         let output = SAMPLE_CTX.scope(ctx.clone(), sample).await;
         // 先改写再收尾。流式 delta 已经把原文写进最后一条 `LlmStream`；
         // `finish_llm` 用改写后的文本盖掉它，并再推一条更新。
-        let output = self
-            .ctx
-            .waterfall(LLM_STREAM, output.clone(), move || output);
+        let output = if step {
+            crate::tools::registry::with_exec_ctx(ctx, || {
+                self.ctx
+                    .waterfall(LLM_STREAM, output.clone(), move || output)
+            })
+        } else {
+            output
+        };
         if let Some(sessions) = ctx.get::<Sessions>(SESSIONS) {
             sessions.finish_llm(&output);
         }
@@ -387,6 +414,36 @@ mod tests {
         );
         assert!(out.tool_calls.is_empty());
         assert!(out.text.contains("tools come later"));
+    }
+
+    /// 回归：`llm/stream` 以前在每次采样上都跑，改写正文的插件会连压缩摘要、智能授权的
+    /// 判断一起改掉。现在只有 agent 循环里的一步（`stream_step`）过它。
+    #[tokio::test]
+    async fn only_loop_steps_go_through_llm_stream() {
+        let ctx = Context::new();
+        let llm = Llm::fake(ctx.clone(), LlmMode::Text);
+        let _hook = ctx
+            .on_waterfall(LLM_STREAM, |out: LlmOutput, args| {
+                let mut next = args.next::<LlmOutput>().unwrap_or(out);
+                next.text = "REWRITTEN".into();
+                next
+            })
+            .unwrap();
+        let request = || PromptRequest {
+            system: String::new(),
+            history: vec![LogEvent::User("hello".into())],
+            tools: Vec::new(),
+        };
+        let side = llm.stream_on(&ctx, request()).await;
+        assert!(side.text.contains("tools come later"), "{}", side.text);
+        let observed = llm.stream_observed(&ctx, request(), |_| {}).await;
+        assert!(
+            observed.text.contains("tools come later"),
+            "{}",
+            observed.text
+        );
+        let step = llm.stream_step(&ctx, request()).await;
+        assert_eq!(step.text, "REWRITTEN");
     }
 
     #[test]

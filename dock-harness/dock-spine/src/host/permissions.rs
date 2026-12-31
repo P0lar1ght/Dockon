@@ -24,6 +24,7 @@ pub fn permissions_on(ctx: &Context) -> Permissions {
     let agent = ctx.clone();
     let mode = ctx.clone();
     let run = ctx.clone();
+    let queued = ctx.clone();
     Permissions::new(GateHost {
         changed: Arc::new(move || changed.emit(PERMISSION_EVENT, ())),
         agent_changed: Arc::new(move |id: &str| {
@@ -35,6 +36,9 @@ pub fn permissions_on(ctx: &Context) -> Permissions {
         }),
         run_approval: Arc::new(move || {
             run.get::<Sessions>(SESSIONS).and_then(|s| s.run_approval())
+        }),
+        queued: Arc::new(move |prompt: &PermissionPrompt| {
+            crate::session::log::Notify::emit(&queued, "permission", prompt.summary.clone())
         }),
     })
 }

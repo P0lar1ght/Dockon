@@ -82,7 +82,6 @@ pub use host::audit::{sandbox_flow, sandbox_http, sandbox_status, sandbox_trace}
 pub use host::gateway_port::{
     CompanionStatus, GatewayPort, GatewayRef, PairingBinding, PairingError, PairingPrompt,
 };
-pub use host::hooks_bridge::{describe as describe_hooks, hooks_bridge, hooks_command};
 pub use host::mcp_app_context::{
     mcp_app_context, page_key, record_app_context, AppContextUpdate, McpAppContext,
 };
@@ -108,8 +107,8 @@ pub use host::slash::{
 };
 pub use host::status_items::{status_items, StatusItem, StatusItems};
 pub use host::tabs::{
-    tabs, CarryBack, PageClosed, TabInfo, TabKind, TabMount, Tabs, TabsConfig, MAX_TABS,
-    PER_TAB_SERVICES,
+    announce_exit, tabs, CarryBack, PageClosed, TabInfo, TabKind, TabMount, Tabs, TabsConfig,
+    MAX_TABS, PER_TAB_SERVICES,
 };
 pub use host::tool_views::{effective_call, tool_views, ToolViewFn, ToolViewInput, ToolViews};
 pub use host::tui_slots::{tui_slots, SlotAction, SlotHandler, SlotInfo, SlotKeyResult, TuiSlots};
@@ -123,7 +122,7 @@ pub use host::turn_changes::{
 pub use host::user_edits::{record_user_edit, user_edits, UserEdits};
 pub use host::views::{views, Views};
 pub use llm::compact::{
-    compact, compact_command, estimate_text_tokens, exceeds_threshold, Compact,
+    compact, compact_command, estimate_text_tokens, exceeds_threshold, Compact, CompactFinished,
     DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT,
 };
 pub use llm::http::catalog::{fetch_models_dev, MODELS_DEV_URL};
@@ -132,18 +131,20 @@ pub use llm::http::probe::{list_upstream_models, probe_model, UpstreamModel};
 pub use llm::sampler::{llm, sampling_cancel_token, Llm, LlmConfig, LlmMode, Sampler};
 pub use names::{
     AGENTS, AGENT_LOOP, AGENT_PRESETS, APP_EVENT, APP_OPEN, ASK, ASK_EVENT, AUTH, AUTH_CHANGED,
-    BROWSER, COMPACT, COMPUTER, CONTEXT, CRON, DYNAMIC_CORDIS_RUNNER, GATEWAY, GATEWAY_PAIRING,
-    GOAL, HOST_EXTENSIONS, JOBS, JOB_CHANGED, JOB_FINISHED, JOB_REPORTED, LLM, LLM_FINISHED,
-    LLM_STREAM, LSP, MCP, MCP_APP_CONTEXT_STORE, MCP_APP_VIEWS, MCP_APP_VIEW_CALL,
-    MCP_ELICIT_EVENT, MEMORY, PAGE, PERMISSIONS, PERMISSION_EVENT, PLUGIN_BAGS, PLUGIN_SETTINGS,
-    PLUGIN_SETTINGS_CHANGED, PRE_STEP, PROMPT_ASSEMBLE, REQUEST_ERROR, ROSTER, SCHEDULE_CHANGED,
-    SESSION, SESSIONS, SESSION_CHILD_EVENT, SESSION_COMPACTION, SESSION_EVENT, SESSION_PAGE_EVENT,
-    SESSION_PORT, SESSION_RESET, SESSION_RETRY, SESSION_TOOL_INPUT, SESSION_TOOL_OUTPUT,
-    SESSION_TURN_END, SETTINGS, SKILLS, SLASH, STATUS_CHANGED, STATUS_ITEMS, STEP_END, STEP_START,
-    SUBAGENTS, SUBAGENT_CHANGED, SYSTEM_PROMPT, TABS, TABS_PAGE_CLOSED, TABS_PAGE_OPENED, TODOS,
-    TOOLS, TOOLS_EXECUTE, TOOLS_PRE_EXECUTE, TOOLS_START, TOOL_VIEWS, TOOL_VIEWS_CHANGED,
-    TUI_SLOTS, TUI_SLOTS_CHANGED, TURN, TURN_CARDS, TURN_CARDS_CHANGED, TURN_CHANGES,
-    TURN_CHANGES_CHANGED, TURN_END, USER_EDITS, VIEWS, WORKFLOWS, WORKFLOW_CHANGED,
+    BROWSER, COMPACT, COMPACT_FINISHED, COMPACT_POST, COMPACT_PRE, COMPUTER, CONTEXT, CRON,
+    DYNAMIC_CORDIS_RUNNER, GATEWAY, GATEWAY_PAIRING, GOAL, HOST_EXTENSIONS, JOBS, JOB_CHANGED,
+    JOB_FINISHED, JOB_REPORTED, LLM, LLM_FINISHED, LLM_REQUEST, LLM_STREAM, LSP, MCP,
+    MCP_APP_CONTEXT_STORE, MCP_APP_VIEWS, MCP_APP_VIEW_CALL, MCP_ELICIT_EVENT, MEMORY,
+    MODEL_SWITCH, NOTIFY, PAGE, PERMISSIONS, PERMISSION_DENIED, PERMISSION_EVENT,
+    PERMISSION_REQUEST, PLUGIN_BAGS, PLUGIN_SETTINGS, PLUGIN_SETTINGS_CHANGED, PRE_STEP,
+    PROMPT_ASSEMBLE, REQUEST_ERROR, ROSTER, SCHEDULE_CHANGED, SESSION, SESSIONS,
+    SESSION_CHILD_EVENT, SESSION_COMPACTION, SESSION_END, SESSION_EVENT, SESSION_PAGE_EVENT,
+    SESSION_PORT, SESSION_RESET, SESSION_RETRY, SESSION_START, SESSION_TOOL_INPUT,
+    SESSION_TOOL_OUTPUT, SESSION_TURN_END, SETTINGS, SKILLS, SLASH, STATUS_CHANGED, STATUS_ITEMS,
+    STEP_END, STEP_START, SUBAGENTS, SUBAGENT_CHANGED, SYSTEM_PROMPT, TABS, TABS_PAGE_CLOSED,
+    TABS_PAGE_OPENED, TODOS, TOOLS, TOOLS_EXECUTE, TOOLS_PRE_EXECUTE, TOOLS_START, TOOL_VIEWS,
+    TOOL_VIEWS_CHANGED, TUI_SLOTS, TUI_SLOTS_CHANGED, TURN, TURN_CARDS, TURN_CARDS_CHANGED,
+    TURN_CHANGES, TURN_CHANGES_CHANGED, TURN_END, USER_EDITS, VIEWS, WORKFLOWS, WORKFLOW_CHANGED,
 };
 pub use prompt::assemble::{system_prompt, PromptAssembly, PromptPart, SystemPrompt};
 pub use prompt::context_book::{context, own_sections, ContextBook};
@@ -172,9 +173,9 @@ pub use session::cwd::{
 /// 会话血缘（来源 / 主从 / 回流），见 docs/SUBAGENT-FORK.md 第 4 节。
 pub use session::lineage;
 pub use session::log::{
-    sessions, ArchivedSession, ChildLogEvent, ForkSnapshot, LlmFinished, PageLogEvent, PageRetry,
-    PageToolInput, PageToolOutput, PageTurnEnd, Place, Sampling, Sessions, Steer, TokenUsage,
-    TurnEndStatus, ROOT_IDENTITY,
+    sessions, ArchivedSession, ChildLogEvent, ForkSnapshot, LlmFinished, Notify, PageLogEvent,
+    PageRetry, PageToolInput, PageToolOutput, PageTurnEnd, PermissionDenied, Place, Sampling,
+    SessionEnded, Sessions, Steer, TokenUsage, TurnEndStatus, ROOT_IDENTITY,
 };
 pub use session::page::{page_service, page_sessions, Page};
 pub use session::persist::{

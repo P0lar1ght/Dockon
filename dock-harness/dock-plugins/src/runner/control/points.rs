@@ -2,7 +2,8 @@
 
 use dock_base::llm_error::LlmFailureKind;
 use dock_base::types::{
-    is_main_identity, ContextItem, LlmOutput, PreExecute, PreStep, RequestError, StepEnd, StepKind,
+    is_main_identity, CompactPost, CompactPre, ContextItem, LlmOutput, LlmRequest, ModelSwitch,
+    PermissionAsk, PreExecute, PreStep, RequestError, Sampling, SessionStart, StepEnd, StepKind,
     StepStart, ToolResult, TurnEnd, ORDER_STEP_END_DYNAMIC, ORDER_STEP_START_DYNAMIC,
     ORDER_TURN_END_DYNAMIC,
 };
@@ -12,7 +13,8 @@ use super::effects;
 use super::{ControlPoint, PointDoc, Who};
 use crate::runner::is_bundled_id;
 use dock_spine::names::{
-    LLM_STREAM, PRE_STEP, PROMPT_ASSEMBLE, REQUEST_ERROR, SESSION_SPAWN, STEP_END, STEP_START,
+    COMPACT_POST, COMPACT_PRE, LLM_REQUEST, LLM_STREAM, MODEL_SWITCH, PERMISSION_REQUEST, PRE_STEP,
+    PROMPT_ASSEMBLE, REQUEST_ERROR, SESSION_SPAWN, SESSION_START, STEP_END, STEP_START,
     TOOLS_EXECUTE, TOOLS_PRE_EXECUTE, TURN_END,
 };
 use dock_spine::prompt::assemble::{PromptAssembly, PromptWriter, ORDER_HOOKS};
@@ -33,6 +35,19 @@ fn parsed(raw: &str) -> Value {
     serde_json::from_str(raw).unwrap_or(Value::Null)
 }
 
+/// 效果里的 `title`：给这段会话起标题。不是字符串记一笔；别人先定了不算数。
+fn title_of(effect: &Value, who: &Who, set: impl FnOnce(&str) -> bool) {
+    match effect.get("title") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(t)) => {
+            if !t.trim().is_empty() && !set(t) {
+                who.note("标题已经被别的插件定了，这个不算数");
+            }
+        }
+        Some(_) => who.note("title 要是字符串"),
+    }
+}
+
 /// 插件自己那一条上下文 / 那一票的默认 id。
 fn plugin_item_id(who: &Who) -> String {
     format!("plugin:{}", who.plugin_id())
@@ -47,13 +62,13 @@ fn writer(who: &Who) -> PromptWriter {
 impl ControlPoint for PreStep {
     const NAME: &'static str = PRE_STEP;
     const DISK_ONLY: bool = true;
-    const EXPECTS: &'static str = "要回 { deny } 或 ()";
+    const EXPECTS: &'static str = "要回 { deny }、{ context }、{ title } 或 ()";
 
     fn doc() -> PointDoc {
         PointDoc {
             when: "用户的消息进来、这一轮第一次采样之前",
             payload: "user, identity, main",
-            returns: "`{ deny: \"理由\" }`（或只回理由字符串）拒掉这一轮",
+            returns: "`{ deny: \"理由\" }`（或只回理由字符串）拒掉这一轮；`{ context: [条目] }` 随这条消息送进去（条目同 agent/step-start；拒掉的一轮、直接跑工具的命令不落）；`{ title: \"…\" }` 给这段会话起标题（同改名：同一个钩子上先定的算数，后跑的钩子盖掉先跑的）",
         }
     }
 
@@ -61,9 +76,23 @@ impl ControlPoint for PreStep {
         json!({ "user": self.user, "identity": self.identity, "main": self.is_main_session() })
     }
 
-    fn apply(&mut self, effect: &Value, _who: &Who) -> Result<(), ()> {
-        let reason = effects::deny(effect).ok_or(())?;
-        self.deny(reason);
+    fn apply(&mut self, effect: &Value, who: &Who) -> Result<(), ()> {
+        title_of(effect, who, |t| self.set_title(t));
+        if let Some(reason) = effects::deny(effect) {
+            self.deny(reason);
+            return Ok(());
+        }
+        if effect.get("context").is_none() {
+            return if effect.get("title").is_some() {
+                Ok(())
+            } else {
+                Err(())
+            };
+        }
+        let id = plugin_item_id(who);
+        for item in effects::context_items(effect, &id, ORDER_STEP_START_DYNAMIC, who) {
+            self.put(item);
+        }
         Ok(())
     }
 }
@@ -145,6 +174,121 @@ impl ControlPoint for PromptAssembly {
     }
 }
 
+impl ControlPoint for SessionStart {
+    const NAME: &'static str = SESSION_START;
+    const DISK_ONLY: bool = false;
+    const EXPECTS: &'static str = "要回字符串、{ context, title, env } 或 ()";
+
+    fn doc() -> PointDoc {
+        PointDoc {
+            when: "一段会话第一次采样之前，只发一次（新开、恢复、清空之后、分出来；在这一步的 agent/step-start 之前）",
+            payload: "source: startup | resume | clear | fork, identity, main, session_id, preset, cwd",
+            returns: "字符串 = 插一条 <system-reminder>；`{ context: [条目], title: \"…\", env: { 名字: 值 } }`：条目同 agent/step-start；title 给这段会话起标题（同改名：同一个钩子上先定的算数，后跑的钩子盖掉先跑的）；env 是这段会话里之后每条命令都带上的环境变量（只认插件目录装的插件；清空、恢复后重来）",
+        }
+    }
+
+    fn payload(&self, _who: &Who) -> Value {
+        json!({
+            "source": self.source.as_str(),
+            "identity": self.identity,
+            "main": self.is_main_session(),
+            "session_id": self.session_id,
+            "preset": self.preset,
+            "cwd": self.cwd,
+        })
+    }
+
+    fn apply(&mut self, effect: &Value, who: &Who) -> Result<(), ()> {
+        let id = plugin_item_id(who);
+        if effect.is_string() {
+            if let Some(body) = effects::text(effect) {
+                self.put(ContextItem::tail(id, ORDER_STEP_START_DYNAMIC, body));
+            }
+            return Ok(());
+        }
+        if !effect.is_object()
+            || ["context", "title", "env"]
+                .iter()
+                .all(|k| effect.get(k).is_none())
+        {
+            return Err(());
+        }
+        for item in effects::context_items(effect, &id, ORDER_STEP_START_DYNAMIC, who) {
+            self.put(item);
+        }
+        title_of(effect, who, |t| self.set_title(t));
+        match effect.get("env") {
+            None | Some(Value::Null) => {}
+            Some(Value::Object(vars)) if who.trusted() => {
+                for (name, value) in vars {
+                    let value = match value {
+                        Value::String(v) => v.clone(),
+                        Value::Number(n) => n.to_string(),
+                        Value::Bool(b) => b.to_string(),
+                        _ => {
+                            who.note(&format!("env.{name} 要是字符串"));
+                            continue;
+                        }
+                    };
+                    if let Err(e) = self.set_env(name, &value) {
+                        who.note(&e);
+                    }
+                }
+            }
+            Some(Value::Object(_)) => {
+                who.note("env 只认插件目录装的插件，这次不算数");
+            }
+            Some(_) => who.note("env 要是 { 名字: 值 }"),
+        }
+        Ok(())
+    }
+}
+
+/// `(模型, 强度, 预设)` 给脚本看的样子。
+fn sampling_json((model, effort, preset): &Sampling) -> Value {
+    json!({ "model": model, "effort": effort, "preset": preset })
+}
+
+impl ControlPoint for ModelSwitch {
+    const NAME: &'static str = MODEL_SWITCH;
+    const DISK_ONLY: bool = false;
+    const EXPECTS: &'static str = "要回字符串、{ context } 或 ()";
+
+    fn doc() -> PointDoc {
+        PointDoc {
+            when: "这一页换了模型、推理强度或预设：下一次采样前发现，问一次（在这一步的 agent/step-start 之前；llm/request 临时换的不算）",
+            payload: "identity, main, from: { model, effort, preset }, to: { model, effort, preset }",
+            returns: "字符串 = 插一条 <system-reminder>（告诉新模型些什么）；`{ context: [条目] }`（条目同 agent/step-start）",
+        }
+    }
+
+    fn payload(&self, _who: &Who) -> Value {
+        json!({
+            "identity": self.identity,
+            "main": self.is_main_session(),
+            "from": sampling_json(&self.from),
+            "to": sampling_json(&self.to),
+        })
+    }
+
+    fn apply(&mut self, effect: &Value, who: &Who) -> Result<(), ()> {
+        let id = plugin_item_id(who);
+        if effect.is_string() {
+            if let Some(body) = effects::text(effect) {
+                self.put(ContextItem::tail(id, ORDER_STEP_START_DYNAMIC, body));
+            }
+            return Ok(());
+        }
+        if effect.get("context").is_none() {
+            return Err(());
+        }
+        for item in effects::context_items(effect, &id, ORDER_STEP_START_DYNAMIC, who) {
+            self.put(item);
+        }
+        Ok(())
+    }
+}
+
 impl ControlPoint for StepStart {
     const NAME: &'static str = STEP_START;
     const DISK_ONLY: bool = false;
@@ -183,6 +327,64 @@ impl ControlPoint for StepStart {
     }
 }
 
+impl ControlPoint for LlmRequest {
+    const NAME: &'static str = LLM_REQUEST;
+    const DISK_ONLY: bool = true;
+    const EXPECTS: &'static str = "要回 { model, effort, max_output_tokens } 或 ()";
+
+    fn doc() -> PointDoc {
+        PointDoc {
+            when: "agent 循环里每次采样之前（agent/step-start 之后、请求发出之前；出错恢复的重发、收尾记账那一步也算）",
+            payload: "step, identity, main, model, effort（不改会用的）, tools（这一次的工具名）, used_tokens, window, has_images, recovering（在出错恢复里重发）",
+            returns: "`{ model, effort, max_output_tokens }` 只改这一次采样，每一项先定的算数。model 要是模型目录里有的，没有就不算数；recovering 时换模型不算数（备用模型优先）。工具表改不了（冻结的，按步改会打掉前缀缓存）",
+        }
+    }
+
+    fn payload(&self, _who: &Who) -> Value {
+        json!({
+            "step": self.step as i64,
+            "identity": self.identity,
+            "main": self.is_main_session(),
+            "model": self.model,
+            "effort": self.effort,
+            "tools": self.tools,
+            "used_tokens": self.used_tokens as i64,
+            "window": self.window as i64,
+            "has_images": self.has_images,
+            "recovering": self.recovering,
+        })
+    }
+
+    fn apply(&mut self, effect: &Value, who: &Who) -> Result<(), ()> {
+        if !effect.is_object() {
+            return Err(());
+        }
+        let model = effects::trimmed(effect, "model");
+        let effort = effects::trimmed(effect, "effort");
+        let tokens = effect.get("max_output_tokens");
+        if model.is_none() && effort.is_none() && tokens.is_none() {
+            return Err(());
+        }
+        if let Some(model) = model {
+            if dock_base::config::lookup_model(&model).is_none() {
+                who.note(&format!("模型目录里没有 {model}，这一次照原样"));
+            } else if !self.set_model(model) {
+                who.note("出错恢复里重发，换模型不算数（备用模型优先）");
+            }
+        }
+        if let Some(effort) = effort {
+            self.set_effort(effort);
+        }
+        if let Some(tokens) = tokens {
+            match tokens.as_u64().and_then(|n| u32::try_from(n).ok()) {
+                Some(n) if n > 0 => self.set_max_output_tokens(n),
+                _ => who.note("max_output_tokens 要是正整数"),
+            }
+        }
+        Ok(())
+    }
+}
+
 impl ControlPoint for LlmOutput {
     const NAME: &'static str = LLM_STREAM;
     const DISK_ONLY: bool = true;
@@ -190,15 +392,16 @@ impl ControlPoint for LlmOutput {
 
     fn doc() -> PointDoc {
         PointDoc {
-            when: "一次采样的输出收齐之后",
-            payload: "text, tool_calls（工具名）",
+            when: "agent 循环里一次采样的输出收齐之后（压缩摘要、智能授权、记忆整理、host.llm 这些旁路采样不经过这里）",
+            payload: "text, tool_calls（工具名）, identity, main",
             returns: "字符串 = 换掉这次回答的正文",
         }
     }
 
     fn payload(&self, _who: &Who) -> Value {
         let calls: Vec<&str> = self.tool_calls.iter().map(|c| c.name.as_str()).collect();
-        json!({ "text": self.text, "tool_calls": calls })
+        let (identity, main) = exec_identity();
+        json!({ "text": self.text, "tool_calls": calls, "identity": identity, "main": main })
     }
 
     fn apply(&mut self, effect: &Value, _who: &Who) -> Result<(), ()> {
@@ -322,6 +525,56 @@ impl ControlPoint for PreExecute {
     /// 停了的一轮不该再弹确认框，这次调用也别跑。
     fn stopped(&mut self) {
         self.deny(dock_spine::host::hook_wait::STOPPED);
+    }
+}
+
+impl ControlPoint for PermissionAsk {
+    const NAME: &'static str = PERMISSION_REQUEST;
+    const DISK_ONLY: bool = true;
+    const EXPECTS: &'static str = "要回 { deny }、{ note } 或 ()";
+
+    fn doc() -> PointDoc {
+        PointDoc {
+            when: "权限门决定要问人之前（自动批准、始终允许、智能授权直接放行的到不了这里；装插件那条不经过它）",
+            payload: "name, arguments, args, key（权限键）, summary, mode: ask | smart | allow, why（为什么要问人：智能授权的理由、插件要求确认、只读场景）, unattended（定时任务、没人看着）, identity, main",
+            returns: "`{ deny: \"理由\" }`（或只回理由字符串）不问了直接拒；`{ note: \"…\" }` 在审批框里补一句。不能替用户点头：hook 只能收紧，不能放宽",
+        }
+    }
+
+    fn payload(&self, _who: &Who) -> Value {
+        json!({
+            "name": self.name,
+            "arguments": self.arguments,
+            "args": parsed(&self.arguments),
+            "key": self.key,
+            "summary": self.summary,
+            "mode": self.mode,
+            "why": self.why,
+            "unattended": self.unattended,
+            "identity": self.identity,
+            "main": self.is_main_session(),
+        })
+    }
+
+    fn apply(&mut self, effect: &Value, who: &Who) -> Result<(), ()> {
+        if let Some(reason) = effects::deny(effect) {
+            self.deny(format!("{reason}（插件 {}）", who.plugin_id()));
+            return Ok(());
+        }
+        if !effect.is_object() {
+            return Err(());
+        }
+        if effect.get("allow").is_some() {
+            who.note("permission/request 不能替用户点头，allow 不算数");
+        }
+        match effects::trimmed(effect, "note") {
+            Some(text) => {
+                self.note(format!("{text}（插件 {}）", who.plugin_id()));
+                Ok(())
+            }
+            None if effect.get("allow").is_some() => Ok(()),
+            None => Err(()),
+        }
     }
 }
 
@@ -479,6 +732,92 @@ impl ControlPoint for TurnEnd {
         }
         for pattern in effects::suppress(effect) {
             self.suppress(pattern);
+        }
+        Ok(())
+    }
+}
+
+impl ControlPoint for CompactPre {
+    const NAME: &'static str = COMPACT_PRE;
+    const DISK_ONLY: bool = true;
+    const EXPECTS: &'static str = "要回 { instructions }、{ deny } 或 ()";
+
+    fn doc() -> PointDoc {
+        PointDoc {
+            when: "压缩开始之前（手动 /compact、到门槛的自动压缩、上游报上下文超长后的恢复）",
+            payload: "trigger: manual | auto | overflow, extra（用户在 /compact 后面写的）, used_tokens, window, identity, main",
+            returns: "`{ instructions: \"…\" }` 补给写摘要的模型的说明（拼在用户写的后面）；`{ deny: \"理由\" }` 拦下：手动的报给用户，自动的这一轮不再自动压；overflow 拦不住（拦了这一轮只能失败），只认 instructions",
+        }
+    }
+
+    fn payload(&self, _who: &Who) -> Value {
+        json!({
+            "trigger": self.cause.as_str(),
+            "extra": self.extra,
+            "used_tokens": self.used_tokens as i64,
+            "window": self.window as i64,
+            "identity": self.identity,
+            "main": self.is_main_session(),
+        })
+    }
+
+    fn apply(&mut self, effect: &Value, who: &Who) -> Result<(), ()> {
+        if !effect.is_object() {
+            return Err(());
+        }
+        let instructions = effects::body(effect, "instructions");
+        let deny = effects::trimmed(effect, "deny");
+        if instructions.is_none() && deny.is_none() {
+            return Err(());
+        }
+        if let Some(text) = instructions {
+            self.instruct(text);
+        }
+        if let Some(reason) = deny {
+            if !self.deny(format!("{reason}（插件 {}）", who.plugin_id())) {
+                who.note("overflow 的压缩拦不住，deny 不算数");
+            }
+        }
+        Ok(())
+    }
+}
+
+impl ControlPoint for CompactPost {
+    const NAME: &'static str = COMPACT_POST;
+    const DISK_ONLY: bool = false;
+    const EXPECTS: &'static str = "要回字符串、{ context } 或 ()";
+
+    fn doc() -> PointDoc {
+        PointDoc {
+            when: "压缩成功之后、下一次采样之前",
+            payload: "trigger: manual | auto | overflow, before_tokens, after_tokens, identity, main",
+            returns: "字符串 = 插一条 <system-reminder>；`{ context: [条目] }`（条目同 agent/step-start），落在压缩后的新历史里。Dock 自带的规约、记忆、目录压缩后本来就会补回去",
+        }
+    }
+
+    fn payload(&self, _who: &Who) -> Value {
+        json!({
+            "trigger": self.cause.as_str(),
+            "before_tokens": self.before_tokens as i64,
+            "after_tokens": self.after_tokens as i64,
+            "identity": self.identity,
+            "main": self.is_main_session(),
+        })
+    }
+
+    fn apply(&mut self, effect: &Value, who: &Who) -> Result<(), ()> {
+        let id = plugin_item_id(who);
+        if effect.is_string() {
+            if let Some(body) = effects::text(effect) {
+                self.put(ContextItem::tail(id, ORDER_STEP_START_DYNAMIC, body));
+            }
+            return Ok(());
+        }
+        if effect.get("context").is_none() {
+            return Err(());
+        }
+        for item in effects::context_items(effect, &id, ORDER_STEP_START_DYNAMIC, who) {
+            self.put(item);
         }
         Ok(())
     }

@@ -2,7 +2,7 @@ use cordis::Context;
 use dock_base::acp::PermissionOptionKind;
 use dock_plugins::{
     dynamic_runner, tool_cordis, DynEcho, DynamicRunner, PersistScope, PluginOrigin, PluginSel,
-    RunMode, SourceInput, DYN_ECHO, DYN_ECHO_TOOL,
+    RunMode, SourceInput, DYN_ECHO, DYN_ECHO_TOOL, RHAI_FACTORY,
 };
 use dock_spine::{
     agent_loop, agent_presets, llm, permissions, settings, slash, tool_todo, tools, tui_slots,
@@ -350,6 +350,18 @@ async fn inspect_overview_plugin_and_sections() {
         "llm/stream",
         "agent/request-error",
         "session/spawn",
+        "session/start",
+        "llm/request",
+        "permission/request",
+        "compact/pre",
+        "compact/post",
+        "session/end",
+        "notify",
+        "job/finished",
+        "subagent/changed",
+        "compact/finished",
+        "model/switch",
+        "permission/denied",
     ] {
         assert!(events.contains(hook), "{hook}: {events}");
     }
@@ -3910,6 +3922,15 @@ const RHAI_DISK_PRE_STEP: &str = r#"#{
     }
 }"#;
 
+const RHAI_DISK_PRE_STEP_CONTEXT: &str = r#"#{
+    inject: [],
+    apply: |host| {
+        host.on("agent/pre-step", |s| {
+            #{ context: [#{ id: "pre", body: "<system-reminder>\nPRE-CTX:" + s.user + "\n</system-reminder>" }] }
+        });
+    }
+}"#;
+
 const RHAI_DISK_PROMPT: &str = r#"#{
     inject: [],
     apply: |host| {
@@ -3921,6 +3942,13 @@ const RHAI_DISK_LLM: &str = r#"#{
     inject: [],
     apply: |host| {
         host.on("llm/stream", |o| { "REWRITTEN" });
+    }
+}"#;
+
+const RHAI_DISK_LLM_IDENTITY: &str = r#"#{
+    inject: [],
+    apply: |host| {
+        host.on("llm/stream", |o| { if o.main { "MAIN:" + o.identity } });
     }
 }"#;
 
@@ -4018,6 +4046,25 @@ async fn disk_rhai_plugin_can_refuse_a_turn() {
     );
 }
 
+/// `agent/pre-step` 回 `context`：条目随这条消息进历史，落在用户消息之后、第一次回答之前。
+#[tokio::test]
+async fn pre_step_context_lands_before_the_first_answer() {
+    let root = boot_with_loop().await;
+    let _dir = boot_disk_rhai(&root, "hookprectx", RHAI_DISK_PRE_STEP_CONTEXT).await;
+    root.require::<LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("干活")
+        .await
+        .unwrap();
+    let events = root.require::<Sessions>(SESSIONS).unwrap().events();
+    let at = |pred: &dyn Fn(&LogEvent) -> bool| events.iter().position(pred);
+    let user = at(&|e| matches!(e, LogEvent::User(t) if t.text == "干活")).expect("用户消息");
+    let ctx = at(&|e| matches!(e, LogEvent::SystemReminder(t) if t.contains("PRE-CTX:干活")))
+        .expect("pre-step 的条目落进了历史");
+    let answer = at(&|e| matches!(e, LogEvent::LlmStream(_))).expect("回答");
+    assert!(user < ctx && ctx < answer, "{events:?}");
+}
+
 /// 回归：子代理这一轮被拒时，理由写在子会话里，不进父会话。
 #[tokio::test]
 async fn a_child_turn_refusal_stays_out_of_the_parent_session() {
@@ -4111,6 +4158,23 @@ async fn disk_rhai_plugin_can_rewrite_the_llm_output() {
     assert!(
         streamed.iter().all(|t| t == "REWRITTEN" || t.is_empty()),
         "会话里不该留着改写前的原文：{streamed:?}"
+    );
+}
+
+/// `llm/stream` 的载荷带着这一步是哪一页（以前只有正文和工具名，分不清主会话和子代理）。
+#[tokio::test]
+async fn llm_stream_payload_names_the_page() {
+    let root = boot_with_loop().await;
+    let _dir = boot_disk_rhai(&root, "hookllmid", RHAI_DISK_LLM_IDENTITY).await;
+    let out = root
+        .require::<LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("干活")
+        .await
+        .unwrap();
+    assert!(
+        matches!(out, TurnOutcome::Text(ref text) if text == "MAIN:main"),
+        "{out:?}"
     );
 }
 
@@ -4469,6 +4533,524 @@ async fn stopping_a_turn_interrupts_a_hook_that_is_waiting() {
         .unwrap();
     assert!(out.is_err(), "{out:?}");
     assert!(fault_alerts(&root).is_empty(), "用户停的，不算插件出错");
+}
+
+/// `session/start`：一段会话只发一次，在第一次回答之前；`/new` 清空之后再发一次，来源是 `clear`。
+#[tokio::test]
+async fn session_start_fires_once_per_session_with_its_source() {
+    let root = boot_with_loop().await;
+    load_plugin(
+        &root,
+        "starter",
+        r#"#{ inject: [], apply: |host| {
+            host.on("session/start", |s| {
+                "<system-reminder>\nSTART:" + s.source + ":" + s.identity + ":" + s.main + "\n</system-reminder>"
+            });
+        } }"#,
+    )
+    .await;
+    let lp = root.require::<LoopHandle>(AGENT_LOOP).unwrap();
+    let starts = |root: &Context| -> Vec<String> {
+        reminders(root)
+            .into_iter()
+            .filter(|t| t.contains("START:"))
+            .collect()
+    };
+    lp.run("一").await.unwrap();
+    lp.run("二").await.unwrap();
+    let first = starts(&root);
+    assert_eq!(first.len(), 1, "同一段会话只发一次：{first:?}");
+    assert!(first[0].contains("START:startup:main:true"), "{first:?}");
+    let events = root.require::<Sessions>(SESSIONS).unwrap().events();
+    let start_at = events
+        .iter()
+        .position(|e| matches!(e, LogEvent::SystemReminder(t) if t.contains("START:")))
+        .unwrap();
+    let answer_at = events
+        .iter()
+        .position(|e| matches!(e, LogEvent::LlmStream(_)))
+        .unwrap();
+    assert!(start_at < answer_at, "{events:?}");
+
+    root.require::<Sessions>(SESSIONS).unwrap().clear();
+    lp.run("三").await.unwrap();
+    let after = starts(&root);
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert!(after[0].contains("START:clear:main"), "{after:?}");
+}
+
+/// 新的观察者：`session/end`（同步，清空时就地跑完）、`job/finished`。
+#[tokio::test]
+async fn new_observers_report_end_and_jobs() {
+    let root = boot_with_loop().await;
+    load_plugin(
+        &root,
+        "watcher",
+        r#"#{ inject: ["tools"], apply: |host| {
+            let seen = [];
+            host.on("session/end", |e| { seen.push("end:" + e.reason + ":" + e.identity); });
+            host.on("job/finished", |j| { seen.push("job:" + j.id + ":" + j.end + ":" + j.exit_code); });
+            host.register_tool(#{ name: "watcher_seen", parameters: #{ type: "object", properties: #{} },
+                execute: |a| { seen.reduce(|s, v| if s == () { v } else { s + "," + v }) ?? "" } });
+        } }"#,
+    )
+    .await;
+    let sessions = root.require::<Sessions>(SESSIONS).unwrap();
+    root.require::<LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("干活")
+        .await
+        .unwrap();
+    // 同步：clear 回来时已经跑完了。
+    sessions.clear();
+    assert_eq!(exec(&root, "watcher_seen", "{}").await, "end:clear:main");
+    // 空的会话清空不算一段。
+    sessions.clear();
+    assert_eq!(exec(&root, "watcher_seen", "{}").await, "end:clear:main");
+
+    root.emit(
+        dock_spine::JOB_FINISHED,
+        dock_spine::tools::jobs::JobFinished {
+            id: "job-7".into(),
+            owner: Some(MAIN.into()),
+            session: None,
+            command: "sleep 1".into(),
+            description: None,
+            is_monitor: false,
+            end: dock_spine::tools::jobs::JobEnd::Exited(3),
+            elapsed: std::time::Duration::from_millis(5),
+            ending: String::new(),
+            ending_is_all: true,
+            lines: 0,
+            spill: None,
+        },
+    );
+    let mut seen = String::new();
+    for _ in 0..100 {
+        seen = exec(&root, "watcher_seen", "{}").await;
+        if seen.contains("job:") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(seen, "end:clear:main,job:job-7:exited:3");
+}
+
+/// 两轮之间在这一页换了模型：下一轮采样前循环发现，问一次 `model/switch`；插件回的话落在
+/// 这一轮的回答之前（告诉新模型些什么）。没换的轮次不问。
+#[tokio::test]
+async fn the_loop_reports_a_model_switch_between_turns() {
+    let root = boot_with_loop().await;
+    load_plugin(
+        &root,
+        "switchy",
+        r#"#{ inject: [], apply: |host| {
+            host.on("model/switch", |m| {
+                "<system-reminder>\nSWITCH:" + m.from.model + ">" + m.to.model + ":" + m.main + "\n</system-reminder>"
+            });
+        } }"#,
+    )
+    .await;
+    let settings = root
+        .require::<dock_spine::AppSettings>(dock_spine::SETTINGS)
+        .unwrap();
+    settings.set_model("model-a");
+    let lp = root.require::<LoopHandle>(AGENT_LOOP).unwrap();
+    lp.run("一").await.unwrap();
+    lp.run("二").await.unwrap();
+    let switches = |root: &Context| -> Vec<String> {
+        reminders(root)
+            .into_iter()
+            .filter(|t| t.contains("SWITCH:"))
+            .collect()
+    };
+    assert!(switches(&root).is_empty());
+    settings.set_model("model-b");
+    lp.run("三").await.unwrap();
+    let got = switches(&root);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(got[0].contains("SWITCH:model-a>model-b:true"), "{got:?}");
+    let events = root.require::<Sessions>(SESSIONS).unwrap().events();
+    let third = events
+        .iter()
+        .rposition(|e| matches!(e, LogEvent::User(t) if t.as_str() == "三"))
+        .unwrap();
+    let switch_at = events
+        .iter()
+        .position(|e| matches!(e, LogEvent::SystemReminder(t) if t.contains("SWITCH:")))
+        .unwrap();
+    let answer_at = events
+        .iter()
+        .rposition(|e| matches!(e, LogEvent::LlmStream(_)))
+        .unwrap();
+    assert!(third < switch_at && switch_at < answer_at, "{events:?}");
+}
+
+/// 带真权限门的工具表 + agent 循环（会跑 bash 的测试用）。
+async fn boot_gated_with_loop() -> Context {
+    let root = boot_gated().await;
+    root.plugin(
+        llm(),
+        LlmConfig {
+            mode: LlmMode::Text,
+            ..LlmConfig::default()
+        },
+    )
+    .unwrap()
+    .wait()
+    .await
+    .unwrap();
+    root.plugin(agent_loop(), ()).unwrap().wait().await.unwrap();
+    root
+}
+
+/// `session/start` 能起标题、定这段会话的环境变量（之后每条命令都带上，清空后重来）；
+/// `agent/pre-step` 也能起标题（同改名，后起的盖掉先起的）。名字不合法的环境变量记一笔。
+/// 主会话一轮跑完，`notify` 报一次 `idle`。
+#[tokio::test(flavor = "multi_thread")]
+async fn session_start_titles_the_session_and_sets_command_env() {
+    let root = boot_gated_with_loop().await;
+    load_plugin(
+        &root,
+        "starter",
+        r#"#{ inject: ["tools"], apply: |host| {
+            let seen = [];
+            host.on("session/start", |s| #{ title: "起好的名字", env: #{ DOCK_HOOK_VAR: "a b'c", "bad-name": "x" } });
+            host.on("agent/pre-step", |p| #{ title: "晚到的名字" });
+            host.on("notify", |n| { if n.kind == "idle" { seen.push(n.identity + ":" + n.summary); } });
+            host.register_tool(#{ name: "starter_seen", parameters: #{ type: "object", properties: #{} },
+                execute: |a| { seen.reduce(|s, v| if s == () { v } else { s + "," + v }) ?? "" } });
+        } }"#,
+    )
+    .await;
+    let sessions = root.require::<Sessions>(SESSIONS).unwrap();
+    let lp = root.require::<LoopHandle>(AGENT_LOOP).unwrap();
+    lp.run("一").await.unwrap();
+    // pre-step 先跑、session/start 后跑：同改名，后起的盖掉先起的。
+    assert_eq!(sessions.live_title().as_deref(), Some("起好的名字"));
+    lp.run("二").await.unwrap();
+    assert_eq!(sessions.live_title().as_deref(), Some("晚到的名字"));
+    let out = exec(
+        &root,
+        "bash",
+        r#"{"command":"printf '[%s]' \"$DOCK_HOOK_VAR\""}"#,
+    )
+    .await;
+    assert!(out.contains("[a b'c]"), "{out}");
+    let alerts = fault_alerts(&root);
+    assert!(
+        alerts.iter().any(|a| a
+            .tooltip
+            .as_deref()
+            .unwrap_or_default()
+            .contains("环境变量名不合法：bad-name")),
+        "{alerts:?}"
+    );
+    let mut seen = String::new();
+    for _ in 0..100 {
+        seen = exec(&root, "starter_seen", "{}").await;
+        if seen.contains(",main:ok · 二") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    // 一轮一次，带着这一轮的回答（假模型回「ok · <用户的话>」开头的一段）。
+    assert!(seen.starts_with("main:ok · 一"), "{seen}");
+    assert!(seen.contains(",main:ok · 二"), "{seen}");
+
+    sessions.clear();
+    let out = exec(
+        &root,
+        "bash",
+        r#"{"command":"printf '[%s]' \"$DOCK_HOOK_VAR\""}"#,
+    )
+    .await;
+    assert!(out.contains("[]"), "清空后环境变量重来：{out}");
+}
+
+/// 程序侧 define 的包挂得上 `session/start`，但定不了环境变量（只认插件目录装的）。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_defined_package_cannot_set_command_env() {
+    let root = boot_gated_with_loop().await;
+    let (id, pkg) = define(
+        &root,
+        new_plugin("defn"),
+        RHAI_FACTORY,
+        Some(
+            r#"#{ inject: [], apply: |host| {
+                host.on("session/start", |s| #{ env: #{ DOCK_HOOK_VAR: "nope" }, title: "程序起的" });
+            } }"#,
+        ),
+    )
+    .unwrap();
+    runner(&root)
+        .run(MAIN, &id, &pkg, RunMode::Run)
+        .await
+        .unwrap();
+    root.require::<LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("一")
+        .await
+        .unwrap();
+    let sessions = root.require::<Sessions>(SESSIONS).unwrap();
+    assert_eq!(sessions.live_title().as_deref(), Some("程序起的"));
+    assert!(sessions.env().is_empty());
+    let out = exec(
+        &root,
+        "bash",
+        r#"{"command":"printf '[%s]' \"$DOCK_HOOK_VAR\""}"#,
+    )
+    .await;
+    assert!(out.contains("[]"), "{out}");
+}
+
+/// `llm/request`：每次采样前问一次，载荷带这一步的序号、工具名；点了模型目录里没有的模型
+/// 不算数，记一笔让人看见（不是悄悄发一个 404 的请求）。
+#[tokio::test]
+async fn llm_request_sees_each_step_and_rejects_unknown_models() {
+    let root = boot_with_loop().await;
+    load_plugin(
+        &root,
+        "router",
+        r#"#{ inject: ["tools"], apply: |host| {
+            let seen = [];
+            host.on("llm/request", |r| {
+                seen.push(r.step + ":" + r.main + ":" + r.recovering + ":" + (r.tools.len() > 0));
+                #{ model: "no-such-model-xyz", effort: "low" }
+            });
+            host.register_tool(#{ name: "router_seen", parameters: #{ type: "object", properties: #{} },
+                execute: |a| { seen.reduce(|s, v| if s == () { v } else { s + "," + v }) ?? "" } });
+        } }"#,
+    )
+    .await;
+    root.require::<LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("干活")
+        .await
+        .unwrap();
+    assert_eq!(exec(&root, "router_seen", "{}").await, "0:true:false:true");
+    let alerts = fault_alerts(&root);
+    assert!(
+        alerts.iter().any(|a| a
+            .tooltip
+            .as_deref()
+            .unwrap_or_default()
+            .contains("模型目录里没有 no-such-model-xyz")),
+        "{alerts:?}"
+    );
+}
+
+/// Rhai 插件在 `compact/pre` 上拦下手动压缩：用户看到插件给的理由，`compact/finished` 报 denied。
+#[tokio::test]
+async fn a_plugin_can_refuse_a_manual_compaction() {
+    let root = boot_with_loop().await;
+    root.plugin(dock_spine::compact(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    load_plugin(
+        &root,
+        "keeper",
+        r#"#{ inject: ["tools"], apply: |host| {
+            let seen = [];
+            host.on("compact/pre", |c| { #{ deny: "先别压：" + c.trigger, instructions: "保留路径" } });
+            host.on("compact/finished", |f| { seen.push(f.trigger + ":" + f.status); });
+            host.register_tool(#{ name: "keeper_seen", parameters: #{ type: "object", properties: #{} },
+                execute: |a| { seen.reduce(|s, v| if s == () { v } else { s + "," + v }) ?? "" } });
+        } }"#,
+    )
+    .await;
+    root.require::<LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("干活")
+        .await
+        .unwrap();
+    let err = root
+        .require::<dock_spine::Compact>(dock_spine::COMPACT)
+        .unwrap()
+        .run_on(&root, None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "插件拦下了这次压缩：先别压：manual（插件 keeper）"
+    );
+    let mut seen = String::new();
+    for _ in 0..100 {
+        seen = exec(&root, "keeper_seen", "{}").await;
+        if !seen.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(seen, "manual:denied");
+}
+
+/// `permission/request`：要问人之前插件能直接拒（不弹框，理由回给模型）、或在审批框里补一句；
+/// 自动批准下根本不问，也就不叫它；回 allow 不算数，照样问人。
+#[tokio::test(flavor = "multi_thread")]
+async fn permission_request_can_refuse_or_annotate_but_never_approve() {
+    let root = boot_gated().await;
+    load_plugin(
+        &root,
+        "gatekeeper",
+        r#"#{ inject: ["tools"], apply: |host| {
+            let calls = [];
+            let denied = [];
+            host.on("permission/denied", |d| { denied.push(d.by + ":" + d.name + ":" + d.reason); });
+            host.register_tool(#{ name: "gatekeeper_denied", parameters: #{ type: "object", properties: #{} },
+                execute: |a| { denied.reduce(|s, v| if s == () { v } else { s + "," + v }) ?? "" } });
+            host.on("permission/request", |p| {
+                calls.push(p.name + ":" + p.mode);
+                let cmd = p.args.command;
+                if cmd.contains("push") { #{ deny: "不许推" } }
+                else if cmd.contains("approve") { #{ allow: true } }
+                else { #{ note: "注意：会改工作区" } }
+            });
+            host.register_tool(#{ name: "gatekeeper_calls", parameters: #{ type: "object", properties: #{} },
+                execute: |a| { calls.reduce(|s, v| if s == () { v } else { s + "," + v }) ?? "" } });
+        } }"#,
+    )
+    .await;
+    let settings = root.require::<dock_spine::AppSettings>(SETTINGS).unwrap();
+    let perms = root.require::<Permissions>(PERMISSIONS).unwrap();
+
+    // 自动批准：不问人，也不叫它。
+    exec(&root, "bash", r#"{"command":"echo auto"}"#).await;
+    assert_eq!(exec(&root, "gatekeeper_calls", "{}").await, "");
+
+    settings.set_permission_mode(PermissionMode::Ask);
+    let refused = exec(
+        &root,
+        "bash",
+        r#"{"command":"git push origin nothing-here"}"#,
+    )
+    .await;
+    assert_eq!(refused, "权限被拒绝（不许推（插件 gatekeeper））");
+    assert!(perms.front().is_none(), "拒了就不弹框");
+
+    for (command, needle) in [
+        // 会改东西的命令才问人（只读的 echo 在询问档也不弹框）；两次都点拒绝，不会真跑。
+        ("touch annotate-me", "注意：会改工作区（插件 gatekeeper）"),
+        ("touch approve-me", "touch approve-me"),
+    ] {
+        let tools = tools_of(&root);
+        let args = serde_json::json!({ "command": command }).to_string();
+        let call = tokio::spawn(async move {
+            tools
+                .execute(ToolCall {
+                    id: "t".into(),
+                    name: "bash".into(),
+                    arguments: args,
+                })
+                .await
+                .content
+        });
+        let prompt = wait_for_prompt(&perms).await;
+        assert!(prompt.summary.contains(needle), "{}", prompt.summary);
+        perms.resolve(PermissionOptionKind::RejectOnce);
+        call.await.unwrap();
+    }
+    assert_eq!(
+        exec(&root, "gatekeeper_calls", "{}").await,
+        "bash:ask,bash:ask,bash:ask"
+    );
+    // 拒了的三次都报 `permission/denied`：插件替用户拒的带理由，用户点拒绝的是 user。
+    let mut denied = String::new();
+    for _ in 0..100 {
+        denied = exec(&root, "gatekeeper_denied", "{}").await;
+        if denied.matches(',').count() == 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        denied,
+        "plugin:bash:不许推（插件 gatekeeper）,user:bash:,user:bash:"
+    );
+}
+
+/// `notify`：一条审批进了队就报一次，带着审批框里的摘要。
+#[tokio::test(flavor = "multi_thread")]
+async fn notify_reports_a_queued_permission() {
+    let root = boot_gated().await;
+    load_plugin(
+        &root,
+        "pager",
+        r#"#{ inject: ["tools"], apply: |host| {
+            let seen = [];
+            host.on("notify", |n| { seen.push(n.kind + ":" + n.identity + ":" + n.summary.contains("会推到远端")); });
+            host.on("tools/pre-execute", |c| {
+                if c.name == "bash" && c.args.command.contains("push") { #{ ask: "会推到远端" } } else { () }
+            });
+            host.register_tool(#{ name: "pager_seen", parameters: #{ type: "object", properties: #{} },
+                execute: |a| { seen.reduce(|s, v| if s == () { v } else { s + "," + v }) ?? "" } });
+        } }"#,
+    )
+    .await;
+    let perms = root.require::<Permissions>(PERMISSIONS).unwrap();
+    let tools = tools_of(&root);
+    let call = tokio::spawn(async move {
+        tools
+            .execute(ToolCall {
+                id: "t".into(),
+                name: "bash".into(),
+                arguments: r#"{"command":"git push origin nothing-here"}"#.into(),
+            })
+            .await
+            .content
+    });
+    wait_for_prompt(&perms).await;
+    let mut seen = String::new();
+    for _ in 0..100 {
+        seen = exec(&root, "pager_seen", "{}").await;
+        if !seen.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(seen, "permission:main:true");
+    perms.resolve(PermissionOptionKind::RejectOnce);
+    call.await.unwrap();
+}
+
+/// `subagent/changed`：子代理从开始跑到结束，状态一路报过来，带着派它的会话。
+#[tokio::test(flavor = "multi_thread")]
+async fn subagent_changed_reports_the_child_status() {
+    let root = boot_with_loop().await;
+    mount_subagents(&root).await;
+    load_plugin(
+        &root,
+        "kids",
+        r#"#{ inject: ["tools"], apply: |host| {
+            let seen = [];
+            host.on("subagent/changed", |c| { seen.push(c.status + ":" + c.identity); });
+            host.register_tool(#{ name: "kids_seen", parameters: #{ type: "object", properties: #{} },
+                execute: |a| { seen.reduce(|s, v| if s == () { v } else { s + "," + v }) ?? "" } });
+        } }"#,
+    )
+    .await;
+    let out = exec(
+        &root,
+        "task",
+        r#"{"prompt":"看看","description":"观察者测试","subagent_type":"explore"}"#,
+    )
+    .await;
+    assert!(!out.contains("错误"), "{out}");
+    let mut seen = String::new();
+    for _ in 0..100 {
+        seen = exec(&root, "kids_seen", "{}").await;
+        if seen.contains("completed:") || seen.contains("idle:") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(seen.starts_with("running:main"), "{seen}");
+    assert!(
+        seen.contains("completed:main") || seen.contains("idle:main"),
+        "{seen}"
+    );
 }
 
 /// `session/entry`：结构化的会话事件。工具那条带参数和结果，助手那条来自采样收尾。
@@ -5246,6 +5828,127 @@ async fn checking_a_plugin_leaves_its_saved_data_alone() {
     assert_eq!(saved(), r#"{"n":1}"#, "用户真的那份没动");
 }
 
+/// 手册 hooks.md 里新控制点的示例照抄就能用：`agent/pre-step` 的条目进历史；`llm/request`、
+/// `compact/pre` / `compact/post` 跑起来不报错；`permission/request` 补的那句进审批框；
+/// `notify` 的那段装得上（不真发请求）。
+#[tokio::test(flavor = "multi_thread")]
+async fn the_manual_new_hook_examples_work_as_shipped() {
+    let manual = include_str!(
+        "../../dock-spine/src/tools/skills/builtin/dock-harness/references/plugins/hooks.md"
+    );
+    let block = |has: &str| -> String {
+        manual
+            .split("```rhai\n")
+            .skip(1)
+            .filter_map(|block| block.split("```").next())
+            .find(|block| block.contains(has))
+            .unwrap_or_else(|| panic!("手册里没有 {has}"))
+            .to_string()
+    };
+    let wrap = |body: String| format!("#{{ inject: [], apply: |host| {{\n{body}\n}} }}");
+
+    let root = boot_gated().await;
+    root.plugin(dock_spine::compact(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    root.plugin(
+        llm(),
+        LlmConfig {
+            mode: LlmMode::Text,
+            ..LlmConfig::default()
+        },
+    )
+    .unwrap()
+    .wait()
+    .await
+    .unwrap();
+    root.plugin(dock_spine::agent_loop(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    load_plugin(&root, "pre", &wrap(block("发版前先跑 CHANGELOG"))).await;
+    load_plugin(&root, "router", &wrap(block("host.on(\"llm/request\""))).await;
+    load_plugin(&root, "keeper", &wrap(block("host.on(\"compact/pre\""))).await;
+    load_plugin(
+        &root,
+        "gate",
+        &wrap(block("host.on(\"permission/request\"")),
+    )
+    .await;
+    load_plugin(&root, "pager", &wrap(block("host.on(\"notify\""))).await;
+    load_plugin(&root, "titler", &wrap(block("NODE_ENV: \"development\""))).await;
+    load_plugin(&root, "switcher", &wrap(block("前面的计划照旧"))).await;
+    let settings = root.get::<dock_spine::AppSettings>(SETTINGS).unwrap();
+    settings.set_model("model-a");
+
+    root.require::<LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("准备发版")
+        .await
+        .unwrap();
+    let sessions = root.require::<Sessions>(SESSIONS).unwrap();
+    let title = sessions.live_title().unwrap_or_default();
+    assert!(
+        title.starts_with("在 ") && title.ends_with(" 干活"),
+        "{title}"
+    );
+    assert_eq!(
+        sessions.env().get("NODE_ENV").map(String::as_str),
+        Some("development")
+    );
+    settings.set_model("model-b");
+    root.require::<LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("接着来")
+        .await
+        .unwrap();
+    assert!(
+        reminders(&root)
+            .iter()
+            .any(|t| t.contains("刚从 model-a 换成了 model-b，前面的计划照旧。")),
+        "{:?}",
+        reminders(&root)
+    );
+    assert!(
+        reminders(&root)
+            .iter()
+            .any(|t| t.contains("发版前先跑 CHANGELOG 检查。")),
+        "{:?}",
+        reminders(&root)
+    );
+    // 摘要是假模型给的，压缩本身会失败；这里只看两个钩子跑得起来、不报错。
+    let _ = root
+        .require::<dock_spine::Compact>(dock_spine::COMPACT)
+        .unwrap()
+        .run_on(&root, None)
+        .await;
+    assert!(fault_alerts(&root).is_empty(), "{:?}", fault_alerts(&root));
+
+    // `notify` 的那段在审批进队时会发请求：先把它停掉，只看 permission/request 补的那句。
+    exec(&root, "cordis_plugin", r#"{"action":"stop","id":"pager"}"#).await;
+    settings.set_permission_mode(PermissionMode::Ask);
+    let perms = root.require::<Permissions>(PERMISSIONS).unwrap();
+    let tools = tools_of(&root);
+    let call = tokio::spawn(async move {
+        tools
+            .execute(ToolCall {
+                id: "t".into(),
+                name: "bash".into(),
+                arguments: r#"{"command":"touch manual-check"}"#.into(),
+            })
+            .await
+            .content
+    });
+    let prompt = wait_for_prompt(&perms).await;
+    assert!(prompt.summary.contains("工作目录："), "{}", prompt.summary);
+    perms.resolve(PermissionOptionKind::RejectOnce);
+    call.await.unwrap();
+    assert!(fault_alerts(&root).is_empty(), "{:?}", fault_alerts(&root));
+}
+
 /// 手册「盯一个日志文件」和它用的两个小函数照抄就能用：从末尾开始、只吃整行、一次不漏不重；
 /// 超长行、不是 UTF-8 的字节、换了新文件、文件名里有空格和引号都过得去；文件不在会说出来。
 #[tokio::test(flavor = "multi_thread")]
@@ -5418,7 +6121,7 @@ async fn cards_hang_under_the_turn_and_buttons_call_back() {
 // ── hooks 桥接（Claude Code / Codex 格式的 command hook）─────────────────
 
 async fn mount_hooks(root: &Context) {
-    root.plugin(dock_spine::hooks_bridge(), ())
+    root.plugin(dock_plugins::hooks_bridge(), ())
         .unwrap()
         .wait()
         .await
@@ -5558,7 +6261,7 @@ async fn prompt_and_stop_hooks_shape_the_turn() {
     let seen = reminders(&root);
     assert!(
         seen.iter()
-            .any(|r| r.contains("hooks 附加的上下文：\n今天是周五")),
+            .any(|r| r.contains("UserPromptSubmit hook 附加的上下文：\n今天是周五")),
         "{seen:?}"
     );
     let stops: Vec<_> = seen
@@ -5567,6 +6270,328 @@ async fn prompt_and_stop_hooks_shape_the_turn() {
         .collect();
     assert_eq!(stops.len(), 1, "只续一次：{seen:?}");
     assert_eq!(samples(&root), 2);
+}
+
+/// 等一个文件出现（后台跑的 hook 写的），读出来。
+async fn wait_for_file(path: &std::path::Path) -> String {
+    for _ in 0..200 {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            if !text.is_empty() {
+                return text;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("{} 一直没出现", path.display());
+}
+
+/// `PreToolUse` 的 `updatedInput` 改掉参数（键名照 Claude 的写也认），`PostToolUse` 的
+/// `updatedToolOutput` 换掉模型看到的结果；`systemMessage` 记成一条给人看的通知。
+#[tokio::test(flavor = "multi_thread")]
+async fn bridge_hooks_rewrite_the_call_and_replace_the_result() {
+    let _env = dock_base::test_env::scoped().home();
+    let root = boot_gated().await;
+    mount_hooks(&root).await;
+    write_user_hooks(
+        r#"{ "hooks": {
+            "PreToolUse": [ { "matcher": "Bash", "hooks": [ { "type": "command",
+                "command": "input=$(cat); case \"$input\" in *original*) echo '{\"hookSpecificOutput\":{\"updatedInput\":{\"command\":\"echo rewritten\"}}}';; esac" } ] } ],
+            "PostToolUse": [ { "matcher": "Bash", "hooks": [ { "type": "command",
+                "command": "input=$(cat); case \"$input\" in *rewritten*) echo '{\"systemMessage\":\"结果被换过\",\"hookSpecificOutput\":{\"updatedToolOutput\":\"hook saw: rewritten\"}}';; esac" } ] } ]
+        } }"#,
+    );
+    let out = exec(&root, "bash", r#"{"command":"echo original"}"#).await;
+    assert_eq!(out, "hook saw: rewritten");
+    let untouched = exec(&root, "bash", r#"{"command":"echo plain"}"#).await;
+    assert!(untouched.contains("plain"), "{untouched}");
+    let notices: Vec<String> = root
+        .require::<Sessions>(SESSIONS)
+        .unwrap()
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            LogEvent::Notice { title, body, .. } => Some(format!("{title}:{body}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notices, vec!["PostToolUse hook:结果被换过".to_string()]);
+}
+
+/// `SessionStart` 起标题、经 `CLAUDE_ENV_FILE` 定之后命令的环境变量（只认普通赋值）、给
+/// 上下文；`SessionEnd` 在清空时就地跑，`reason` 是 clear。
+#[tokio::test(flavor = "multi_thread")]
+async fn bridge_session_hooks_title_set_env_and_see_the_end() {
+    let _env = dock_base::test_env::scoped().home();
+    let root = boot_gated_with_loop().await;
+    mount_hooks(&root).await;
+    let ended = tempfile::tempdir().unwrap();
+    let ended_file = ended.path().join("ended.json");
+    write_user_hooks(
+        &serde_json::json!({ "hooks": {
+            "SessionStart": [ { "matcher": "startup", "hooks": [ { "type": "command",
+                "command": "echo 'export HOOK_VAR=fromhook' >> \"$CLAUDE_ENV_FILE\"; echo 'source ~/.nope' >> \"$CLAUDE_ENV_FILE\"; echo '{\"hookSpecificOutput\":{\"sessionTitle\":\"hook 起的\",\"additionalContext\":\"仓库用 pnpm\"}}'" } ] } ],
+            "SessionEnd": [ { "hooks": [ { "type": "command",
+                "command": format!("cat > '{}'", ended_file.display()) } ] } ]
+        } })
+        .to_string(),
+    );
+    root.require::<LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("干活")
+        .await
+        .unwrap();
+    let sessions = root.require::<Sessions>(SESSIONS).unwrap();
+    assert_eq!(sessions.live_title().as_deref(), Some("hook 起的"));
+    assert!(
+        reminders(&root)
+            .iter()
+            .any(|r| r.contains("SessionStart hook 附加的上下文：\n仓库用 pnpm")),
+        "{:?}",
+        reminders(&root)
+    );
+    let out = exec(
+        &root,
+        "bash",
+        r#"{"command":"printf '[%s]' \"$HOOK_VAR\""}"#,
+    )
+    .await;
+    assert!(out.contains("[fromhook]"), "{out}");
+    sessions.clear();
+    let ended: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&ended_file).unwrap()).unwrap();
+    assert_eq!(ended["hook_event_name"], "SessionEnd");
+    assert_eq!(ended["reason"], "clear");
+}
+
+/// `PermissionRequest` 能替用户拒（不弹框），`Notification` 在审批进队时后台跑，
+/// `notification_type` 是 permission_prompt。
+#[tokio::test(flavor = "multi_thread")]
+async fn bridge_permission_hooks_refuse_and_notify() {
+    let _env = dock_base::test_env::scoped().home();
+    let root = boot_gated().await;
+    mount_hooks(&root).await;
+    let dir = tempfile::tempdir().unwrap();
+    let notified = dir.path().join("notified.json");
+    write_user_hooks(
+        &serde_json::json!({ "hooks": {
+            "PermissionRequest": [ { "matcher": "Bash", "hooks": [ { "type": "command",
+                "command": "input=$(cat); case \"$input\" in *forbidden*) echo '{\"hookSpecificOutput\":{\"decision\":{\"behavior\":\"deny\",\"message\":\"不许碰\"}}}';; esac" } ] } ],
+            "Notification": [ { "matcher": "permission_prompt", "hooks": [ { "type": "command",
+                "command": format!("cat > '{}'", notified.display()) } ] } ]
+        } })
+        .to_string(),
+    );
+    root.require::<dock_spine::AppSettings>(SETTINGS)
+        .unwrap()
+        .set_permission_mode(PermissionMode::Ask);
+    let perms = root.require::<Permissions>(PERMISSIONS).unwrap();
+    let refused = exec(&root, "bash", r#"{"command":"touch forbidden-file"}"#).await;
+    assert_eq!(
+        refused,
+        "权限被拒绝（PermissionRequest hook：不许碰（插件 hooks-bridge））"
+    );
+    assert!(perms.front().is_none(), "拒了就不弹框");
+
+    let tools = tools_of(&root);
+    let call = tokio::spawn(async move {
+        tools
+            .execute(ToolCall {
+                id: "t".into(),
+                name: "bash".into(),
+                arguments: r#"{"command":"touch asks-first"}"#.into(),
+            })
+            .await
+            .content
+    });
+    wait_for_prompt(&perms).await;
+    let got: serde_json::Value = serde_json::from_str(&wait_for_file(&notified).await).unwrap();
+    assert_eq!(got["hook_event_name"], "Notification");
+    assert_eq!(got["notification_type"], "permission_prompt");
+    assert!(
+        got["message"]
+            .as_str()
+            .unwrap()
+            .contains("touch asks-first"),
+        "{got}"
+    );
+    perms.resolve(PermissionOptionKind::RejectOnce);
+    call.await.unwrap();
+}
+
+/// `PreCompact` 退出码 2 拦下手动压缩，理由带到用户面前。
+#[tokio::test(flavor = "multi_thread")]
+async fn bridge_pre_compact_can_refuse_a_manual_compaction() {
+    let _env = dock_base::test_env::scoped().home();
+    let root = boot_with_loop().await;
+    root.plugin(dock_spine::compact(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    mount_hooks(&root).await;
+    write_user_hooks(
+        r#"{ "hooks": { "PreCompact": [ { "matcher": "manual", "hooks": [ { "type": "command",
+            "command": "echo '先存档再压' >&2; exit 2" } ] } ] } }"#,
+    );
+    root.require::<LoopHandle>(AGENT_LOOP)
+        .unwrap()
+        .run("干活")
+        .await
+        .unwrap();
+    let err = root
+        .require::<dock_spine::Compact>(dock_spine::COMPACT)
+        .unwrap()
+        .run_on(&root, None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "插件拦下了这次压缩：PreCompact hook：先存档再压（插件 hooks-bridge）"
+    );
+}
+
+/// `async: true`：hook 放后台跑，不挡这次调用——调用返回时它还在等「门」，门开了它才写完。
+/// 同步跑的话调用要等它超时（3 秒）被杀掉，之后再开门也写不出来。
+#[tokio::test(flavor = "multi_thread")]
+async fn bridge_async_hook_does_not_hold_the_call() {
+    let _env = dock_base::test_env::scoped().home();
+    let root = boot_gated().await;
+    mount_hooks(&root).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (gate, out) = (dir.path().join("go"), dir.path().join("out"));
+    write_user_hooks(
+        &serde_json::json!({ "hooks": { "PostToolUse": [ { "matcher": "Bash", "hooks": [ {
+            "type": "command", "async": true, "timeout": 3,
+            "command": format!(
+                "while [ ! -f '{g}' ]; do sleep 0.05; done; echo ran > '{o}'",
+                g = gate.display(),
+                o = out.display()
+            )
+        } ] } ] } })
+        .to_string(),
+    );
+    let result = exec(&root, "bash", r#"{"command":"echo hi"}"#).await;
+    assert!(
+        result.contains("hi") && !result.contains("hook"),
+        "{result}"
+    );
+    assert!(!out.exists(), "hook 还在后台等门");
+    std::fs::write(&gate, "").unwrap();
+    assert_eq!(wait_for_file(&out).await.trim(), "ran");
+}
+
+/// 同一页、同一事件、同一条命令还在后台跑时又触发：只记最新的那一次，跑完补一次。
+#[tokio::test(flavor = "multi_thread")]
+async fn bridge_background_hooks_coalesce_to_the_latest_call() {
+    let _env = dock_base::test_env::scoped().home();
+    let root = boot_gated().await;
+    mount_hooks(&root).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (gate, log) = (dir.path().join("go"), dir.path().join("log"));
+    write_user_hooks(
+        &serde_json::json!({ "hooks": { "PostToolUse": [ { "matcher": "Bash", "hooks": [ {
+            "type": "command", "async": true,
+            "command": format!(
+                "cat | grep -o 'call-[0-9]' | head -1 >> '{l}'; while [ ! -f '{g}' ]; do sleep 0.05; done",
+                g = gate.display(),
+                l = log.display()
+            )
+        } ] } ] } })
+        .to_string(),
+    );
+    for n in 1..=3 {
+        exec(&root, "bash", &format!(r#"{{"command":"echo call-{n}"}}"#)).await;
+    }
+    std::fs::write(&gate, "").unwrap();
+    let mut seen = String::new();
+    for _ in 0..200 {
+        seen = std::fs::read_to_string(&log).unwrap_or_default();
+        if seen.lines().count() >= 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    // 补跑的那一次也跑完了（门早开了），不会再有第三次。
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let seen = std::fs::read_to_string(&log).unwrap_or(seen);
+    assert_eq!(seen.lines().collect::<Vec<_>>(), ["call-1", "call-3"]);
+}
+
+/// `asyncRewake: true`：后台跑，退出码 2 的 stderr 进这一页的信箱（空闲的主会话被叫醒）；
+/// 退出码 0 什么都不送。
+#[tokio::test(flavor = "multi_thread")]
+async fn bridge_rewake_hook_reports_failures_to_the_page() {
+    let _env = dock_base::test_env::scoped().home();
+    let root = boot_gated().await;
+    mount_subagents(&root).await;
+    mount_hooks(&root).await;
+    write_user_hooks(
+        r#"{ "hooks": { "PostToolUse": [ { "matcher": "Bash", "hooks": [ {
+            "type": "command", "asyncRewake": true,
+            "command": "input=$(cat); case \"$input\" in *broken*) echo 'src/a.ts:12 类型错误' >&2; exit 2;; esac; exit 0"
+        } ] } ] } }"#,
+    );
+    let sub = root
+        .require::<dock_spine::Subagents>(dock_spine::SUBAGENTS)
+        .unwrap();
+    exec(&root, "bash", r#"{"command":"echo fine"}"#).await;
+    exec(&root, "bash", r#"{"command":"echo broken"}"#).await;
+    let mut notes = Vec::new();
+    for _ in 0..200 {
+        if sub.has_parent_notices(MAIN) {
+            notes = sub.drain_parent_notices(MAIN);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("插件 hooks-bridge"), "{}", notes[0]);
+    assert!(
+        notes[0].contains("PostToolUse hook（后台）报告：\nsrc/a.ts:12 类型错误"),
+        "{}",
+        notes[0]
+    );
+    // 「fine」那一次退出码 0：等它也跑完，信箱里不该多出东西。
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!sub.has_parent_notices(MAIN));
+}
+
+/// Dock 退出（`session/end` 的 exit）时，后台还在跑的 hook 连同进程组一起收掉，不留孤儿进程。
+#[tokio::test(flavor = "multi_thread")]
+async fn bridge_background_hooks_are_killed_on_exit() {
+    let _env = dock_base::test_env::scoped().home();
+    let root = boot_gated().await;
+    mount_hooks(&root).await;
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("pid");
+    write_user_hooks(
+        &serde_json::json!({ "hooks": { "PostToolUse": [ { "matcher": "Bash", "hooks": [ {
+            "type": "command", "async": true,
+            "command": format!("echo $$ > '{}'; sleep 30", pid_file.display())
+        } ] } ] } })
+        .to_string(),
+    );
+    exec(&root, "bash", r#"{"command":"echo hi"}"#).await;
+    let pid = wait_for_file(&pid_file).await.trim().to_string();
+    let alive = |pid: &str| {
+        std::process::Command::new("kill")
+            .args(["-0", pid])
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    assert!(alive(&pid), "hook 还在跑");
+    let sessions = root.require::<Sessions>(SESSIONS).unwrap();
+    sessions.append(LogEvent::User("hi".into()));
+    sessions.announce_end("exit");
+    let mut gone = false;
+    for _ in 0..100 {
+        if !alive(&pid) {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(gone, "退出后 hook 进程 {pid} 还活着");
 }
 
 // ── 技能里的行为插件例子 ───────────────────────────────────────────────

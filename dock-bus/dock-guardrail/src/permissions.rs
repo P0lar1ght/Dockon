@@ -45,6 +45,8 @@ pub struct GateHost {
     pub page_mode: Arc<dyn Fn() -> Option<PermissionMode> + Send + Sync>,
     /// 这一页正在跑的是不是一轮无人值守的运行。
     pub run_approval: Arc<dyn Fn() -> Option<RunApproval> + Send + Sync>,
+    /// 一条请求刚进队、要等人点（[`Self::changed`] 之外再说一次是哪条）。
+    pub queued: Arc<dyn Fn(&PermissionPrompt) + Send + Sync>,
 }
 
 impl GateHost {
@@ -55,6 +57,7 @@ impl GateHost {
             agent_changed: Arc::new(|_| {}),
             page_mode: Arc::new(|| None),
             run_approval: Arc::new(|| None),
+            queued: Arc::new(|_| {}),
         }
     }
 }
@@ -318,17 +321,19 @@ impl Permissions {
             .next_seq
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             + 1;
+        let prompt = PermissionPrompt {
+            tool: tool.to_string(),
+            summary: summary.to_string(),
+            agent_id,
+        };
         self.queue.lock().unwrap().push_back(Pending {
             seq,
             strict,
-            prompt: PermissionPrompt {
-                tool: tool.to_string(),
-                summary: summary.to_string(),
-                agent_id,
-            },
+            prompt: prompt.clone(),
             tx,
         });
         (self.host.changed)();
+        (self.host.queued)(&prompt);
         // 等的一方可能被丢掉（这一轮被停掉，工具的 future 跟着没了）：请求要跟着撤出队列，
         // 不然它一直挂在队首，后面的真请求被它挡着，各端显示的还是它的摘要。
         let _withdraw = Withdraw { perms: self, seq };

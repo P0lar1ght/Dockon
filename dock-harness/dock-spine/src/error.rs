@@ -33,4 +33,8 @@ pub enum Error {
 
     #[error("{0}")]
     Compact(String),
+
+    /// 插件在 `compact/pre` 上拦下了这次压缩（手动、自动；上游报超长后的恢复拦不住）。
+    #[error("插件拦下了这次压缩：{0}")]
+    CompactDenied(String),
 }

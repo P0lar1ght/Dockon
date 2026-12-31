@@ -147,8 +147,19 @@ pub use elicitation::{ElicitPrompt, Elicitation};
 /// 当前页 = 正在跑的工具所在的页（[`crate::tools::registry::exec_ctx`]，整次工具调用都挂着）。
 pub fn elicitation_on(ctx: &Context) -> Elicitation {
     let notify_ctx = ctx.clone();
+    let queued_ctx = ctx.clone();
     Elicitation::new(dock_mcp::ElicitHost {
         notify: Arc::new(move || notify_ctx.emit(crate::names::MCP_ELICIT_EVENT, ())),
+        queued: Arc::new(move |server: &str, message: &str, page: Option<&str>| {
+            queued_ctx.emit(
+                crate::names::NOTIFY,
+                crate::session::log::Notify {
+                    kind: "elicitation",
+                    identity: page.unwrap_or_default().to_string(),
+                    summary: format!("{server}：{message}"),
+                },
+            )
+        }),
         current_page: Arc::new(|| {
             crate::tools::registry::exec_ctx()
                 .as_ref()

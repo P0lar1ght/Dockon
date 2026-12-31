@@ -22,14 +22,17 @@ use cordis::{plugin, Context, Inject, Plugin};
 use crate::agent::turn::TurnControl;
 use crate::error::{Error, Result};
 use crate::llm::sampler::Llm;
-use crate::names::{COMPACT, LLM, REQUEST_ERROR, SESSIONS, SYSTEM_PROMPT, TURN};
+use crate::names::{
+    COMPACT, COMPACT_FINISHED, COMPACT_POST, COMPACT_PRE, LLM, REQUEST_ERROR, SESSIONS,
+    SYSTEM_PROMPT, TURN,
+};
 use crate::prompt::assemble::SystemPrompt;
 use crate::prompt::context_usage::context_tokens_used;
 use crate::session::compaction::{CompactPhase, CompactStatus, CompactTrigger, OutputCounter};
 use crate::session::log::Sessions;
 use crate::session::persist;
 use dock_base::stream_acc::StreamDelta;
-use dock_base::types::{LogEvent, PromptRequest};
+use dock_base::types::{CompactCause, CompactPost, CompactPre, LogEvent, PromptRequest};
 use dock_base::usage::TokenUsage;
 
 use crate::tools::memory::maybe_flush_before_compact;
@@ -66,6 +69,7 @@ impl Compact {
             extra,
             FullReplaceConfig::default(),
             CompactTrigger::Manual,
+            CompactCause::Manual,
         )
         .await
     }
@@ -90,6 +94,7 @@ impl Compact {
             None,
             FullReplaceConfig::default(),
             CompactTrigger::Auto,
+            CompactCause::Auto,
         )
         .await
         {
@@ -105,6 +110,11 @@ impl Compact {
                 Ok(true)
             }
             Err(Error::Cancelled) => Err(Error::Cancelled),
+            // 插件不让压：这一轮不再自动压，也不当失败报给用户。
+            Err(Error::CompactDenied(_)) => {
+                sessions.set_auto_compact_suppressed(true);
+                Ok(false)
+            }
             Err(err) => {
                 sessions.set_auto_compact_suppressed(true);
                 Err(err)
@@ -126,6 +136,7 @@ impl Compact {
             None,
             FullReplaceConfig::default(),
             CompactTrigger::Auto,
+            CompactCause::Overflow,
         )
         .await?;
         let after_len = sessions.model_history().len();
@@ -187,22 +198,69 @@ pub fn compact() -> Plugin {
     })
 }
 
+/// [`COMPACT_FINISHED`] 的载荷：一次压缩怎么结束的。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompactFinished {
+    pub identity: String,
+    /// `manual` / `auto` / `overflow`。
+    pub cause: &'static str,
+    /// `completed` / `failed` / `cancelled` / `denied`（插件在 `compact/pre` 上拦下）。
+    pub status: &'static str,
+    /// 失败的原因、拦下的理由。
+    pub error: Option<String>,
+    pub before_tokens: u64,
+    /// 成功时压缩后的占用。
+    pub after_tokens: Option<u64>,
+}
+
 async fn compact_session(
     ctx: &Context,
     extra: Option<&str>,
     cfg: FullReplaceConfig,
     trigger: CompactTrigger,
+    cause: CompactCause,
 ) -> Result<()> {
     let sessions = ctx.require::<Sessions>(SESSIONS)?;
     if cancelled(ctx) {
         return Err(Error::Cancelled);
     }
+    let system = request_system(ctx, &sessions);
+    let before = context_tokens_used(ctx, &system);
+    let finished = |status: &'static str, error: Option<String>, after: Option<u64>| {
+        ctx.emit(
+            COMPACT_FINISHED,
+            CompactFinished {
+                identity: sessions.identity().to_string(),
+                cause: cause.as_str(),
+                status,
+                error,
+                before_tokens: before,
+                after_tokens: after,
+            },
+        );
+    };
+    // `compact/pre`：插件补写摘要的说明，或者拦下（`overflow` 拦不住）。
+    let pre = crate::tools::registry::with_exec_ctx(ctx, || {
+        let pre = CompactPre::new(
+            cause,
+            extra.map(str::to_string),
+            before,
+            context_window(ctx, &sessions),
+            sessions.identity(),
+        );
+        let seed = pre.clone();
+        ctx.waterfall(COMPACT_PRE, pre, move || seed)
+    });
+    if let Some(reason) = pre.denial() {
+        finished("denied", Some(reason.to_string()), None);
+        return Err(Error::CompactDenied(reason.to_string()));
+    }
+    let extra = pre.merged_extra();
     if !sessions.try_begin_compact() {
         return Err(Error::Compact("正在压缩上下文。".into()));
     }
-    let system = request_system(ctx, &sessions);
-    sessions.compaction_start(trigger, cfg.max_attempts, context_tokens_used(ctx, &system));
-    let result = compact_session_locked(ctx, &sessions, extra, &cfg, &system).await;
+    sessions.compaction_start(trigger, cfg.max_attempts, before);
+    let result = compact_session_locked(ctx, &sessions, extra.as_deref(), &cfg, &system).await;
     let (status, after) = match &result {
         Ok(()) => (
             CompactStatus::Completed,
@@ -211,8 +269,29 @@ async fn compact_session(
         Err(Error::Cancelled) => (CompactStatus::Cancelled, None),
         Err(err) => (CompactStatus::Failed(err.to_string()), None),
     };
+    let (label, error) = match &result {
+        Ok(()) => ("completed", None),
+        Err(Error::Cancelled) => ("cancelled", None),
+        Err(err) => ("failed", Some(err.to_string())),
+    };
     sessions.compaction_finish(status, after);
     sessions.end_compact();
+    finished(label, error, after);
+    // `compact/post`：插件的条目落在压缩后的新历史里。
+    if result.is_ok() {
+        let resolved = crate::tools::registry::with_exec_ctx(ctx, || {
+            let post = CompactPost::new(
+                cause,
+                before,
+                after.unwrap_or_default(),
+                sessions.identity(),
+            );
+            let seed = post.clone();
+            let items = ctx.waterfall(COMPACT_POST, post, move || seed).into_items();
+            crate::prompt::items::resolve(&sessions, items)
+        });
+        crate::agent::runtime::append_resolved(&sessions, resolved);
+    }
     result
 }
 
@@ -1117,9 +1196,15 @@ context_window = 1000
             retry_delay_secs: 0,
             ..FullReplaceConfig::default()
         };
-        compact_session(root, None, cfg, CompactTrigger::Manual)
-            .await
-            .unwrap();
+        compact_session(
+            root,
+            None,
+            cfg,
+            CompactTrigger::Manual,
+            CompactCause::Manual,
+        )
+        .await
+        .unwrap();
         requests
     }
 
@@ -1578,9 +1663,150 @@ context_window = 1000
             max_attempts: 3,
             retry_delay_secs: 0,
         };
-        let _ = compact_session(&root, None, cfg, trigger).await;
+        let cause = match trigger {
+            CompactTrigger::Manual => CompactCause::Manual,
+            CompactTrigger::Auto => CompactCause::Auto,
+        };
+        let _ = compact_session(&root, None, cfg, trigger, cause).await;
         let events = seen.lock().unwrap().clone();
         (sessions, events)
+    }
+
+    type Seen<T> = Arc<std::sync::Mutex<Vec<T>>>;
+
+    /// 一个能压的会话 + 记下摘要请求的采样器 + 收 `compact/finished` 的监听。
+    fn hooked_root() -> (
+        Context,
+        Sessions,
+        Seen<PromptRequest>,
+        Seen<CompactFinished>,
+    ) {
+        let root = Context::new();
+        let sessions = Sessions::new(root.clone());
+        sessions.set_window(1_000_000);
+        for mut e in sample_history() {
+            if let LogEvent::ToolExecute { content, .. } = &mut e {
+                *content = "x".repeat(20_000);
+            }
+            sessions.append(e);
+        }
+        root.provide(SESSIONS, sessions.clone()).unwrap();
+        let requests = with_recording_summary(&root);
+        let finished: Arc<std::sync::Mutex<Vec<CompactFinished>>> = Default::default();
+        let sink = finished.clone();
+        let on = root
+            .on(COMPACT_FINISHED, move |f: &CompactFinished| {
+                sink.lock().unwrap().push(f.clone())
+            })
+            .unwrap();
+        std::mem::forget(on);
+        (root, sessions, requests, finished)
+    }
+
+    fn no_retry() -> FullReplaceConfig {
+        FullReplaceConfig {
+            retry_delay_secs: 0,
+            ..FullReplaceConfig::default()
+        }
+    }
+
+    /// `compact/pre` 补的说明拼在用户写的后面、进了摘要请求；`compact/post` 的条目落在压缩后的
+    /// 新历史里；`compact/finished` 报完成和前后占用。
+    #[tokio::test]
+    async fn compact_hooks_add_instructions_and_context() {
+        let (root, sessions, requests, finished) = hooked_root();
+        let _pre = root
+            .on_waterfall(COMPACT_PRE, |pre: CompactPre, args| {
+                let mut next = args.next::<CompactPre>().unwrap_or(pre);
+                assert_eq!(next.extra.as_deref(), Some("用户说的"));
+                next.instruct("PLUGIN-KEEP-PATHS");
+                next
+            })
+            .unwrap();
+        let _post = root
+            .on_waterfall(COMPACT_POST, |post: CompactPost, args| {
+                let mut next = args.next::<CompactPost>().unwrap_or(post);
+                next.put(dock_base::types::ContextItem::tail(
+                    "plugin:t",
+                    50,
+                    format!("AFTER-COMPACT:{}", next.cause.as_str()),
+                ));
+                next
+            })
+            .unwrap();
+        compact_session(
+            &root,
+            Some("用户说的"),
+            no_retry(),
+            CompactTrigger::Manual,
+            CompactCause::Manual,
+        )
+        .await
+        .unwrap();
+        let sent = format!("{:?}", requests.lock().unwrap()[0].history);
+        let user_at = sent.find("用户说的").expect("用户写的说明在摘要请求里");
+        let plugin_at = sent
+            .find("PLUGIN-KEEP-PATHS")
+            .expect("插件补的说明在摘要请求里");
+        assert!(user_at < plugin_at, "用户的在前");
+        assert!(
+            sessions
+                .model_history()
+                .iter()
+                .any(|e| matches!(e, LogEvent::SystemReminder(t) if t == "AFTER-COMPACT:manual")),
+            "compact/post 的条目落在压缩后的历史里"
+        );
+        let done = finished.lock().unwrap().clone();
+        assert_eq!(done.len(), 1);
+        assert_eq!((done[0].cause, done[0].status), ("manual", "completed"));
+        assert!(done[0].after_tokens.unwrap() < done[0].before_tokens);
+    }
+
+    /// `compact/pre` 拦下：手动的报给用户、不发摘要请求；自动的这一轮不再自动压、不当失败；
+    /// 上游报超长后的恢复拦不住。
+    #[tokio::test]
+    async fn compact_pre_can_deny_except_overflow() {
+        let (root, sessions, requests, finished) = hooked_root();
+        let _pre = root
+            .on_waterfall(COMPACT_PRE, |pre: CompactPre, args| {
+                let mut next = args.next::<CompactPre>().unwrap_or(pre);
+                next.deny("先别压");
+                next
+            })
+            .unwrap();
+        let err = compact_session(
+            &root,
+            None,
+            no_retry(),
+            CompactTrigger::Manual,
+            CompactCause::Manual,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.to_string(), "插件拦下了这次压缩：先别压");
+        assert!(requests.lock().unwrap().is_empty(), "拦下了就不发摘要请求");
+
+        sessions.set_window(1_000);
+        assert!(!Compact.maybe_auto(&root).await.unwrap());
+        assert!(sessions.auto_compact_suppressed(), "这一轮不再自动压");
+        assert!(requests.lock().unwrap().is_empty());
+
+        assert!(Compact.recover_overflow(&root).await.unwrap());
+        assert_eq!(requests.lock().unwrap().len(), 1, "overflow 拦不住");
+        let statuses: Vec<_> = finished
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|f| (f.cause, f.status))
+            .collect();
+        assert_eq!(
+            statuses,
+            vec![
+                ("manual", "denied"),
+                ("auto", "denied"),
+                ("overflow", "completed")
+            ]
+        );
     }
 
     /// 压缩那几秒 UI 要看得到进展：开始 → 摘要吐字 → 替换 → 完成，完成时带前后占用。

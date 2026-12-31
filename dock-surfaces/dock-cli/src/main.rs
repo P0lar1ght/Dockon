@@ -491,6 +491,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             unreachable!("handled before install_app")
         }
     }
+    // 各页的会话到此为止：插件的 `session/end` 观察者在这里同步跑（之后运行时就收了）。
+    dock_spine::announce_exit(&root);
     // 退出前收掉子代理的隔离工作树（docs/SUBAGENT-FORK.md 7.4）：没改动的删掉，有没合改动的留分支。
     if let Some(sub) = root.get::<dock_spine::Subagents>(dock_spine::SUBAGENTS) {
         for branch in sub.settle_worktrees() {

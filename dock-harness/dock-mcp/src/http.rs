@@ -2112,6 +2112,7 @@ mod tests {
         hooks.elicit = Elicitation::new(crate::elicitation::ElicitHost {
             notify: Arc::new(|| {}),
             current_page: Arc::new(|| CALLING_PAGE.try_with(|p| p.clone()).ok().flatten()),
+            queued: Arc::new(|_, _, _| {}),
         });
         let elicit = hooks.elicit.clone();
         let (_, call) = connect_with(&http_server(url), hooks)

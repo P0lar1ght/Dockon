@@ -10,12 +10,17 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Map, Value};
 use tokio::sync::oneshot;
 
+/// 一条提问刚进队时宿主收到的：`(服务器, 它的话, 归属页)`。
+pub type QueuedFn = dyn Fn(&str, &str, Option<&str>) + Send + Sync;
+
 /// 宿主给 [`Elicitation`] 的两个出口：队列变了通知界面；这次调用是哪一页发的。
 /// Dock 里由 dock-spine 接：`notify` 发 `MCP_ELICIT_EVENT`，`current_page` 读正在跑的工具所在的页。
 #[derive(Clone)]
 pub struct ElicitHost {
     pub notify: Arc<dyn Fn() + Send + Sync>,
     pub current_page: Arc<dyn Fn() -> Option<String> + Send + Sync>,
+    /// 一条提问刚进队：`(服务器, 它的话, 归属页)`。[`Self::notify`] 之外再说一次是哪条。
+    pub queued: Arc<QueuedFn>,
 }
 
 impl ElicitHost {
@@ -24,6 +29,7 @@ impl ElicitHost {
         Self {
             notify: Arc::new(|| {}),
             current_page: Arc::new(|| None),
+            queued: Arc::new(|_, _, _| {}),
         }
     }
 }
@@ -356,6 +362,7 @@ impl Elicitation {
             }
         };
         let (tx, rx) = oneshot::channel();
+        let queued: (String, Option<String>);
         {
             let inflight = self.inner.inflight.lock().unwrap();
             let callers = self.inner.callers.lock().unwrap();
@@ -363,6 +370,7 @@ impl Elicitation {
             // 显式指定归属页的（MRTR / `-32042`）优先：那条路径的 `tools/call`
             // 已经返回，`inflight` 里没有这次调用了，靠猜会落到别的页上。
             let origin = page.or_else(|| pick_origin(&inflight, &callers, &q, related));
+            queued = (message.clone(), origin.clone());
             q.push_back(Job {
                 seq: self
                     .inner
@@ -377,6 +385,7 @@ impl Elicitation {
             });
         }
         self.notify();
+        (self.inner.host.queued)(server, &queued.0, queued.1.as_deref());
         Ok(rx.await.unwrap_or_else(|_| cancel_value()))
     }
 
@@ -709,11 +718,12 @@ impl Elicitation {
                     opened: false,
                     reply_on_consent: false,
                 },
-                origin: page,
+                origin: page.clone(),
                 tx,
             });
         }
         self.notify();
+        (self.inner.host.queued)(server, message, page.as_deref());
         // 等用户同意（`accept`）或服务器说做完了（`complete` 通知）。
         let answer = rx.await.unwrap_or_else(|_| cancel_value());
         match answer["action"].as_str() {
@@ -2024,6 +2034,41 @@ mod tests {
         assert!(elicit.front_for(Some("main")).is_none());
         elicit.cancel_for(Some("main#2"));
         let _ = handle.await;
+    }
+
+    /// 提问进队时宿主的 `queued` 收到一次：服务器、它的话、归属页。
+    #[tokio::test]
+    async fn a_queued_question_is_announced_with_its_page() {
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let elicit = Elicitation::new(ElicitHost {
+            queued: Arc::new({
+                let seen = seen.clone();
+                move |server: &str, message: &str, page: Option<&str>| {
+                    seen.lock()
+                        .unwrap()
+                        .push(format!("{server}:{message}:{}", page.unwrap_or("-")))
+                }
+            }),
+            ..ElicitHost::detached()
+        });
+        let params = json!({ "message": "选个环境" });
+        let handle = tokio::spawn({
+            let elicit = elicit.clone();
+            async move {
+                elicit
+                    .create_for("local", params, None, Some("main#2".into()))
+                    .await
+            }
+        });
+        while elicit.front_for(Some("main#2")).is_none() {
+            tokio::task::yield_now().await;
+        }
+        elicit.cancel_for(Some("main#2"));
+        let _ = handle.await;
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec!["local:选个环境:main#2".to_string()]
+        );
     }
 
     #[tokio::test]

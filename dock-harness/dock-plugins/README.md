@@ -15,6 +15,7 @@ Dock 的插件宿主。插件就是 `.dock/plugins/<id>/` 一个目录（`source
 | `runner/rhai_*` | Rhai 宿主：把表登记进引擎、把 Rhai 函数包成回调句柄，外加要字节的 `read_bytes` / `http_request` 和只做计算的包 |
 | `runner/builtin/harness` | 自带插件 `harness`（系统提示、规约、记忆、目录、循环守卫……，docs/HARNESS-POLICY.md） |
 | `cordis_tool` | 模型工具 `cordis_plugin`（装 / 重载 / 停用）和 `cordis_inspect`（只读） |
+| `hooks_bridge` | 插件 `hooks-bridge` + `/hooks`：Claude Code / Codex / Dock 格式的 command hook，每个事件包成一个 `ScriptFn` 挂到控制点表上（docs/HOOKS.md） |
 
 ```rust
 let root = cordis::Context::new();

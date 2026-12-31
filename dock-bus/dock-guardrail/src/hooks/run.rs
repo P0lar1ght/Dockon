@@ -1,9 +1,11 @@
 //! 跑一条 hook 命令、读懂它的回答、几条回答取最严。
 //!
 //! 和 Claude Code / Codex 一样：
-//! - 退出码 0：stdout 能解析成 JSON 就按结构读（`decision`、`continue`、
-//!   `hookSpecificOutput.permissionDecision` / `additionalContext`）；不是 JSON 时，
-//!   `UserPromptSubmit` / `SessionStart` 的 stdout 当作附加上下文，别的事件忽略。
+//! - 退出码 0：stdout 能解析成 JSON 就按结构读（`decision`、`continue`、`systemMessage`、
+//!   `hookSpecificOutput` 里的 `permissionDecision` / `decision` / `additionalContext` /
+//!   `updatedInput` / `updatedToolOutput` / `sessionTitle`）；不是 JSON 时，
+//!   `UserPromptSubmit` / `SessionStart` / `PreCompact` 的 stdout 当作附加上下文（PreCompact
+//!   的是写摘要的说明），别的事件忽略。
 //! - 退出码 2：拦下，stderr 是理由。
 //! - 其它退出码、超时、起不来：不拦，只记一句（hook 坏了不该让 agent 停摆）。
 //! - 多条回答合并：deny > ask > allow，上下文按顺序攒。
@@ -36,12 +38,31 @@ pub fn run_command(
     project: &Path,
     timeout: Duration,
 ) -> HookRun {
+    run_command_env(command, input, cwd, project, timeout, &[], None)
+}
+
+/// 进程起来、结束时各报一次进程号（`true` = 起来了）。后台跑的 hook 靠它在 Dock 退出时
+/// 被收掉（[`kill_group`]）。
+pub type PidWatch<'a> = &'a (dyn Fn(u32, bool) + Sync);
+
+/// 同 [`run_command`]，再多给几个环境变量（`SessionStart` 的 `CLAUDE_ENV_FILE`），可选地报
+/// 进程号。
+pub fn run_command_env(
+    command: &str,
+    input: &Value,
+    cwd: &Path,
+    project: &Path,
+    timeout: Duration,
+    env: &[(&str, &str)],
+    watch: Option<PidWatch>,
+) -> HookRun {
     let mut cmd = Command::new("/bin/sh");
     cmd.arg("-c")
         .arg(command)
         .current_dir(cwd)
         .env("CLAUDE_PROJECT_DIR", project)
         .env("DOCK_PROJECT_DIR", project)
+        .envs(env.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -66,6 +87,9 @@ pub fn run_command(
         }
     };
     let pid = child.id();
+    if let Some(watch) = watch {
+        watch(pid, true);
+    }
     let stdin_text = input.to_string();
     if let Some(mut stdin) = child.stdin.take() {
         std::thread::spawn(move || {
@@ -110,6 +134,9 @@ pub fn run_command(
             Err(_) => break None,
         }
     };
+    if let Some(watch) = watch {
+        watch(pid, false);
+    }
     HookRun {
         exit: if timed_out {
             None
@@ -123,15 +150,16 @@ pub fn run_command(
     }
 }
 
+/// 连同它起的子进程一起杀掉（命令自成一个进程组）。
 #[cfg(unix)]
-fn kill_group(pid: u32) {
+pub fn kill_group(pid: u32) {
     unsafe {
         libc::killpg(pid as i32, libc::SIGKILL);
     }
 }
 
 #[cfg(not(unix))]
-fn kill_group(_pid: u32) {}
+pub fn kill_group(_pid: u32) {}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Decision {
@@ -164,6 +192,15 @@ pub struct Outcome {
     pub context: Vec<String>,
     /// `"continue": false` 的理由（记一句，Dock 不据此停掉整个会话）。
     pub stop: Option<String>,
+    /// `hookSpecificOutput.updatedInput`：换掉这次调用的参数（`PreToolUse`）。先给的算数。
+    pub updated_input: Option<Value>,
+    /// `hookSpecificOutput.updatedToolOutput`（或旧的 `updatedMCPToolOutput`）：换掉模型看到的
+    /// 结果（`PostToolUse`）。先给的算数。
+    pub updated_output: Option<String>,
+    /// `hookSpecificOutput.sessionTitle`：给会话起标题。先给的算数。
+    pub title: Option<String>,
+    /// `systemMessage`：给用户看的提醒，按 hook 顺序。
+    pub messages: Vec<String>,
     /// 跑坏了的 hook（不拦，只报）。
     pub errors: Vec<String>,
 }
@@ -180,6 +217,16 @@ impl Outcome {
         if self.stop.is_none() {
             self.stop = other.stop;
         }
+        if self.updated_input.is_none() {
+            self.updated_input = other.updated_input;
+        }
+        if self.updated_output.is_none() {
+            self.updated_output = other.updated_output;
+        }
+        if self.title.is_none() {
+            self.title = other.title;
+        }
+        self.messages.extend(other.messages);
         self.errors.extend(other.errors);
     }
 }
@@ -208,7 +255,9 @@ pub fn decode(event: &str, command: &str, run: &HookRun) -> Outcome {
             let stdout = run.stdout.trim();
             match serde_json::from_str::<Value>(stdout) {
                 Ok(Value::Object(json)) => read_json(event, &json, &mut out),
-                _ if !stdout.is_empty() && matches!(event, "UserPromptSubmit" | "SessionStart") => {
+                _ if !stdout.is_empty()
+                    && matches!(event, "UserPromptSubmit" | "SessionStart" | "PreCompact") =>
+                {
                     out.context.push(stdout.to_string());
                 }
                 _ => {}
@@ -252,6 +301,9 @@ fn read_json(event: &str, json: &serde_json::Map<String, Value>, out: &mut Outco
     if json.get("continue").and_then(Value::as_bool) == Some(false) {
         out.stop = Some(text(json.get("stopReason")).unwrap_or_default());
     }
+    if let Some(message) = text(json.get("systemMessage")) {
+        out.messages.push(message);
+    }
     if let Some(specific) = json.get("hookSpecificOutput").and_then(Value::as_object) {
         let why = text(specific.get("permissionDecisionReason"))
             .or_else(|| reason.clone())
@@ -262,10 +314,114 @@ fn read_json(event: &str, json: &serde_json::Map<String, Value>, out: &mut Outco
             Some("allow") => out.decision = Decision::Allow,
             _ => {}
         }
+        // `PermissionRequest`：`decision: { behavior: allow | deny, message }`。
+        if let Some(decision) = specific.get("decision").and_then(Value::as_object) {
+            match decision.get("behavior").and_then(Value::as_str) {
+                Some("deny") => {
+                    out.decision = Decision::Deny(
+                        text(decision.get("message")).unwrap_or_else(|| format!("{event} hook")),
+                    )
+                }
+                Some("allow") => out.decision = Decision::Allow,
+                _ => {}
+            }
+        }
         if let Some(ctx) = text(specific.get("additionalContext")) {
             out.context.push(ctx);
         }
+        if let Some(input) = specific.get("updatedInput").filter(|v| v.is_object()) {
+            out.updated_input = Some(input.clone());
+        }
+        let output = specific
+            .get("updatedToolOutput")
+            .or_else(|| specific.get("updatedMCPToolOutput"));
+        match output {
+            None | Some(Value::Null) => {}
+            Some(Value::String(t)) => out.updated_output = Some(t.clone()),
+            Some(other) => out.updated_output = Some(other.to_string()),
+        }
+        if let Some(title) = text(specific.get("sessionTitle")) {
+            out.title = Some(title);
+        }
     }
+}
+
+/// 读 `CLAUDE_ENV_FILE`：只认一行一个的普通赋值（`export NAME=value`、`declare -x NAME=value`、
+/// `NAME=value`；值不带引号、或单引号、或不含 `$` `` ` `` `\` 的双引号），空行和 `#` 注释跳过。
+/// 别的行（`source`、带 `$PATH` 的值……）不执行、不认，原样报回去——Dock 不在每条命令前
+/// 跑这个文件（同 Claude Code 给 PowerShell 的读法）。
+pub fn parse_env_file(text: &str) -> (Vec<(String, String)>, Vec<String>) {
+    let mut vars = Vec::new();
+    let mut skipped = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let rest = line
+            .strip_prefix("export ")
+            .or_else(|| line.strip_prefix("declare -x "))
+            .unwrap_or(line)
+            .trim_start();
+        match assignment(rest) {
+            Some(pair) => vars.push(pair),
+            None => skipped.push(raw.to_string()),
+        }
+    }
+    (vars, skipped)
+}
+
+fn assignment(text: &str) -> Option<(String, String)> {
+    let (name, value) = text.split_once('=')?;
+    let mut chars = name.chars();
+    let ok_name = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !ok_name {
+        return None;
+    }
+    let value = if let Some(inner) = value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')) {
+        if inner.contains('\'') {
+            return None;
+        }
+        inner.to_string()
+    } else if let Some(inner) = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
+        if inner.contains(['$', '`', '\\', '"']) {
+            return None;
+        }
+        inner.to_string()
+    } else {
+        let special = |c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '$' | '`'
+                        | '\\'
+                        | '"'
+                        | '\''
+                        | ';'
+                        | '&'
+                        | '|'
+                        | '<'
+                        | '>'
+                        | '('
+                        | ')'
+                        | '*'
+                        | '?'
+                        | '['
+                        | '#'
+                        | '~'
+                        | '{'
+                        | '}'
+                )
+        };
+        if value.chars().any(special) {
+            return None;
+        }
+        value.to_string()
+    };
+    Some((name.to_string(), value))
 }
 
 #[cfg(test)]
@@ -319,6 +475,64 @@ mod tests {
             plain.context.is_empty(),
             "别的事件的纯文本 stdout 不当上下文"
         );
+    }
+
+    #[test]
+    fn new_fields_are_read_first_one_wins() {
+        let a = decode(
+            "PostToolUse",
+            "x",
+            &run(
+                r#"echo '{"systemMessage":"注意","hookSpecificOutput":{"updatedToolOutput":"换过的","sessionTitle":"标题","updatedInput":{"command":"ls"}}}'"#,
+            ),
+        );
+        assert_eq!(a.updated_output.as_deref(), Some("换过的"));
+        assert_eq!(a.title.as_deref(), Some("标题"));
+        assert_eq!(a.updated_input, Some(serde_json::json!({"command":"ls"})));
+        assert_eq!(a.messages, vec!["注意"]);
+        let mut merged = a;
+        merged.merge(decode(
+            "PostToolUse",
+            "x",
+            &run(r#"echo '{"hookSpecificOutput":{"updatedMCPToolOutput":{"n":1}}}'"#),
+        ));
+        assert_eq!(
+            merged.updated_output.as_deref(),
+            Some("换过的"),
+            "先给的算数"
+        );
+        let mcp = decode(
+            "PostToolUse",
+            "x",
+            &run(r#"echo '{"hookSpecificOutput":{"updatedMCPToolOutput":{"n":1}}}'"#),
+        );
+        assert_eq!(mcp.updated_output.as_deref(), Some(r#"{"n":1}"#));
+        let denied = decode(
+            "PermissionRequest",
+            "x",
+            &run(
+                r#"echo '{"hookSpecificOutput":{"decision":{"behavior":"deny","message":"不行"}}}'"#,
+            ),
+        );
+        assert_eq!(denied.decision, Decision::Deny("不行".into()));
+        let compact = decode("PreCompact", "x", &run("echo '只留结论'"));
+        assert_eq!(compact.context, vec!["只留结论"]);
+    }
+
+    #[test]
+    fn env_file_takes_plain_assignments_only() {
+        let (vars, skipped) = parse_env_file(
+            "# 注释\nexport A=1\ndeclare -x B='x y'\nC=\"plain\"\nexport PATH=\"$PATH:/x\"\nsource ~/.envrc\n\n",
+        );
+        assert_eq!(
+            vars,
+            vec![
+                ("A".to_string(), "1".to_string()),
+                ("B".to_string(), "x y".to_string()),
+                ("C".to_string(), "plain".to_string()),
+            ]
+        );
+        assert_eq!(skipped, vec!["export PATH=\"$PATH:/x\"", "source ~/.envrc"]);
     }
 
     #[test]

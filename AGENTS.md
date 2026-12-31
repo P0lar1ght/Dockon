@@ -21,7 +21,7 @@ crate 按架构分六组放在根目录（Bus / Infrastructure / Harness / Orche
 dock-bus/          Guardrail & Protocol Bus：插件钩子、named service、线上协议
   cordis/          内核 crate `cordis`：Context、inject、named services、waterfall、fiber 生命周期
   dock-base/       wire 类型、config.toml、纯引擎。**不含插件**，也不依赖内核 `cordis`
-  dock-guardrail/  权限门（按页审批队列）、智能授权（规则 + 判断模型）、hooks 配置 / 执行 / 信任；不含插件，spine 的 host/permissions、host/approval、host/hooks_bridge 接成插件
+  dock-guardrail/  权限门（按页审批队列）、智能授权（规则 + 判断模型）、hooks 配置 / 执行 / 信任；不含插件，spine 的 host/permissions、host/approval 和 dock-plugins 的 hooks_bridge 接成插件
 dock-infra/        基础设施：隔离、存储、观测、模型网关；不含插件，由 spine 接成插件
   dock-sandbox/    沙箱引擎：系统沙箱（Seatbelt / Landlock + seccomp）、策略规则、审计（出口代理含 HTTPS 解密、哈希链日志、链路图）；接进 Dock 的是 spine 的 `sandbox` / `audit` 插件，见 docs/SANDBOX.md
   dock-memory/     记忆（黑板、FTS、向量）
@@ -109,7 +109,7 @@ cd dock-core && npm ci && npm test && npm run typecheck   # 协议核心（Node 
 - 新 crate 命名 `dock-*`，按架构放进对应分组目录；内核 `cordis` 与外部来源的副本保留原名。新增行为优先新插件，不改 `event_loop` / `agent-loop` 私有状态。
 - 依赖方向：库 crate 不含插件（不依赖 `cordis`、不依赖插件 crate），插件只挂在 `dock-spine` 与接入层；`scripts/check-layers.py` 在 CI 里挡。
 - named service 在调用点 `ctx.get` / `ctx.require` live-lookup，不把 `Arc<T>` 关进长生命周期闭包。
-- 扩展走 waterfall（`agent/pre-step`、`agent/step-start`、`agent/step-end`、`agent/turn-end`、`agent/request-error`、`llm/stream`、`tools/pre-execute`、`tools/execute`、`system-prompt/assemble`），监听必须把控制权交给下一环。要在工具**跑之前**改写 / 改道 / 拒绝一次调用、或要求用户确认（`ask`，自动批准不算数）走 `tools/pre-execute`（拿得到 `arguments`）；`tools/execute` 是 post-hoc 的，载荷是 `ToolResult`（这次调用的参数经 `call_arguments()` 旁路给同步监听器），只能改已经发生的事。
+- 扩展走 waterfall（`agent/pre-step`、`session/start`、`model/switch`、`agent/step-start`、`llm/request`、`llm/stream`、`agent/step-end`、`agent/turn-end`、`agent/request-error`、`tools/pre-execute`、`permission/request`、`tools/execute`、`compact/pre`、`compact/post`、`system-prompt/assemble`），监听必须把控制权交给下一环。要在工具**跑之前**改写 / 改道 / 拒绝一次调用、或要求用户确认（`ask`，自动批准不算数）走 `tools/pre-execute`（拿得到 `arguments`）；`tools/execute` 是 post-hoc 的，载荷是 `ToolResult`（这次调用的参数经 `call_arguments()` 旁路给同步监听器），只能改已经发生的事。
 - 改了工具面就同步 `docs/tools/<name>.md`（细节）与 `TOOLS.md`（只有一句话 + 链接要改才动）；改了斜杠 / overlay / 快捷键就同步 `CLI.md`。
 
 ## Boundaries
