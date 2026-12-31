@@ -1,6 +1,6 @@
 // 对话流：按 dock-core 的轮次（`Turn`）渲染。形态参考用户给的截图（Codex 式）：
-// 不标「用户 / 助手」；用户消息右侧灰气泡，隔久了中间插日期；一轮结束后过程折进
-// 「用时 X ›」，只露最后的回复。一轮的结果、用时、错误原文都来自 Dock，不在这里推导。
+// 不标「用户 / 助手」；用户消息右侧灰气泡，隔久了中间插日期；一轮结束后收成
+// 步骤轨（TurnSteps.tsx），下面是回复；点「用时 X ›」摊开整轮。一轮的结果、用时、错误原文都来自 Dock，不在这里推导。
 // 工具卡：wonder-ui/tools/*。动效见 docs/MOTION.md。
 
 import {
@@ -39,6 +39,8 @@ import { useApp, useDockStore } from "../dock/store";
 import { useWritingItems, type WritingItem } from "../dock/liveTools";
 import { forksByTurn } from "../dock/lineage";
 import { waitingTool, type WaitingTool } from "../dock/waiting";
+import { steerContinues } from "../dock/steer";
+import { buildSteps, hasRail } from "../dock/steps";
 import type { SessionSummary } from "../model";
 import { stripImageChips } from "../dock/chips";
 import { fetchUserImage } from "../dock/userImages";
@@ -60,6 +62,7 @@ import { isSubagentCall, SubagentCard, SubagentGroup } from "./SubagentCard";
 import { RewindConfirm } from "./SessionMenu";
 import { PathLinkContext } from "./markdown/pathLink";
 import { usePathLinker } from "./markdown/usePathLinker";
+import { FollowingContext, TurnSteps } from "./TurnSteps";
 import { NAV_ATTR, navEntries, TurnNav } from "./TurnNav";
 
 /** 阅读列宽：宽窗口里对话和输入框居中、行不拉太长（SessionPane 的输入区用同一个值）。 */
@@ -426,6 +429,7 @@ export function Transcript({
           )}
           <ThreadIdContext.Provider value={sessionKey}>
             <PathLinkContext.Provider value={linker}>
+            <FollowingContext.Provider value={atBottom}>
               {thread.turns.slice(start).map((turn, k) => {
                   const i = start + k;
                   const at = firstUser(turn)?.at;
@@ -442,6 +446,7 @@ export function Transcript({
                       compacting={last && thread.compaction?.status === "running"}
                       retryStatus={last ? thread.retryStatus : null}
                       forks={forks.get(turn.id)}
+                      continuing={steerContinues(thread.turns, i)}
                     />
                   );
                 })}
@@ -455,6 +460,7 @@ export function Transcript({
                   <options.stage.Layer thread={thread} threadId={sessionKey} />
                 </>
               )}
+            </FollowingContext.Provider>
             </PathLinkContext.Provider>
           </ThreadIdContext.Provider>
         </div>
@@ -504,8 +510,11 @@ const TurnView = memo(function TurnView({
   compacting = false,
   retryStatus = null,
   forks,
+  continuing = false,
 }: {
   turn: Turn;
+  /** 被插话截开、插话之后还在接着跑：照跑着的样子画，整串跑完再一起收起。 */
+  continuing?: boolean;
   /** 从这一轮分出去的会话（分叉点标记）。 */
   forks?: SessionSummary[];
   showDate: boolean;
@@ -520,7 +529,7 @@ const TurnView = memo(function TurnView({
   const [open, setOpen] = useState(false);
   // 功能认领产物（isArtifact）要等它的数据到：数据变了重算哪些不折进过程。
   useToolCardRevision();
-  const done = turn.status !== "running";
+  const done = turn.status !== "running" && !continuing;
   // 折起来的过程没看过就不挂：长会话每轮几十张工具卡、思考块，打开会话时全挂上要卡好一会儿。
   // 看着它跑过（跑完收起有动画）或点开过一次就一直挂着，收起时才有折叠动画。
   const [processMounted, setProcessMounted] = useState(!done);
@@ -603,6 +612,12 @@ const TurnView = memo(function TurnView({
   // 等的那条没变就给同一个对象：每个条目都订阅它，流式时不能跟着整段重画。
   const wait = turn.status === "running" ? waitingTool(turn.items) : null;
   const waiting = useMemo(() => (wait ? { id: wait.id, label: wait.label } : null), [wait?.id, wait?.label]);
+  // 经典视图：按「模型说一句 + 接着做的事」分步，边跑边收成步骤轨（TurnSteps.tsx）。摊着和收起
+  // 是同一棵树，产物里的 iframe 不会卸了重挂。1D 舞台照旧一个折叠区（它按那个结构算位置）。
+  const steps = stage ? [] : buildSteps(done ? [...work, ...trailing] : work, cut, (i) => isOutcome(i) || isPinned(i));
+  const rail = !onlyAsked && !onlyCompaction && hasRail(steps);
+  const calls = stage ? 0 : work.filter((i) => i.kind === "tool").length;
+  const foldable = stage ? process.length > 0 : rail || steps.some((s) => s.parts.some((p) => !p.shown));
 
   return (
     <LiveTextContext.Provider value={liveText}>
@@ -618,13 +633,16 @@ const TurnView = memo(function TurnView({
           <div className="relative flex flex-col">
             <button
               type="button"
-              disabled={process.length === 0}
+              disabled={!foldable}
               onClick={() => setOpen((o) => !o)}
-              className="enter-fade group flex items-center gap-1 border-b border-line pb-2 pt-1 text-left text-[14px] text-ink-4 enabled:hover:text-ink-2"
+              className={`enter-fade motion-colors group flex items-center gap-1 border-b pb-2 pt-1 text-left text-[14px] text-ink-4 enabled:hover:text-ink-2 ${
+                rail && !open ? "border-transparent" : "border-line"
+              }`}
             >
               {onlyAsked ? `处理了 ${work.length} 个请求` : `用时 ${formatElapsed((turn.endedAt ?? 0) - turn.startedAt)}`}
+              {calls > 0 && !onlyAsked && <span className="tabular-nums"> · {calls} 次操作</span>}
               {turn.steered ? <span> · 收到插话，接着往下</span> : END_NOTE[turn.status] && <span>{END_NOTE[turn.status]}</span>}
-              {process.length > 0 && <ChevronRight size={15} className="rotate-open" data-open={open} />}
+              {foldable && <ChevronRight size={15} className="rotate-open" data-open={open} />}
             </button>
             {stage && work.some((i) => i.kind === "tool" || i.kind === "reasoning") && (
               <div className="absolute right-0 top-0">
@@ -633,26 +651,37 @@ const TurnView = memo(function TurnView({
             )}
           </div>
         )}
-        {process.length > 0 && (
-          <div className="fold" data-open={(!done && !onlyAsked) || open} aria-hidden={(done || onlyAsked) && !open}>
-            <div>
-              <div className="flex flex-col gap-2 pb-1">
-                {processMounted && (
-                  <WaitingToolContext.Provider value={waiting}>
-                    <Items items={process} />
-                  </WaitingToolContext.Provider>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-        <Items items={artifacts} />
         {stage ? (
-          <stage.Reply turn={turn} threadId={threadId}>
-            <Items items={reply} />
-          </stage.Reply>
+          <>
+            {process.length > 0 && (
+              <div className="fold" data-open={(!done && !onlyAsked) || open} aria-hidden={(done || onlyAsked) && !open}>
+                <div>
+                  <div className="flex flex-col gap-2 pb-1">
+                    {processMounted && (
+                      <WaitingToolContext.Provider value={waiting}>
+                        <Items items={process} />
+                      </WaitingToolContext.Provider>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+            <Items items={artifacts} />
+            <stage.Reply turn={turn} threadId={threadId}>
+              <Items items={reply} />
+            </stage.Reply>
+          </>
         ) : (
-          <Items items={reply} />
+          <WaitingToolContext.Provider value={waiting}>
+            <TurnSteps
+              steps={steps}
+              mode={open ? "flat" : done || onlyAsked ? "done" : "live"}
+              rail={rail}
+              mounted={processMounted}
+              status={turn.status}
+              Items={Items}
+            />
+          </WaitingToolContext.Provider>
         )}
         {/* 功能登记的轮次脚注（这一轮改了哪些文件），见 features/registry.ts。 */}
         {done && turnFooters.map((Footer, i) => <Footer key={i} threadId={threadId} turnId={turn.id} />)}
