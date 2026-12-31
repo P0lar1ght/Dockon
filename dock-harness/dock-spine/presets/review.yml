@@ -46,3 +46,9 @@ on_demand_tools:
   - send_message
   - list_resources
   - read_resource
+# 新对话页选中它时给的示例提问（客户端显示用，模型看不到）。
+starters:
+  - 审一下还没提交的改动，按轻重列问题
+  - 审一下最新的一次提交
+  - 这段代码有没有安全问题？
+  - 帮我核对这份方案里的几条结论站不站得住
