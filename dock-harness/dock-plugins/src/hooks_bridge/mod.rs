@@ -229,7 +229,14 @@ impl Bridge {
         if jobs.is_empty() {
             return Fired::default();
         }
-        let env_file = f.env_file.then(env_file_path);
+        let env_file = match f.env_file.then(create_env_file) {
+            Some(Ok(path)) => Some(path),
+            Some(Err(e)) => {
+                eprintln!("[hooks] {}: 建不了 CLAUDE_ENV_FILE，这次不给：{e}", f.event);
+                None
+            }
+            None => None,
+        };
         let started = Instant::now();
         let fired = blocking(|| {
             let mut merged = Outcome::default();
@@ -324,11 +331,28 @@ impl Bridge {
     }
 }
 
-/// `CLAUDE_ENV_FILE` 给的文件：每次一个新的，跑完读回就删。
-fn env_file_path() -> PathBuf {
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    std::env::temp_dir().join(format!("dock-hook-env-{}-{n}", std::process::id()))
+/// `CLAUDE_ENV_FILE` 给的文件：每次一个新的，跑完读回就删。读回来的内容会进这段会话里
+/// 每条命令的环境，所以在共用的临时目录里要防别人抢先占位：名字随机（猜不到），独占创建
+/// （`O_CREAT | O_EXCL`：已经有同名文件或符号链接就失败，不跟过去），只有自己能读写。
+fn create_env_file() -> std::io::Result<PathBuf> {
+    let mut last = None;
+    for _ in 0..4 {
+        let path =
+            std::env::temp_dir().join(format!("dock-hook-env-{:032x}", rand::random::<u128>()));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&path) {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("建不了临时文件")))
 }
 
 /// 多线程运行时上让出 worker 再跑（hook 会阻塞）；单线程（测试）就地跑。
@@ -490,4 +514,31 @@ pub fn describe(project: &Path) -> String {
         }
     ));
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 读回来的内容会进这段会话里每条命令的环境：文件要当场独占建好（别人抢先建的同名文件、
+    /// 符号链接都不认）、只有自己能读写、名字猜不到。
+    #[cfg(unix)]
+    #[test]
+    fn env_files_are_created_private_and_unpredictable() {
+        use std::os::unix::fs::PermissionsExt;
+        let a = create_env_file().unwrap();
+        let b = create_env_file().unwrap();
+        assert_ne!(a, b);
+        for path in [&a, &b] {
+            let meta = std::fs::symlink_metadata(path).expect("要当场建好");
+            assert!(meta.is_file());
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+            let name = path.file_name().unwrap().to_string_lossy().to_string();
+            assert!(
+                !name.contains(&std::process::id().to_string()),
+                "名字里不该有能猜的进程号：{name}"
+            );
+            std::fs::remove_file(path).unwrap();
+        }
+    }
 }

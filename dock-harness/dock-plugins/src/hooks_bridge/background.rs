@@ -98,15 +98,29 @@ impl Background {
         });
     }
 
+    /// 进程起来 / 结束时登记、注销它的进程号（[`Self::close`] 按这张表杀）。
+    ///
+    /// `close()` 先置 `closed`、再拿这把锁清表：拿到锁时已经关了的，表已经清过（或马上要清
+    /// 的是别的），这里自己杀掉、不登记——不然这个进程会一直活到超时。
+    fn track(&self, pid: u32, started: bool) {
+        let mut pids = self.pids.lock().unwrap();
+        if !started {
+            pids.remove(&pid);
+            return;
+        }
+        if self.closed.load(Ordering::SeqCst) {
+            drop(pids);
+            run::kill_group(pid);
+            return;
+        }
+        pids.insert(pid);
+    }
+
     fn run(&self, job: &Job) {
-        let watch = |pid: u32, started: bool| {
-            let mut pids = self.pids.lock().unwrap();
-            if started {
-                pids.insert(pid);
-            } else {
-                pids.remove(&pid);
-            }
-        };
+        if self.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        let watch = |pid: u32, started: bool| self.track(pid, started);
         let r = run::run_command_env(
             &job.hook.command,
             &job.input,
@@ -180,5 +194,39 @@ impl Background {
         for pid in self.pids.lock().unwrap().drain() {
             run::kill_group(pid);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `close()` 落在「进程起来」和「登记进程号」之间：登记时已经关了，要当场杀掉，
+    /// 不能塞进已经清过的表里一直活到超时。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_process_that_starts_after_close_is_killed_not_tracked() {
+        use std::os::unix::process::CommandExt;
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let bg = Background::new(Context::new());
+        bg.close();
+        bg.track(child.id(), true);
+        let mut exited = false;
+        for _ in 0..100 {
+            if child.try_wait().unwrap().is_some() {
+                exited = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if !exited {
+            let _ = child.kill();
+        }
+        assert!(exited, "关了之后才起来的进程没被杀");
+        assert!(bg.pids.lock().unwrap().is_empty(), "关了之后不该再登记");
     }
 }
