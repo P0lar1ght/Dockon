@@ -95,15 +95,6 @@ fn system_prompt(host) {
     });
 }
 
-// 开页的宿主用自己的规则整份替换了系统提示（dock.1 `instructionsMode: "replace"`，比如 Apellea 的
-// 画手）：它交过来的就是全部，规约、环境这些 Dock 自己补的上下文不再加。
-//   没挂预设视图（只挂了几份视图的最小树）就当没有宿主，不拖垮调用它的那一段。
-fn host_owns_context(host) {
-    let p = ();
-    try { p = host.view("preset"); } catch { }
-    p != () && p.host != () && p.host.replace
-}
-
 // —— instructions ————————————————————————————————————————————————————
 // ~/.dock/AGENTS.md（用户层）、~/.dock/USER.md（关于用户）、项目的 AGENTS.md。放进对话里的
 // <system-reminder>，不进系统提示：AGENTS.md 是仓库内容，不是 harness 自己的声音。
@@ -113,7 +104,6 @@ fn host_owns_context(host) {
 fn instructions(host) {
     host.on("agent/step-start", |s| {
         if !enabled(host, "instructions") { return (); }
-        if host_owns_context(host) { return (); }
         let v = host.view("instructions");
         if v == () || v.body == () { return (); }
         #{ context: [#{
@@ -280,7 +270,6 @@ fn memory_delta_lines(before, now) {
 fn environment(host) {
     host.on("agent/step-start", |s| {
         if !enabled(host, "environment") { return (); }
-        if host_owns_context(host) { return (); }
         let v = host.view("environment");
         if v == () { return (); }
         let git = if v.git { "git 仓库" } else { "不是 git 仓库" };

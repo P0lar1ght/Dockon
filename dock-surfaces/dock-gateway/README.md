@@ -453,7 +453,7 @@ MCP 服务器向用户要信息（表单 / URL）。网关把提问投影成 `el
 | 参数 | 作用 |
 |---|---|
 | `instructions` | 宿主的规则 |
-| `instructionsMode` | `append`（默认）：接在预设的 persona 后面；`replace`：规则就是整份系统提示（要带 `instructions`），自带 harness 也不再往对话里补项目规约（`AGENTS.md` / `USER.md`）和环境 |
+| `instructionsMode` | `append`（默认）：接在预设的 persona 后面；`replace`：规则就是整份系统提示（要带 `instructions`） |
 | `tools` | `all`（默认）/ `read`：只读场景，写项目的工具不给 / `none`：一颗工具都没有（技能、工具搜索也不给） |
 | `model` / `effort` | 这一页的模型和思考档；先换模型再设档（换模型会把档重置成那个模型的默认） |
 | `mcpServers` | 只挂在这一页的 MCP 服务（ACP 的 `mcpServers`），见下 |

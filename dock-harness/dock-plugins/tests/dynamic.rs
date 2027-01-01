@@ -7081,58 +7081,6 @@ async fn rhai_can_replace_the_builtin_instructions_with_its_own() {
     );
 }
 
-/// 开页的宿主用自己的规则整份替换了系统提示（dock.1 `instructionsMode: "replace"`，Apellea 的画手）：
-/// 自带的 `harness` 不再补项目规约和环境；只是接在预设后面（`append`）的照旧补。
-#[tokio::test]
-async fn a_host_that_replaces_the_prompt_gets_no_instructions_or_environment() {
-    let _env = dock_base::test_env::scoped().home();
-    let mut seen_by = Vec::new();
-    for replace in [true, false] {
-        let root = boot_with_loop().await;
-        let project = root
-            .require::<Sessions>(SESSIONS)
-            .unwrap()
-            .workspace_cwd()
-            .expect("boot pins a project");
-        std::fs::write(project.join("AGENTS.md"), "先跑测试。\n").unwrap();
-        root.plugin(agent_presets(), ())
-            .unwrap()
-            .wait()
-            .await
-            .unwrap();
-        root.require::<AgentPresets>(AGENT_PRESETS)
-            .unwrap()
-            .set_host(dock_spine::HostOverride {
-                instructions: Some("你只画白板。".into()),
-                replace,
-                tools: dock_spine::HostTools::None,
-                resident: Vec::new(),
-            });
-        dock_plugins::install_policies(&root).await.unwrap();
-        root.require::<LoopHandle>(AGENT_LOOP)
-            .unwrap()
-            .run("画一下")
-            .await
-            .unwrap();
-        seen_by.push(reminders(&root));
-    }
-    let [replaced, appended] = [&seen_by[0], &seen_by[1]];
-    assert!(
-        !replaced
-            .iter()
-            .any(|t| t.contains("# 工作区工程规约") || t.contains("# 环境")),
-        "宿主整份替换了提示：{replaced:?}"
-    );
-    assert!(
-        appended.iter().any(|t| t.contains("先跑测试。")),
-        "接在预设后面的照旧有规约：{appended:?}"
-    );
-    assert!(
-        appended.iter().any(|t| t.contains("# 环境")),
-        "{appended:?}"
-    );
-}
-
 /// 每次都调同一颗 `cordis_inspect`（同样的参数）的采样器：拿来造原地打转。数着采了几次。
 struct Repeats(std::sync::Arc<std::sync::atomic::AtomicUsize>);
 

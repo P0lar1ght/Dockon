@@ -1162,7 +1162,6 @@ impl AgentPresets {
     /// `host.view("preset")`：当前预设对系统提示的贡献（docs/HARNESS-POLICY.md 第 4 节）。
     /// `persona` 是要放进系统提示的那份：不替换时是 `<persona>…</persona>` 段，
     /// `replace_prompt` 时是替换整份系统提示的正文；没有人设是 `null`。`collab` 是协作方式段。
-    /// `host` 是开页的宿主交过来的设置（[`Self::set_host`]）：`{ replace, tools }`，没有是 `null`。
     pub fn view(&self) -> serde_json::Value {
         let mut merged = String::new();
         self.merge_persona(&mut merged);
@@ -1179,14 +1178,6 @@ impl AgentPresets {
             "replace_prompt": replace,
             "persona": (!persona.trim().is_empty()).then_some(persona),
             "collab": self.collab_section(),
-            "host": self.inner.lock().unwrap().host.as_ref().map(|h| serde_json::json!({
-                "replace": h.replace,
-                "tools": match h.tools {
-                    HostTools::All => "all",
-                    HostTools::Read => "read",
-                    HostTools::None => "none",
-                },
-            })),
         })
     }
 
