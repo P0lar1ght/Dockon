@@ -8,6 +8,7 @@ import { elapsedMs, subagentHandle } from "dock-core";
 import type { SessionSummary } from "../model";
 import { useSubagents, useDockStore } from "../dock/store";
 import { WindowControls, type SidebarProps } from "./Sidebar";
+import { useChatFloat } from "./chatFloat";
 import { PathLinkContext } from "./markdown/pathLink";
 import { usePathLinker } from "./markdown/usePathLinker";
 import { clock, RolePill, useNow } from "./SubagentCard";
@@ -54,10 +55,13 @@ export function SubagentPage({
   const status = info ? STATUS_TEXT[info.status] : null;
   const alive = info && (info.status === "running" || info.status === "idle") && !info.persisted;
 
+  const float = useChatFloat();
+
   return (
-    <section key={`${threadId}:${agentId}`} className="glass-pane enter-fade flex min-h-0 min-w-0 flex-1 flex-col bg-pane">
+    <section key={`${threadId}:${agentId}`} ref={float.root} className="glass-pane chat-float enter-fade flex min-h-0 min-w-0 flex-1 flex-col bg-pane">
       <header
-        className={`relative flex h-11 shrink-0 items-center justify-between gap-3 border-b border-line-soft pl-4 ${
+        ref={float.top}
+        className={`chat-top relative flex h-11 shrink-0 items-center justify-between gap-3 border-b border-line-soft pl-4 ${
           // 右侧栏收起时，右上角空出来给那个「侧边面板」按钮（展开时它在右侧那一列的头栏里）。
           panelOpen ? "pr-4" : "pr-3"
         }`}
@@ -148,7 +152,7 @@ export function SubagentPage({
         )}
       </PathLinkContext.Provider>
 
-      {sub && <Composer threadId={threadId} agentId={agentId} ended={!alive} wide />}
+      {sub && <Composer ref={float.bottom} threadId={threadId} agentId={agentId} ended={!alive} wide />}
     </section>
   );
 }

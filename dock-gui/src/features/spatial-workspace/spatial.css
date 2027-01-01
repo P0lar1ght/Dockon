@@ -138,7 +138,7 @@
 /* 对话直接铺在画布上：会话区不铺底（子代理页也是）；中间那一列垫一层很淡的白，点阵不抢字。 */
 .sw-1d section.bg-pane,
 [data-material="glass"] .sw-1d section.glass-pane {
-  background-color: transparent;
+  background: transparent;
 }
 
 /* 子代理页自带的面包屑头栏：不画分隔线，像写在画布上的一行。 */

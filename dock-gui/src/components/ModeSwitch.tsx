@@ -23,11 +23,11 @@ export function ModeSwitch({ mode, from, onPick }: { mode: string; from?: string
   if (!modes.length) return null;
   const items = [{ id: "", label: "经典", icon: LayoutPanelLeft }, ...modes.map((m) => ({ id: m.id, label: m.short ?? m.label, icon: m.icon }))];
   return (
-    <div ref={row} data-mode-switch className="relative flex h-7 shrink-0 items-center rounded-full bg-fill p-0.5 text-[12px] font-medium">
+    <div ref={row} data-mode-switch className="glass-capsule relative flex h-7 shrink-0 items-center rounded-full bg-fill p-0.5 text-[12px] font-medium">
       {thumb && (
         <span
           aria-hidden
-          className="absolute top-0.5 h-6 rounded-full bg-white shadow-[0_1px_3px_rgba(0,0,0,0.12)] transition-[transform,width] duration-[420ms] ease-[cubic-bezier(0.2,0,0,1)]"
+          className="glass-knob absolute top-0.5 h-6 rounded-full bg-white shadow-[0_1px_3px_rgba(0,0,0,0.12)] transition-[transform,width] duration-[420ms] ease-[cubic-bezier(0.2,0,0,1)]"
           style={{ width: thumb.w, transform: `translateX(${thumb.x}px)`, left: 0 }}
         />
       )}

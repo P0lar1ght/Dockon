@@ -1,5 +1,9 @@
-// 弹出层：从触发按钮弹出（scale 0.96→1 + 淡入），点外面或 Esc 关闭。
-// `Popover` 是通用外壳；`MenuButton` 是其上的单选下拉菜单。
+// 弹出层：从触发按钮弹出，点外面或 Esc 关闭。平面是 scale 0.96→1 + 淡入；
+// 玻璃材质下从按钮里长出来、收起时缩回去（grow.ts）。
+// `Popover` 是通用外壳；`MenuButton` 是其上的单选下拉菜单，玻璃下盖在按钮上长出来。
+//
+// 分两层：外层只管位置，玻璃画在它上面；里层是面板本身（平面的底、边、影子）和滚动区——
+// 玻璃画在伪元素上，能滚的那层自己不能是玻璃，不然玻璃会跟着内容滚走。
 //
 // 面板挂到 body 上、按触发按钮的位置 fixed 定位：放在 `overflow-hidden` 的卡片里不会被裁掉，
 // 也不会被后面那张卡片（玻璃材质下各自是层叠上下文）盖住。滚动、窗口变大小时跟着挪。
@@ -8,6 +12,8 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { useEscape } from "./escape";
 import { createPortal } from "react-dom";
 import { Check, type LucideIcon } from "lucide-react";
+import { effectiveMaterial, usePrefs } from "../dock/prefs";
+import { useGrow } from "./grow";
 
 export function Popover({
   trigger,
@@ -17,6 +23,7 @@ export function Popover({
   className = "",
   wrapperClassName = "shrink-0",
   panelClassName = "min-w-[200px] max-h-72",
+  cover = false,
   children,
 }: {
   trigger: ReactNode;
@@ -28,6 +35,8 @@ export function Popover({
   side?: "top" | "bottom" | "right";
   className?: string;
   panelClassName?: string;
+  /** 玻璃材质下盖在按钮上（菜单），不是停在它旁边（详情卡）。 */
+  cover?: boolean;
   /** 面板内容；拿到 `close` 以便点了某项后收起。 */
   children: (close: () => void) => ReactNode;
 }) {
@@ -35,10 +44,13 @@ export function Popover({
   const ref = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<CSSProperties | null>(null);
+  const glass = effectiveMaterial(usePrefs()) === "glass";
+  const over = cover && glass;
+  const grow = useGrow(open, ref, panel, pos);
 
-  // 按触发按钮现在的位置摆面板；滚动（任一层）、窗口变大小时重摆。
+  // 按触发按钮现在的位置摆面板；滚动（任一层）、窗口变大小时重摆。收起的那一会儿还挂着，也跟着摆。
   useLayoutEffect(() => {
-    if (!open) {
+    if (!grow.present) {
       setPos(null);
       return;
     }
@@ -47,6 +59,14 @@ export function Popover({
       const r = ref.current?.getBoundingClientRect();
       if (!r) return;
       const { innerWidth: w, innerHeight: h } = window;
+      // 盖在按钮上：贴着按钮那一角，往上（或往下）长。
+      if (over) {
+        setPos({
+          ...(side === "top" ? { bottom: h - r.bottom } : { top: r.top }),
+          ...(align === "right" ? { right: w - r.right } : { left: r.left }),
+        });
+        return;
+      }
       // 靠右弹：触发按钮在窗口下半截（窄栏底部的头像）就底边对齐，不然面板掉出窗口。
       if (side === "right") setPos(r.top > h / 2 ? { left: r.right + 8, bottom: h - r.bottom } : { left: r.right + 8, top: r.top });
       else
@@ -67,7 +87,7 @@ export function Popover({
       window.removeEventListener("resize", later);
       window.removeEventListener("scroll", later, true);
     };
-  }, [open, side, align]);
+  }, [grow.present, side, align, over]);
 
   useEscape(open, () => setOpen(false));
   useEffect(() => {
@@ -93,18 +113,25 @@ export function Popover({
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         className={`motion-colors ${className}`}
+        // 被盖住的按钮先藏起来，缩回来时再露：玻璃是透的，底下的字会和菜单的字叠在一起。
+        style={over ? { opacity: open ? 0 : 1, transition: open ? "opacity 60ms" : "opacity 140ms ease-out 110ms" } : undefined}
       >
         {trigger}
       </button>
-      {open &&
+      {grow.present &&
         pos &&
         createPortal(
           <div
             ref={panel}
+            {...grow.bind}
             style={{ ...pos, transformOrigin: origin }}
-            className={`glass-popover pop-in fixed z-50 flex flex-col overflow-y-auto rounded-[10px] border border-line-strong bg-white/95 py-1 shadow-[0px_8px_28px_rgba(0,0,0,0.12)] backdrop-blur-xl thin-scroll ${panelClassName}`}
+            className="glass-popover glass-grow pop-in fixed z-50 flex flex-col"
           >
-            {children(() => setOpen(false))}
+            <div
+              className={`float-body thin-scroll flex min-h-0 flex-col overflow-y-auto rounded-[10px] border border-line-strong bg-white/95 py-1 shadow-[0px_8px_28px_rgba(0,0,0,0.12)] backdrop-blur-xl ${panelClassName}`}
+            >
+              {children(() => setOpen(false))}
+            </div>
           </div>,
           document.body,
         )}
@@ -147,11 +174,11 @@ export function MenuButton({
   wrapperClassName?: string;
 }) {
   return (
-    <Popover trigger={trigger} title={title} align={align} side={side} className={className} wrapperClassName={wrapperClassName}>
+    <Popover trigger={trigger} title={title} align={align} side={side} className={className} wrapperClassName={wrapperClassName} cover>
       {(close) => (
         <>
           {header && (
-            <div className="px-2.5 pb-1 pt-1.5 text-[11px] font-semibold tracking-[0.275px] text-ink-4">{header}</div>
+            <div className="float-row px-2.5 pb-1 pt-1.5 text-[11px] font-semibold tracking-[0.275px] text-ink-4">{header}</div>
           )}
           {options.map((o) => (
             <button
@@ -161,7 +188,7 @@ export function MenuButton({
                 close();
                 if (o.id !== value) onPick(o.id);
               }}
-              className={`motion-colors flex h-8 shrink-0 items-center gap-2.5 px-2.5 text-left text-[13px] ${
+              className={`float-row motion-colors flex h-8 shrink-0 items-center gap-2.5 px-2.5 text-left text-[13px] ${
                 o.id === value ? "bg-[#0a84ff14] text-ink" : "text-ink-2 hover:bg-hover"
               }`}
             >

@@ -46,7 +46,7 @@ export function parseHex(hex) {
   return { r: n(0), g: n(2), b: n(4), a: h.length === 8 ? n(6) / 255 : 1 };
 }
 
-function toOklch({ r, g, b }) {
+export function toOklch({ r, g, b }) {
   const [lr, lg, lb] = [r, g, b].map(srgbToLinear);
   const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
   const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
@@ -239,7 +239,7 @@ const UTILITIES = {
 
 /** 变体 → 选择器怎么拼。认不出的变体（响应式之类）不生成，构建时打一行提示。 */
 /** `state`：悬停、按下、展开这类状态的底色按「填充」换（深色里比卡片亮，不是变暗）。 */
-const VARIANTS = {
+export const VARIANTS = {
   hover: { suffix: ":hover", state: true },
   focus: { suffix: ":focus", state: true },
   "focus-visible": { suffix: ":focus-visible", state: true },
@@ -269,7 +269,7 @@ const CLASS_RE = new RegExp(
 );
 
 /** CSS 类名转义（Tailwind 的写法：非标识符字符前面加反斜杠）。 */
-const escapeClass = (cls) => cls.replace(/[^a-zA-Z0-9_-]/g, (c) => "\\" + c);
+export const escapeClass = (cls) => cls.replace(/[^a-zA-Z0-9_-]/g, (c) => "\\" + c);
 
 const NAMED = { white: "#ffffff", black: "#000000" };
 
@@ -277,7 +277,7 @@ const NAMED = { white: "#ffffff", black: "#000000" };
 const INVERSE = { ink: "var(--color-inverse)", "ink-2": "var(--color-inverse-2)" };
 
 /** 透明度后缀：`/90` → 0.9，`/[0.04]` → 0.04。 */
-const alphaOf = (opacity) => (opacity.startsWith("[") ? Number(opacity.slice(1, -1)) : Number(opacity) / 100);
+export const alphaOf = (opacity) => (opacity.startsWith("[") ? Number(opacity.slice(1, -1)) : Number(opacity) / 100);
 
 /** 扫 `dir` 下的 .ts / .tsx，生成深色换色 CSS。`warn` 收认不出的变体。 */
 export function buildDarkCss(dir, warn = () => {}) {

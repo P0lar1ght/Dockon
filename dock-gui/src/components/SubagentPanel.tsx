@@ -5,7 +5,7 @@
 // 父级中途发来的话、它回报给父级的话单独成卡。底部能插一句、能打断 / 结束。
 // 子代理只活在 Dock 的内存里：Dock 重启过就只剩卡片，这里如实说。
 
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
 import { ArrowLeft, ArrowUp, Bot, ChevronDown, Hand, X } from "lucide-react";
 import {
   currentActivity,
@@ -33,6 +33,7 @@ import { COMPOSER_WIDTH, READING_WIDTH } from "./Transcript";
 import { MenuButton } from "./Popover";
 import { Pending } from "./Pending";
 import { imeComposing } from "../dock/ime";
+import { useChatFloat } from "./chatFloat";
 
 /** 离底部这么近才自动跟随。 */
 const STICK_PX = 60;
@@ -221,10 +222,11 @@ function Detail({
   }, [threadId, info.agentId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const empty = sub.thread.turns.length === 0;
+  const float = useChatFloat();
 
   return (
-    <>
-      <header className="flex shrink-0 flex-col gap-2 border-b border-[#ececf0] px-3 py-2.5" data-tauri-drag-region>
+    <div ref={float.root as RefObject<HTMLDivElement | null>} className="chat-float flex min-h-0 min-w-0 flex-1 flex-col">
+      <header ref={float.top} className="chat-top flex shrink-0 flex-col gap-2 border-b border-[#ececf0] px-3 py-2.5" data-tauri-drag-region>
         <PanelHeader as="div" className="flex items-center gap-2">
           {lead}
           <IconButton icon={ArrowLeft} label="回到子代理列表" fold="keep" size={14} onClick={onBack} className="size-7 text-[#636366]" />
@@ -279,8 +281,8 @@ function Detail({
         <Conversation sub={sub} running={running} handle={handle} />
       )}
 
-      <Composer threadId={threadId} agentId={info.agentId} ended={ended || info.persisted} />
-    </>
+      <Composer ref={float.bottom} threadId={threadId} agentId={info.agentId} ended={ended || info.persisted} />
+    </div>
   );
 }
 
@@ -316,6 +318,16 @@ export function Conversation({
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   }, [sub.thread]);
+  // 输入框变高、等批准的卡冒出来：底下的留白跟着变，贴着底的照样贴着。
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => {
+      if (stick.current) el.scrollTop = el.scrollHeight;
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   const onScroll = () => {
     const el = scroller.current;
     if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < STICK_PX;
@@ -327,7 +339,7 @@ export function Conversation({
     <div
       ref={scroller}
       onScroll={onScroll}
-      className={`thin-scroll flex min-h-0 flex-1 flex-col overflow-auto select-text ${wide ? "px-8 py-5" : "p-3"}`}
+      className={`chat-body chat-scroll thin-scroll flex min-h-0 flex-1 flex-col overflow-auto select-text ${wide ? "px-8 py-5" : "p-3"}`}
     >
       <div className={`flex flex-col gap-3 ${wide ? `mx-auto w-full ${READING_WIDTH}` : ""}`}>
         {turns.map((turn, t) => (
@@ -454,11 +466,14 @@ export function Composer({
   agentId,
   ended = false,
   wide = false,
+  ref: box,
 }: {
   threadId: string;
   agentId: string;
   ended?: boolean;
   wide?: boolean;
+  /** 外面量它的高度（chatFloat.ts）。 */
+  ref?: Ref<HTMLDivElement>;
 }) {
   const store = useDockStore();
   const [text, setText] = useState("");
@@ -497,7 +512,7 @@ export function Composer({
   };
 
   return (
-    <div className={`flex shrink-0 flex-col ${wide ? `mx-auto w-full ${COMPOSER_WIDTH}` : ""}`}>
+    <div ref={box} className={`chat-bottom flex shrink-0 flex-col ${wide ? `mx-auto w-full ${COMPOSER_WIDTH}` : ""}`}>
       <SubagentPending threadId={threadId} agentId={agentId} role={sub?.info.role ?? null} />
       <div
         className={`glass-card @container relative flex shrink-0 flex-col gap-3 rounded-[22px] border bg-white px-4 pb-3 pt-3.5 transition-[box-shadow,border-color,transform] duration-[var(--dur-base)] ease-[var(--ease-out)] ${

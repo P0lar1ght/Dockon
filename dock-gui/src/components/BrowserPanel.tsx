@@ -1386,8 +1386,9 @@ function SelectMenu({
       tabIndex={-1}
       onKeyDown={onKey}
       style={place ?? { visibility: "hidden" }}
-      className="glass-popover pop-in thin-scroll absolute z-20 overflow-y-auto rounded-lg border border-line-strong bg-white py-1 shadow-[0px_8px_24px_rgba(0,0,0,0.14)] outline-none"
+      className="glass-popover pop-in absolute z-20 flex flex-col rounded-lg border border-line-strong bg-white shadow-[0px_8px_24px_rgba(0,0,0,0.14)] outline-none"
     >
+      <div className="thin-scroll min-h-0 overflow-y-auto rounded-[7px] py-1">
       {picker.options.map((o, i) => {
         const header = o.group !== group ? o.group : null;
         group = o.group;
@@ -1412,6 +1413,7 @@ function SelectMenu({
           </div>
         );
       })}
+      </div>
     </div>
   );
 }

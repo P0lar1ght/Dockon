@@ -216,8 +216,9 @@ export function Range({
         value={value}
         aria-label={label}
         onChange={(e) => onChange(Number(e.target.value))}
-        className="h-1 cursor-pointer accent-[var(--color-accent)]"
-        style={{ width }}
+        className="glass-range h-1 cursor-pointer accent-[var(--color-accent)]"
+        // --at：走到百分之几，玻璃材质下自己画的滑轨用（styles.css 的 glass-range）。
+        style={{ width, ["--at" as string]: ((value - min) / (max - min)) * 100 }}
       />
       <span className="w-9 shrink-0 text-right font-mono text-[11.5px] text-ink-3 tabular-nums">{format(value)}</span>
     </div>

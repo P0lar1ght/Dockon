@@ -210,9 +210,10 @@ export function TurnNav({
       {open && (
         // 定位和动画分两层：pop-in 占 transform，和 -translate-y-1/2 写在一起会被盖掉。
         <div className="absolute left-full top-1/2 -translate-y-1/2 pl-1.5">
+          <div className="glass-popover pop-in flex max-h-[min(60vh,480px)] w-[340px] origin-left flex-col rounded-[16px] border border-line-strong bg-white shadow-[0px_12px_36px_rgba(0,0,0,0.14)]">
           <div
             ref={listRef}
-            className="glass-popover pop-in thin-scroll flex max-h-[min(60vh,480px)] w-[340px] origin-left flex-col items-start gap-1.5 overflow-y-auto rounded-[16px] border border-line-strong bg-white p-2 shadow-[0px_12px_36px_rgba(0,0,0,0.14)]"
+            className="thin-scroll flex min-h-0 flex-col items-start gap-1.5 overflow-y-auto rounded-[15px] p-2"
             onMouseLeave={() => setPointed(null)}
           >
             {entries.map((e, i) => {
@@ -247,6 +248,7 @@ export function TurnNav({
                 </button>
               );
             })}
+          </div>
           </div>
         </div>
       )}

@@ -9,6 +9,8 @@ import { panelFor, windowRouteFor } from "./features/registry";
 import "./styles.css";
 // 深色主题下组件里手写色值的换法（scripts/dark-colors.mjs 扫 src/ 生成）。
 import "virtual:dark-colors.css";
+// 玻璃材质下手写浅色底的换法（scripts/glass-colors.mjs，同上）。
+import "virtual:glass-colors.css";
 import "./features";
 import { bootGateways } from "./dock/gateways";
 import { applyAppearance } from "./dock/prefs";

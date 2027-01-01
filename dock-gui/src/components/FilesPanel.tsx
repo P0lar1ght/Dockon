@@ -1128,7 +1128,7 @@ function Preview({
   ) : null;
 
   return (
-    <div className="@container flex min-w-0 flex-1 flex-col bg-white">
+    <div className="@container flex min-w-0 flex-1 flex-col glass-through bg-white">
       <div className="flex h-11 shrink-0 items-center gap-2 border-b border-line-soft px-4">
         <TypeIcon name={name} />
         {/* 窄的时候先让目录让位，文件名最后才截断。 */}
@@ -1472,7 +1472,7 @@ function Empty({
   action?: { label: string; run: () => void };
 }) {
   return (
-    <div className="enter-fade flex min-w-0 flex-1 flex-col items-center justify-center gap-3 bg-pane px-10">
+    <div className="enter-fade flex min-w-0 flex-1 flex-col items-center justify-center gap-3 glass-through bg-pane px-10">
       <div className="flex size-12 items-center justify-center rounded-full border border-line-strong bg-white">
         <Icon size={20} className="text-ink-3" />
       </div>

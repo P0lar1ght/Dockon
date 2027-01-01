@@ -56,7 +56,8 @@ export function Queued({
         return (
           <div key={q.id} className="enter-up flex max-w-[420px] flex-col items-end gap-1.5">
             <div
-              className={`motion-colors flex max-w-full flex-col gap-2 rounded-[14px] rounded-br-sm border px-3.5 py-2.5 text-[13px] leading-[1.4] shadow-sm ${
+              data-tone={steer ? "steer" : undefined}
+              className={`glass-note glass-note-bubble motion-colors flex max-w-full flex-col gap-2 rounded-[14px] rounded-br-sm border px-3.5 py-2.5 text-[13px] leading-[1.4] shadow-sm ${
                 steer
                   ? "border-[#0a84ff33] bg-[#0a84ff0f] text-ink"
                   : "border-dashed border-[#d1d1d6] bg-[#f0f0f2e6] text-ink-2"

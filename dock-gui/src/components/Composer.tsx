@@ -617,9 +617,10 @@ export function Composer({
           role="listbox"
           aria-label={atMatch ? "提及会话" : "斜杠命令"}
           data-composer-menu
-          className="glass-popover pop-in thin-scroll absolute inset-x-0 bottom-[calc(100%+8px)] z-20 flex max-h-80 flex-col overflow-y-auto rounded-[14px] border border-line-strong bg-white/95 p-1.5 shadow-[0px_8px_28px_rgba(0,0,0,0.12)] backdrop-blur-xl"
+          className="glass-popover pop-in absolute inset-x-0 bottom-[calc(100%+8px)] z-20 flex max-h-80 flex-col rounded-[14px] [--foot:25px] border border-line-strong bg-white/95 shadow-[0px_8px_28px_rgba(0,0,0,0.12)] backdrop-blur-xl"
           style={{ transformOrigin: "bottom left" }}
         >
+        <div className="thin-scroll flex min-h-0 flex-col overflow-y-auto rounded-[13px] p-1.5 pb-[var(--foot)]">
           {choices.map((c, i) => (
             <div key={`${c.group}:${c.key}`} className="flex flex-col">
               {(i === 0 || choices[i - 1].group !== c.group) && (
@@ -638,7 +639,7 @@ export function Composer({
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={c.run}
                 data-composer-option
-                className={`flex items-baseline gap-3 rounded-lg px-2.5 py-1.5 text-left ${i === pick ? "bg-[#0a84ff14]" : ""}`}
+                className={`scroll-mb-8 flex items-baseline gap-3 rounded-lg px-2.5 py-1.5 text-left ${i === pick ? "bg-[#0a84ff14]" : ""}`}
               >
                 {c.dot && <span className="size-1.5 shrink-0 self-center rounded-full" style={{ background: c.dot }} />}
                 <span
@@ -652,7 +653,8 @@ export function Composer({
               </button>
             </div>
           ))}
-          <div className="glass-popover-fill sticky -bottom-1.5 bg-white/95 px-2.5 pb-0.5 pt-1.5 text-[11px] text-ink-5">
+        </div>
+          <div className="float-foot absolute inset-x-1.5 bottom-0 flex h-[var(--foot)] items-center bg-white/95 px-2.5 pt-1 text-[11px] text-ink-5">
             ↑↓ 选择 · Tab / Enter 确定 · Esc 收起
           </div>
         </div>

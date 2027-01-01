@@ -444,7 +444,7 @@ function Empty({
   children?: React.ReactNode;
 }) {
   return (
-    <div className="enter-fade flex min-h-0 flex-1 flex-col items-center justify-center gap-3 bg-pane px-10">
+    <div className="enter-fade flex min-h-0 flex-1 flex-col items-center justify-center gap-3 glass-through bg-pane px-10">
       <div className="flex size-12 items-center justify-center rounded-full border border-line-strong bg-white">
         <Icon size={20} className="text-ink-3" />
       </div>

@@ -9,7 +9,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { Plus, SquareTerminal, X } from "lucide-react";
 import { IconButton, IN_TAURI } from "./chrome";
-import { effectiveTheme, usePrefs, type Material } from "../dock/prefs";
+import { effectiveMaterial, effectiveTheme, usePrefs, type Material } from "../dock/prefs";
 
 const MIN_HEIGHT = 120;
 const DEFAULT_HEIGHT = 196;
@@ -212,7 +212,7 @@ function TermView({
   const cb = useRef({ onTitle, onExit });
   cb.current = { onTitle, onExit };
   const p = usePrefs();
-  const material = p.material;
+  const material = effectiveMaterial(p);
   const dark = effectiveTheme(p) === "dark";
   const lookRef = useRef({ material, dark });
   lookRef.current = { material, dark };

@@ -1,7 +1,7 @@
 // 中间会话区：会话头、对话流、权限条、输入框。
 // 设计：wonder-ui/shell/{SessionHeader,SessionHeaderRunning}、chat/PermissionStrip。
 
-import { useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useContext, useEffect, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
 import { AppWindow, CornerDownRight, Ellipsis, PanelBottom, SquareSplitHorizontal, X } from "lucide-react";
 import { isRunning } from "dock-core";
 import type { SessionSummary } from "../model";
@@ -10,6 +10,7 @@ import { Composer } from "./Composer";
 import { GoalBar } from "./GoalBar";
 import { BackgroundTasks } from "./BackgroundTasks";
 import { ConnectionBanner } from "./ConnectionBanner";
+import { useChatFloat } from "./chatFloat";
 import { formatElapsed, IconButton, WaitingBadge } from "./chrome";
 import { lineageLabel } from "../dock/lineage";
 import { Pending } from "./Pending";
@@ -19,6 +20,10 @@ import { presetIcon } from "./presetIcon";
 import { COMPOSER_WIDTH, Transcript, TranscriptOptionsContext } from "./Transcript";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { WindowControls, type SidebarProps } from "./Sidebar";
+
+/** 会话头右边的小按钮。 */
+const headButton =
+  "motion-colors flex h-7 items-center gap-1 rounded-lg border border-line-strong bg-white px-2.5 text-xs font-medium text-ink-2 hover:bg-hover";
 
 export interface SessionPaneProps {
   session: SessionSummary | null;
@@ -70,10 +75,15 @@ export function SessionPane(props: SessionPaneProps) {
   const [renaming, setRenaming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   useEffect(() => setRenaming(false), [id]);
+  const float = useChatFloat();
+  const banner = props.showConnection !== false && <ConnectionBanner app={app} onRestart={store.restartDock} />;
 
   return (
-    <section className={`flex min-h-0 min-w-0 flex-1 flex-col ${props.bare ? "" : "glass-pane bg-pane"}`}>
-      {!props.bare && (
+    <section ref={float.root} className={`flex min-h-0 min-w-0 flex-1 flex-col ${props.bare ? "" : "glass-pane chat-float bg-pane"}`}>
+      {props.bare ? (
+        banner
+      ) : (
+        <div ref={float.top} className="chat-top flex shrink-0 flex-col">
         <header
           // @container：分屏窄了先收「单独面板」的字，再收预设胶囊，标题和状态留着、不和右边叠上。
           className={`@container relative flex h-11 shrink-0 items-center justify-between gap-3 border-b border-line-soft pl-4 ${
@@ -126,59 +136,50 @@ export function SessionPane(props: SessionPaneProps) {
             )}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            {session ? (
-              <SessionMenu
-                sessionId={session.id}
-                cwd={session.cwd}
-                onRename={() => setRenaming(true)}
-                onDelete={() => setDeleting(true)}
-              />
-            ) : (
-              <IconButton icon={Ellipsis} label="更多" disabled className="size-7 text-ink-5" />
-            )}
-            {session && props.onPopOut && (
-              <IconButton icon={AppWindow} label="在新窗口打开" size={14} onClick={props.onPopOut} className="size-7" />
-            )}
-            {session && props.onDock && (
-              <button
-                type="button"
-                title="收回壳内"
-                onClick={props.onDock}
-                className="motion-colors flex h-7 items-center gap-1 rounded-lg border border-line-strong bg-white px-2.5 text-xs font-medium text-ink-2 hover:bg-hover"
-              >
-                <PanelBottom size={12} className="text-ink-3" />
-                重新停靠
-              </button>
-            )}
-            {session && !props.onDock && props.onDetach && (
-              <button
-                type="button"
-                title="拆到工作台（可再拖出成独立窗口）"
-                onClick={props.onDetach}
-                className="motion-colors flex h-7 items-center gap-1 rounded-lg border border-line-strong bg-white px-2.5 text-xs font-medium text-ink-2 hover:bg-hover"
-              >
-                <SquareSplitHorizontal size={12} className="text-ink-3" />
-                <span className="hidden @[34rem]:inline">单独面板</span>
-              </button>
-            )}
+            {/* 玻璃材质下这一组合成一颗胶囊（glass-capsule）；平面照旧是各自的按钮。 */}
+            <div className="glass-capsule flex shrink-0 items-center gap-1.5">
+              {session ? (
+                <SessionMenu
+                  sessionId={session.id}
+                  cwd={session.cwd}
+                  onRename={() => setRenaming(true)}
+                  onDelete={() => setDeleting(true)}
+                />
+              ) : (
+                <IconButton icon={Ellipsis} label="更多" disabled className="size-7 text-ink-5" />
+              )}
+              {session && props.onPopOut && (
+                <IconButton icon={AppWindow} label="在新窗口打开" size={14} onClick={props.onPopOut} className="size-7" />
+              )}
+              {session && props.onDock && (
+                <button type="button" title="收回壳内" onClick={props.onDock} className={headButton}>
+                  <PanelBottom size={12} className="text-ink-3" />
+                  重新停靠
+                </button>
+              )}
+              {session && !props.onDock && props.onDetach && (
+                <button type="button" title="拆到工作台（可再拖出成独立窗口）" onClick={props.onDetach} className={headButton}>
+                  <SquareSplitHorizontal size={12} className="text-ink-3" />
+                  <span className="hidden @[34rem]:inline">单独面板</span>
+                </button>
+              )}
+            </div>
             {props.sideToggle}
             {props.onClosePane && (
-              <button
-                type="button"
-                onClick={props.onClosePane}
-                className="motion-colors flex h-7 items-center gap-1 rounded-lg border border-line-strong bg-white px-2.5 text-xs font-medium text-ink-2 hover:bg-hover"
-              >
-                <X size={12} className="text-ink-3" />
-                {props.closeLabel ?? "关闭面板"}
-              </button>
+              <div className="glass-capsule flex shrink-0">
+                <button type="button" onClick={props.onClosePane} className={headButton}>
+                  <X size={12} className="text-ink-3" />
+                  {props.closeLabel ?? "关闭面板"}
+                </button>
+              </div>
             )}
           </div>
         </header>
+          {/* 画布（bare）上卡片和 1D 的头已经写了来源，那边不重复。 */}
+          {session?.lineage && <OriginStrip session={session} />}
+          {banner}
+        </div>
       )}
-      {/* 画布（bare）上卡片和 1D 的头已经写了来源，这里不重复。 */}
-      {!props.bare && session?.lineage && <OriginStrip session={session} />}
-
-      {props.showConnection !== false && <ConnectionBanner app={app} onRestart={store.restartDock} />}
 
       {session ? (
         // 对话流抛错只换掉对话流：输入框还在，换个会话自动重来。
@@ -193,7 +194,7 @@ export function SessionPane(props: SessionPaneProps) {
         props.empty
       )}
 
-      {session && <SessionInput session={session} onOpenSlot={props.onOpenSlot} />}
+      {session && <SessionInput ref={float.bottom} session={session} onOpenSlot={props.onOpenSlot} />}
       {session && deleting && (
         <DeleteConfirm
           onCancel={() => setDeleting(false)}
@@ -217,10 +218,13 @@ export function SessionInput({
   session,
   onOpenSlot,
   className,
+  ref,
 }: {
   session: SessionSummary;
   onOpenSlot?: (slot: string) => void;
   className?: string;
+  /** 会话区量它的高度（chatFloat.ts）。 */
+  ref?: Ref<HTMLDivElement>;
 }) {
   const store = useDockStore();
   const id = session.id;
@@ -235,7 +239,8 @@ export function SessionInput({
   const shown = useSyncExternalStore(stage?.claims.subscribe ?? noSubscribe, stage?.claims.getShown ?? noClaim);
   return (
     <div
-      className={className ?? `flex max-h-[75%] min-h-0 flex-col ${stage ? "" : `mx-auto w-full ${COMPOSER_WIDTH}`}`}
+      ref={ref}
+      className={className ?? `chat-bottom flex max-h-[75%] min-h-0 flex-col ${stage ? "" : `mx-auto w-full ${COMPOSER_WIDTH}`}`}
       style={className === undefined ? stage?.composer : undefined}
     >
       {app.queued.get(id) && (

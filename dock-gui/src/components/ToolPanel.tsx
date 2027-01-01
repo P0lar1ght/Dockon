@@ -136,7 +136,7 @@ export function ToolPanel({
         {sideToggle}
       </div>
       {/* 条目多（内置 + 插件面板 + MCP 应用 + 沙箱）、窗口又矮时，靠滚动够到最后几行，不能被外层裁掉。 */}
-      <div className="thin-scroll flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-3">
+      <div className="glass-tiles thin-scroll flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-3">
         {tools.map(({ icon: Icon, label, shortcut, onClick, active, badge, dot }) => (
           <button
             key={label}

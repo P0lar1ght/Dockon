@@ -243,6 +243,11 @@ body {
   min-height: 0;
   overflow: hidden;
 }
+/* 开着的时候不写死 0：WebKit 里列变窄、文字多折一行后，写死 0 的那一行高度不重算，最后一行被切掉
+   （开右侧面板就能看到）。overflow: hidden 的子项 auto 也是 0，展开动画照旧。 */
+.fold[data-open="true"] > * {
+  min-height: auto;
+}
 
 .rotate-open {
   transition: transform var(--dur-base) var(--ease-out);
@@ -1084,18 +1089,18 @@ body {
 }
 
 /* ---- 玻璃材质（设置 › 外观 › 材质；默认平面 = 设计稿原样） ----
-   手法取自 Solid Glass（MIT，github.com/deeplethe/solid-glass）：
-   - 质感只在边上：顶边一道高光、一圈细线、底下一层阴影；面上不铺渐变。
-   - 厚度即层级：侧栏最薄，菜单 / 弹层最厚、最不透。
-   - 一种状态：选中的行是一小块透明玻璃。
+   - 两种东西分开：能按的、浮着的是玻璃片（菜单、弹层、对话框、输入框、工具卡、头上的胶囊）；
+     只是读的（消息、代码、表格、设置分组）一层很淡的灰底，不描边、不落影。
+   - 玻璃片用系统的液态玻璃（macOS 26 起，webkit.rs 打开的开关）；没有就退回 CSS 画的磨砂。
+   - 窗口底、侧栏、会话区跟着「透明度」变薄；字底下始终留一层，薄到头也读得清。
    规则不进 @layer：要压过 Tailwind 的 bg-white/95、border、shadow 工具类。 */
 :root {
   /* 玻璃的「白」和「烟灰」：浅色是白玻璃 + 深色细线 / 烟灰；深色主题下换成深灰玻璃 + 浅色细线（见下）。
      下面各层都写成 oklch(var(--gw) / 透明度)，两套主题共用一份规则。 */
   --gw: 1 0 0;
   --gs: 0.38 0.03 265;
-  /* 白色层的强度：1 − 设置里的透明度（prefs.ts 写在 <html> 上）。下面各层白都按它缩放，0.5 = 默认观感。
-     弹层、对话框、输入框不跟它走：浮着的东西要一直读得清。 */
+  /* 白色层的强度：1 − 设置里的透明度（prefs.ts 写在 <html> 上），0.5 = 默认观感。
+     玻璃片不跟它走：浮着的东西要一直读得清。 */
   --glass-alpha: 0.5;
   --glass-page: oklch(0.925 0.007 265);
   /* 玻璃底下的三处光，淡到整页仍像一块平面。 */
@@ -1103,41 +1108,95 @@ body {
   --glass-light-2: oklch(0.75 0.08 240 / 11%);
   --glass-light-3: oklch(0.68 0.13 165 / 4%);
 
-  --glass-sidebar: oklch(var(--gw) / calc(var(--glass-alpha) * 110%));
+  /* 字底下至少留多厚：再薄，最坏的壁纸（浅色界面配纯黑、深色界面配纯白）上正文不到 4.5:1。 */
+  --glass-floor: 0.52;
+  /* 侧栏、工具栏：最薄停在默认那一档。 */
+  --glass-side: max(0.3, var(--glass-alpha) * 0.6);
+  /* 会话区的底（到页边都是它）和正文那一列另加的一层：两层叠起来正好不低于 --glass-floor。 */
+  --glass-base: calc(var(--glass-alpha) * 0.8 + 0.02);
+  --glass-veil: max(0, (var(--glass-floor) - var(--glass-base)) / (1 - var(--glass-base)));
+
+  --glass-sidebar: oklch(var(--gw) / var(--glass-side));
+  --glass-pane: oklch(var(--gw) / max(var(--glass-floor), var(--glass-base)));
+  /* 面上的白块（按钮、分段控件选中的那一格）。 */
+  --glass-white: oklch(var(--gw) / calc(var(--glass-alpha) * 0.4 + 0.3));
+  /* CSS 画的磨砂：没有系统玻璃时的玻璃片、右侧面板的书页、启动画面。 */
+  --glass-blur: blur(26px) saturate(180%);
   --glass-popover: oklch(var(--gw) / 84%);
   --glass-popover-solid: oklch(var(--gw) / 97%);
-  --glass-blur: blur(26px) saturate(180%);
+  /* 浅彩底（提示、徽标）换成半透的同色后的浓淡。 */
+  --glass-hue: 1;
 
   --glass-rim: oklch(var(--gw) / 90%);
   --glass-inner: oklch(var(--gw) / 35%);
   --glass-edge: oklch(var(--gs) / 12%);
-  --glass-popover-edge: oklch(var(--gs) / 22%);
-  --glass-popover-under: oklch(var(--gs) / 16%);
   --glass-contact: oklch(0.25 0.03 265 / 6%);
-  --glass-shade: oklch(0.3 0.06 265 / 28%);
-  --glass-lift: oklch(0.25 0.03 265 / 14%);
-  --glass-state: oklch(var(--gw) / calc(var(--glass-alpha) * 100% + 18%));
-  /* 阅读面（会话区、终端）：最厚的一层，几乎是白的，只透一点底色。 */
-  --glass-pane: oklch(var(--gw) / calc(var(--glass-alpha) * 80% + 2%));
+  --glass-shade: oklch(0.3 0.06 265 / 32%);
+  --glass-lift: oklch(0.25 0.03 265 / 16%);
+
+  /* 玻璃片：底下揉开多少、垫多厚的白。白再薄，压在深色代码块上的字不到 4.5:1。
+     系统玻璃自己会提亮，先压暗一点，颜色才不被冲成白的。 */
+  --float-blur: blur(6px) saturate(185%) brightness(88%);
+  --float-fill: oklch(var(--gw) / 32%);
+  --float-tile-blur: blur(2px) saturate(170%) brightness(89%);
+  --float-tile-fill: oklch(var(--gw) / 21%);
+  --float-line: oklch(var(--gs) / 24%);
 }
-/* 深色主题的玻璃：深灰玻璃、浅色细线；顶边的光弱一点，落影深一点。 */
+/* 深色主题的玻璃：深灰玻璃、浅色细线；顶边的光弱一点，落影深一点。
+   玻璃片先把底下压暗：只垫深灰的话，压在白网页、白 PDF 上的浅色字看不见。 */
 :root[data-theme="dark"] {
   --gw: 0.27 0.006 286;
   --gs: 0.93 0.005 286;
+  --glass-floor: 0.67;
+  /* 侧栏的浅色字压在亮壁纸上更吃亏，比浅色主题厚一档。 */
+  --glass-side: max(0.5, var(--glass-alpha) * 0.6 + 0.2);
   --glass-page: oklch(0.2 0.006 286);
   --glass-light-1: oklch(0.6 0.12 165 / 6%);
   --glass-light-2: oklch(0.6 0.1 250 / 9%);
   --glass-light-3: oklch(0.6 0.12 165 / 4%);
-  --glass-popover: oklch(0.29 0.006 286 / 86%);
-  --glass-popover-solid: oklch(0.29 0.006 286 / 97%);
+  --glass-hue: 1.9;
   --glass-rim: oklch(1 0 0 / 9%);
   --glass-inner: oklch(1 0 0 / 5%);
   --glass-edge: oklch(0.95 0.01 286 / 10%);
-  --glass-popover-edge: oklch(0.95 0.01 286 / 16%);
-  --glass-popover-under: oklch(0 0 0 / 30%);
   --glass-contact: oklch(0 0 0 / 25%);
-  --glass-shade: oklch(0 0 0 / 45%);
-  --glass-lift: oklch(0 0 0 / 30%);
+  --glass-shade: oklch(0 0 0 / 55%);
+  --glass-lift: oklch(0 0 0 / 34%);
+  --float-blur: blur(6px) saturate(280%) brightness(42%);
+  --float-fill: oklch(var(--gw) / 44%);
+  --float-tile-blur: blur(2px) saturate(210%) brightness(62%);
+  --float-tile-fill: oklch(var(--gw) / 26%);
+  --float-line: oklch(0 0 0 / 55%);
+}
+/* 灰字在半透的底上会发虚：说明字、快捷键、占位各深一档（深色主题是各亮一档）。 */
+[data-material="glass"] {
+  --color-ink-3: #515156;
+  --color-ink-4: #68686e;
+  --color-ink-5: #94949b;
+}
+:root[data-theme="dark"][data-material="glass"] {
+  --color-ink-3: #bdbdc4;
+  --color-ink-4: #a2a2aa;
+  --color-ink-5: #77777e;
+}
+/* 深色玻璃上的强调色字（选中的导航、链接）：蓝字落在蓝调的底上看不清，提亮。按钮、标记的底色不动。 */
+:root[data-theme="dark"][data-material="glass"] .text-accent {
+  color: color-mix(in oklab, var(--color-accent) 58%, white);
+}
+/* 系统「增强对比度」（prefs.ts 写 data-contrast）：灰字、细线再深一档，玻璃片垫厚。 */
+[data-material="glass"][data-contrast="more"] {
+  --color-ink-3: #3a3a3e;
+  --color-ink-4: #4a4a4f;
+  --color-ink-5: #66666c;
+  --glass-floor: 0.8;
+  --glass-edge: oklch(var(--gs) / 34%);
+  --float-fill: oklch(var(--gw) / 66%);
+  --float-tile-fill: oklch(var(--gw) / 60%);
+  --float-line: oklch(var(--gs) / 62%);
+}
+:root[data-theme="dark"][data-material="glass"][data-contrast="more"] {
+  --color-ink-3: #dadae0;
+  --color-ink-4: #c6c6cd;
+  --color-ink-5: #a2a2aa;
 }
 
 /* 窗口底：不透明的冷灰 + 三处光。fixed：工作台滚动时光不跟着走。 */
@@ -1152,14 +1211,11 @@ body {
   background-attachment: fixed;
 }
 
-/* 侧栏：最薄的一片，立着，朝页面那一侧有光。
-   背后只有窗口底（平滑的渐变），模糊了也一样：不加 backdrop-filter，省一层合成。 */
+/* 侧栏、终端栏：最薄的一片，朝页面那一侧有光。背后只有窗口底，不加模糊。 */
 [data-material="glass"] .glass-sidebar {
   background-color: var(--glass-sidebar);
   border-right-color: var(--glass-edge);
-  box-shadow:
-    inset -1px 0 0 var(--glass-inner),
-    inset 0 1px 0 var(--glass-inner);
+  box-shadow: inset -1px 0 0 var(--glass-inner);
 }
 
 /* 启动画面：和侧栏同一层白，糊住底下还没铺好的界面（Codex 那种磨砂整窗）。 */
@@ -1169,19 +1225,33 @@ body {
   -webkit-backdrop-filter: var(--glass-blur);
 }
 
-/* 选中的那一行：一小块透明玻璃，顶边亮、细线围一圈、轻轻落在侧栏上。 */
+/* 选中的那一行：一小片薄玻璃落在侧栏上（画出来的，不用系统玻璃：列表长，片数多）。 */
 [data-material="glass"] .glass-state {
-  background-color: var(--glass-state);
+  background: linear-gradient(165deg, oklch(var(--gw) / 62%), oklch(var(--gw) / 34%));
   box-shadow:
-    inset 0 1px 0 var(--glass-rim),
-    0 0 0 1px var(--glass-edge),
-    0 1px 2px var(--glass-contact);
+    inset 0 1px 1px var(--glass-rim),
+    0 0 0 0.5px var(--float-line),
+    0 3px 8px -4px var(--glass-shade);
 }
 
-/* 阅读面：会话区、侧边聊天、子代理、终端。不是一块白板，是最厚的那层玻璃：
-   透一点底下的材质，和侧栏连成一块；字照样读得清。 */
+/* 阅读面：会话区、设置、各个面板。透一点底下的材质，和侧栏连成一块；字照样读得清。 */
 [data-material="glass"] .glass-pane {
   background-color: var(--glass-pane);
+}
+/* 会话区（chat-float，见 SessionPane）：只在字底下留够厚度，从中间往两边淡掉，页边照设置里的透明度透。
+   第一层是正文那一列，第二层是头上写标题的那一条。 */
+[data-material="glass"] .glass-pane.chat-float {
+  --veil: oklch(var(--gw) / var(--glass-veil));
+  background:
+    linear-gradient(
+      90deg,
+      transparent,
+      var(--veil) max(28px, calc(50% - 406px)),
+      var(--veil) min(calc(100% - 28px), calc(50% + 406px)),
+      transparent
+    ),
+    linear-gradient(180deg, var(--veil), transparent 76px),
+    oklch(var(--gw) / var(--glass-base));
 }
 /* 整页（Pull Request、定时任务、预设编辑器）盖在会话区上：后面的兄弟节点（会话区、面板）藏起来，
    不卸载、状态都在（同设置页的 settings-open）。玻璃是半透的要藏；平面也要藏——会话区里自带
@@ -1206,34 +1276,31 @@ body {
   background-color: transparent;
 }
 
-/* 会话里的东西（只在 glass-pane 里）：块是半透的白玻璃 + 玻璃边。
-   不加模糊：它们在滚动区里，模糊每帧都要重算，而背后只是阅读面那层玻璃。 */
-[data-material="glass"] .glass-pane .md-surface {
-  background-color: oklch(var(--gw) / calc(var(--glass-alpha) * 84% + 3%));
+/* 只是读的块（消息、代码、表格、工具输出、设置分组）：一层很淡的灰底，不描边、不落影——
+   浮起来的只剩能按的东西。 */
+[data-material="glass"] .md-surface {
+  background-color: oklch(var(--gs) / 5.5%);
   border-color: transparent;
-  box-shadow:
-    inset 0 1px 0 var(--glass-rim),
-    0 0 0 1px var(--glass-edge),
-    0 1px 2px var(--glass-contact);
+  box-shadow: none;
 }
-/* 块的头（代码块语言栏、表头、「展开」条）：一层很淡的烟灰。 */
-[data-material="glass"] .glass-pane .md-surface-head {
-  background-color: oklch(var(--gs) / 4%);
+/* 块的头（代码块语言栏、表头、「展开」条）和块里的块。 */
+[data-material="glass"] .md-surface-head {
+  background-color: oklch(var(--gs) / 3.5%);
 }
-[data-material="glass"] .glass-pane .md-surface-fill {
-  background-color: oklch(var(--gw) / calc(var(--glass-alpha) * 70%));
-}
-[data-material="glass"] .glass-pane .md-quote {
+[data-material="glass"] .md-surface-fill {
   background-color: oklch(var(--gs) / 5%);
 }
-[data-material="glass"] .glass-pane .md-inline-code {
-  background-color: oklch(var(--gs) / 7%);
+[data-material="glass"] .md-quote {
+  background-color: oklch(var(--gs) / 4.5%);
 }
-/* 代码正文：浅色高亮主题调半透；深色主题留厚，浅色字才读得清。 */
-[data-material="glass"] .glass-pane .md-code {
-  background: color-mix(in srgb, var(--code-bg, #fbfbfc) 40%, transparent);
+[data-material="glass"] .md-inline-code {
+  background-color: oklch(var(--gs) / 8%);
 }
-[data-material="glass"] .glass-pane .md-code[data-dark] {
+/* 代码正文：浅色高亮主题不铺底（块已经有一层）；深色主题留厚，浅色字才读得清。 */
+[data-material="glass"] .md-code {
+  background: transparent;
+}
+[data-material="glass"] .md-code[data-dark] {
   background: color-mix(in srgb, var(--code-bg) 90%, transparent);
 }
 /* 折起的长内容（计划卡）：平面是盖一层白渐变；玻璃底是半透的，白渐变会成一道白带，改成正文自己往下淡出。 */
@@ -1249,245 +1316,491 @@ body {
   position: static;
   background: transparent !important;
 }
-/* 你发的消息：一小块透明玻璃。 */
-[data-material="glass"] .glass-pane .glass-bubble {
-  background-color: oklch(var(--gw) / calc(var(--glass-alpha) * 120%));
-  box-shadow:
-    inset 0 1px 0 var(--glass-rim),
-    0 0 0 1px var(--glass-edge),
-    0 1px 2px var(--glass-contact);
+/* 你发的消息。 */
+[data-material="glass"] .glass-bubble {
+  background-color: oklch(var(--gs) / 8%);
 }
-/* 阅读面里的分隔线：不透的 #e8e8ec 在玻璃上是一道亮痕，换成半透的深色细线。 */
-[data-material="glass"] .glass-pane .border-line-soft {
-  border-color: oklch(var(--gs) / 8%);
-}
-[data-material="glass"] .glass-pane .border-line {
-  border-color: oklch(var(--gs) / 11%);
-}
-[data-material="glass"] .glass-pane .border-line-strong {
-  border-color: oklch(var(--gs) / 15%);
-}
-[data-material="glass"] .glass-pane .bg-line {
-  background-color: oklch(var(--gs) / 11%);
-}
-/* 上面的线色规则和 .md-surface 一样具体、又写在后面：块自己的边框在这里再清掉一次，细线交给阴影画，免得两圈。 */
-[data-material="glass"] .glass-pane .md-surface {
-  border-color: transparent;
-}
+/* 手写的浅色底、浅灰线（bg-white、bg-[#f5f5f7]、border-line…）换成半透的：见 scripts/glass-colors.mjs 生成的表。 */
 
-/* 玻璃面（阅读面 glass-pane、侧栏 glass-sidebar）里手写的浅色底：统一换成玻璃，不用一个个组件改类名。
-   白 → 半透白，灰 → 烟灰，浅色提示底（蓝红橙绿紫）→ 同色的半透；彩色实底（按钮、强调色、黑按钮）不动。
-   浮着的东西（absolute / fixed、弹层、对话框）、自带玻璃画法的类，
-   和 glass-keep（开关圆钮、PDF 页面、表格、画布这类「纸」）保持原样。新写的浅色底按色系加进对应一组。 */
-/* 白：半透白 */
-[data-material="glass"] :is(.glass-pane, .glass-sidebar) :is(.bg-white, .bg-pane, .bg-\[\#fafafa\], .bg-\[\#fafafb\], .bg-\[\#fbfbfb\], .bg-\[\#fbfbfd\], .bg-\[\#fcfcfd\]):not(.absolute, .fixed, .glass-pane, .glass-popover, .glass-dialog, .glass-card, .glass-tile, .glass-state, .glass-bubble, .md-surface, .md-surface-head, .md-surface-fill, .md-quote, .md-inline-code, .glass-keep) {
-  background-color: oklch(var(--gw) / calc(var(--glass-alpha) * 90% + 5%));
+/* 铺满一块玻璃面的区域（面板正文、空状态、编辑器右半边）：底已经有了，不再叠一层白。 */
+[data-material="glass"] .glass-through {
+  background: none;
 }
-/* 浅灰：一层很淡的烟灰 */
-[data-material="glass"] :is(.glass-pane, .glass-sidebar) :is(.bg-window, .bg-sidebar, .bg-\[\#fafafc\], .bg-\[\#f5f5f7\], .bg-\[\#f7f7f8\], .bg-\[\#f6f6f8\], .bg-\[\#f3f3f5\]):not(.absolute, .fixed, .glass-pane, .glass-popover, .glass-dialog, .glass-card, .glass-tile, .glass-state, .glass-bubble, .md-surface, .md-surface-head, .md-surface-fill, .md-quote, .md-inline-code, .glass-keep) {
-  background-color: oklch(var(--gs) / 4%);
-}
-/* 填充（输入框、分段控件底、图标圆） */
-[data-material="glass"] :is(.glass-pane, .glass-sidebar) :is(.bg-fill, .bg-\[\#f2f2f7\], .bg-\[\#f2f2f4\], .bg-\[\#f0f0f2\], .bg-\[\#f0f0f2e6\], .bg-\[\#f0f0f3\], .bg-\[\#efeff2\], .bg-\[\#eaeaee\], .bg-\[\#eaebee\], .bg-\[\#ececf0\]):not(.absolute, .fixed, .glass-pane, .glass-popover, .glass-dialog, .glass-card, .glass-tile, .glass-state, .glass-bubble, .md-surface, .md-surface-head, .md-surface-fill, .md-quote, .md-inline-code, .glass-keep) {
-  background-color: oklch(var(--gs) / 7%);
-}
-/* 选中 / 标签 */
-[data-material="glass"] :is(.glass-pane, .glass-sidebar) :is(.bg-selected, .bg-hover, .bg-\[\#e8e8ec\], .bg-\[\#e8e8ed\], .bg-\[\#e5e5ea\], .bg-\[\#e4e6ea\]):not(.absolute, .fixed, .glass-pane, .glass-popover, .glass-dialog, .glass-card, .glass-tile, .glass-state, .glass-bubble, .md-surface, .md-surface-head, .md-surface-fill, .md-quote, .md-inline-code, .glass-keep) {
-  background-color: oklch(var(--gs) / 9%);
-}
-/* 浅蓝 */
-[data-material="glass"] :is(.glass-pane, .glass-sidebar) :is(.bg-\[\#f0f7ff\], .bg-\[\#eaf3ff\], .bg-\[\#eef5ff\], .bg-\[\#f5f9ff\], .bg-\[\#f5f8ff\], .bg-\[\#e8f1ff\]):not(.absolute, .fixed, .glass-keep) {
-  background-color: color-mix(in srgb, var(--color-accent) 9%, transparent);
-}
-/* 蓝 */
-[data-material="glass"] :is(.glass-pane, .glass-sidebar) :is(.bg-\[\#dbeafe\]):not(.absolute, .fixed, .glass-keep) {
-  background-color: color-mix(in srgb, var(--color-accent) 15%, transparent);
-}
-/* 浅红 */
-[data-material="glass"] :is(.glass-pane, .glass-sidebar) :is(.bg-\[\#fef2f2\], .bg-\[\#fff5f5\], .bg-\[\#fef6f6\], .bg-\[\#fff1f0\], .bg-\[\#fff0ef\], .bg-\[\#fff6f5\], .bg-\[\#fff8f7\]):not(.absolute, .fixed, .glass-keep) {
-  background-color: color-mix(in srgb, #ff3b30 8%, transparent);
-}
-/* 红（删掉的行） */
-[data-material="glass"] :is(.glass-pane, .glass-sidebar) :is(.bg-\[\#fdecec\], .bg-\[\#fee2e2\]):not(.absolute, .fixed, .glass-keep) {
-  background-color: color-mix(in srgb, #ff3b30 13%, transparent);
-}
-/* 浅橙 / 浅黄 */
-[data-material="glass"] :is(.glass-pane, .glass-sidebar) :is(.bg-\[\#fff8e6\], .bg-\[\#fff4cc\], .bg-\[\#fff8eb\], .bg-\[\#fff4dc\], .bg-\[\#fff8e1\], .bg-\[\#fff8ec\], .bg-\[\#fffbea\], .bg-\[\#fffbeb\], .bg-\[\#fff7ed\]):not(.absolute, .fixed, .glass-keep) {
-  background-color: color-mix(in srgb, #ff9f0a 11%, transparent);
-}
-/* 黄（标记） */
-[data-material="glass"] :is(.glass-pane, .glass-sidebar) :is(.bg-\[\#fff1a8\]):not(.absolute, .fixed, .glass-keep) {
-  background-color: color-mix(in srgb, #ffcc00 38%, transparent);
-}
-/* 浅绿 */
-[data-material="glass"] :is(.glass-pane, .glass-sidebar) :is(.bg-\[\#eaf8ee\], .bg-\[\#e8f7ee\], .bg-\[\#e9f7ee\], .bg-\[\#effaf3\], .bg-\[\#f0fdf4\], .bg-\[\#f3fbf6\], .bg-\[\#f6fdf8\]):not(.absolute, .fixed, .glass-keep) {
-  background-color: color-mix(in srgb, #34c759 10%, transparent);
-}
-/* 绿（加的行） */
-[data-material="glass"] :is(.glass-pane, .glass-sidebar) :is(.bg-\[\#b7e4c7\]):not(.absolute, .fixed, .glass-keep) {
-  background-color: color-mix(in srgb, #34c759 30%, transparent);
-}
-/* 浅紫 */
-[data-material="glass"] :is(.glass-pane, .glass-sidebar) :is(.bg-\[\#f5f3ff\], .bg-\[\#faf5ff\], .bg-\[\#f3ecff\]):not(.absolute, .fixed, .glass-keep) {
-  background-color: color-mix(in srgb, #af52de 8%, transparent);
-}
-/* 浅粉 */
-[data-material="glass"] :is(.glass-pane, .glass-sidebar) :is(.bg-\[\#fdf2f8\]):not(.absolute, .fixed, .glass-keep) {
-  background-color: color-mix(in srgb, #ff2d55 7%, transparent);
-}
-/* 悬停：不透的 #ededf0 在玻璃上像一块补丁，换半透烟灰。写得比上面具体，压过换过的底色。 */
-[data-material="glass"] :is(.glass-pane, .glass-sidebar) :is(.hover\:bg-hover, .hover\:bg-\[\#ececf0\], .hover\:bg-\[\#f7f7f8\], .hover\:bg-\[\#fafafc\], .hover\:bg-\[\#f5f5f7\], .hover\:bg-\[\#fbfbfc\], .hover\:bg-\[\#e8e8ec\], .hover\:bg-\[\#dcdce0\]):hover:not(.glass-tile, .glass-popover, .glass-keep) {
-  background-color: oklch(var(--gs) / 9%);
-}
-[data-material="glass"] :is(.glass-pane, .glass-sidebar) :is(.hover\:bg-\[\#d1d1d6\]):hover:not(.glass-tile, .glass-popover, .glass-keep) {
-  background-color: oklch(var(--gs) / 15%);
-}
-[data-material="glass"] :is(.glass-pane, .glass-sidebar) :is(.hover\:bg-\[\#eef5ff\], .hover\:bg-\[\#e2eeff\], .hover\:bg-\[\#e4eefb\]):hover:not(.glass-tile, .glass-popover, .glass-keep) {
-  background-color: color-mix(in srgb, var(--color-accent) 13%, transparent);
-}
-[data-material="glass"] :is(.glass-pane, .glass-sidebar) :is(.hover\:bg-\[\#fff5f5\]):hover:not(.glass-tile, .glass-popover, .glass-keep) {
-  background-color: color-mix(in srgb, #ff3b30 10%, transparent);
-}
-[data-material="glass"] :is(.glass-pane, .glass-sidebar) :is(.hover\:bg-\[\#d8f0de\]):hover:not(.glass-tile, .glass-popover, .glass-keep) {
-  background-color: color-mix(in srgb, #34c759 16%, transparent);
-}
-[data-material="glass"] :is(.glass-pane, .glass-sidebar) :is(.hover\:bg-\[\#fef3c7\], .hover\:bg-\[\#fffbeb\]):hover:not(.glass-tile, .glass-popover, .glass-keep) {
-  background-color: color-mix(in srgb, #ff9f0a 15%, transparent);
-}
-[data-material="glass"] :is(.glass-pane, .glass-sidebar) :is(.enabled\:hover\:bg-hover, .enabled\:hover\:bg-\[\#f5f5f7\]):enabled:hover {
-  background-color: oklch(var(--gs) / 9%);
-}
-[data-material="glass"] :is(.glass-pane, .glass-sidebar) .group:hover .group-hover\:bg-\[\#eef5ff\] {
-  background-color: color-mix(in srgb, var(--color-accent) 13%, transparent);
-}
-/* 停用的按钮（还不能提交）：浅灰实底换烟灰。 */
-[data-material="glass"] :is(.glass-pane, .glass-sidebar) :is(.disabled\:bg-line-strong, .disabled\:bg-fill, .disabled\:bg-\[\#f2f2f7\]):disabled {
-  background-color: oklch(var(--gs) / 10%);
-}
-/* 菜单开着的按钮（aria-expanded）。 */
-[data-material="glass"] :is(.glass-pane, .glass-sidebar) :is(.aria-expanded\:bg-selected, .aria-expanded\:bg-\[\#e8e8ec\])[aria-expanded="true"] {
-  background-color: oklch(var(--gs) / 10%);
-}
-[data-material="glass"] :is(.glass-pane, .glass-sidebar) .aria-expanded\:bg-\[\#d1d1d6\][aria-expanded="true"] {
-  background-color: oklch(var(--gs) / 15%);
-}
-/* 分屏拖条那根线：不透的 #e5e5ea 在玻璃上是一道亮痕；悬停照旧变强调色。 */
+/* 分屏拖条那根线：悬停照旧变强调色。 */
 [data-material="glass"] .group:not(:hover) > .glass-hairline {
-  background-color: oklch(var(--gs) / 13%);
-}
-/* 手写色值的分隔线 / 细条同样换半透深色。 */
-[data-material="glass"] .glass-pane :is(.border-\[\#ececf0\], .border-\[\#e5e5ea\], .border-\[\#e8e8ec\]) {
-  border-color: oklch(var(--gs) / 11%);
-}
-[data-material="glass"] :is(.glass-pane, .glass-sidebar) :is(.bg-line-strong, .bg-line-soft) {
   background-color: oklch(var(--gs) / 13%);
 }
 /* 侧栏里的输入框（设置页搜索）：一层淡烟灰。 */
 [data-material="glass"] .glass-field {
   background-color: oklch(var(--gs) / 7%);
 }
-/* 侧栏里的分隔线同样换成半透细线。 */
-[data-material="glass"] .glass-sidebar :is(.border-line, .border-line-soft, .border-line-strong) {
-  border-color: oklch(var(--gs) / 11%);
-}
-[data-material="glass"] .glass-sidebar .bg-line {
-  background-color: oklch(var(--gs) / 11%);
-}
 
 /* 右侧工具面板：同一种立着的薄片，朝页面的是左边。 */
 [data-material="glass"] .glass-sidebar-right {
   border-left-color: var(--glass-edge);
-  box-shadow:
-    inset 1px 0 0 var(--glass-inner),
-    inset 0 1px 0 var(--glass-inner);
+  box-shadow: inset 1px 0 0 var(--glass-inner);
 }
-
-/* 玻璃上的小块（工具面板的按钮）：一小块透明白玻璃；悬停厚一点。 */
-[data-material="glass"] .glass-tile {
-  background-color: oklch(var(--gw) / calc(var(--glass-alpha) * 110%));
-  border-color: transparent;
-  box-shadow:
-    inset 0 1px 0 var(--glass-rim),
-    0 0 0 1px var(--glass-edge),
-    0 1px 2px var(--glass-contact);
-}
-[data-material="glass"] .glass-tile:hover {
-  background-color: oklch(var(--gw) / calc(var(--glass-alpha) * 110% + 23%));
-}
-/* 开着的那块（如终端）：按下去的烟灰玻璃，上沿压一道阴影。 */
-[data-material="glass"] .glass-tile.glass-tile-on {
-  background-color: oklch(var(--gs) / 9%);
-  box-shadow:
-    inset 0 1px 2px oklch(0.3 0.06 265 / 16%),
-    inset 0 -1px 0 oklch(var(--gw) / 50%),
-    0 0 0 1px var(--glass-edge);
-}
-
 /* 横条（终端标签栏）：薄片横着放，顶边一道光。 */
 [data-material="glass"] .glass-bar {
   background-color: var(--glass-sidebar);
   box-shadow: inset 0 1px 0 var(--glass-inner);
 }
 
-/* 输入框：浮在会话区上的一块卡片厚度的玻璃。底下不滚东西，不加模糊（零成本），质感全在边上。 */
-[data-material="glass"] .glass-card {
-  background-color: oklch(var(--gw) / 92%);
-  box-shadow:
-    inset 0 1px 0 var(--glass-rim),
-    0 0 0 1px var(--glass-edge),
-    0 1px 2px var(--glass-contact),
-    0 14px 34px -16px var(--glass-shade);
-}
-[data-material="glass"] .glass-card:not(.border-accent) {
+/* ---- 玻璃片 ----
+   能按的、浮着的：菜单和弹层 glass-popover、对话框 glass-dialog、输入框 glass-card、工具卡 glass-tile、
+   头上的胶囊 glass-capsule、输入框上面那几块 glass-note。一片三层，都垫在内容底下：
+   - ::before 把底下揉开一点，再垫一层薄白（字读得清）；
+   - ::after 是系统液态玻璃：边上折射、有一道光；
+   - 自己只画细线和落影。
+   模糊和系统玻璃要分两个元素：写在一起时后者把前者顶掉（macOS 27 实测）。
+   画在伪元素上而不是自己身上：自己带 backdrop-filter 的话，里面再弹出来的东西模糊不到外面，
+   fixed 的后代也会跑偏。代价：
+   - 这些类不能自己滚（伪元素会跟着滚走），要滚就在里面再套一层；
+   - 自己和外层不能动透明度、filter、mask：那样玻璃取不到底下的画面，只剩一块空的。进场动画见下。
+   Spatial 画布（.sw-flow）有自己的一套实底皮肤，不在内。 */
+[data-material="glass"]
+  :is(.glass-popover, .glass-dialog, .glass-card, .glass-tile, .glass-capsule, .glass-note):not(:where(.sw-flow *)) {
+  --float-bleed: 0px;
+  --fill: var(--float-fill);
+  --blur: var(--float-blur);
+  isolation: isolate;
+  background: none;
   border-color: transparent;
-}
-/* 聚焦：细线收紧、影子拉长，像被拿起来一点（位移照旧由组件给）。 */
-[data-material="glass"] .glass-card:focus-within:not(.border-accent) {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
   box-shadow:
-    inset 0 1px 0 var(--glass-rim),
-    0 0 0 1px var(--glass-popover-edge),
-    0 2px 4px var(--glass-contact),
-    0 22px 48px -18px var(--glass-shade);
-}
-/* 拖图片进来：留着强调色的边和外圈。 */
-[data-material="glass"] .glass-card.border-accent {
-  box-shadow: 0 0 0 3px color-mix(in oklch, var(--color-accent) 15%, transparent);
+    0 0 0 0.5px var(--float-line),
+    0 24px 56px -20px var(--glass-shade),
+    0 6px 16px -6px var(--glass-lift);
+
+  &:not(.absolute, .fixed, .sticky) {
+    position: relative;
+  }
+  /* 自己有边框的：边框留着宽度（布局不挪），玻璃铺到边框外沿。裁切的铺不出去，边框直接不要。 */
+  &.border {
+    --float-bleed: -1px;
+  }
+  &.overflow-hidden {
+    --float-bleed: 0px;
+    border-width: 0;
+  }
+  &::before,
+  &::after {
+    content: "";
+    position: absolute;
+    inset: var(--float-bleed);
+    z-index: -1;
+    border-radius: inherit;
+    pointer-events: none;
+  }
+  /* 没有系统玻璃（macOS 26 以前、浏览器预览）：一层厚磨砂 + 顶边一道光。 */
+  &::before {
+    background: var(--glass-popover);
+    -webkit-backdrop-filter: var(--glass-blur);
+    backdrop-filter: var(--glass-blur);
+  }
+  &::after {
+    box-shadow:
+      inset 0 1px 0 var(--glass-rim),
+      inset 0 -1px 0 oklch(var(--gs) / 10%);
+  }
+  @supports (-apple-visual-effect: -apple-system-glass-material-clear) {
+    &::before {
+      background: var(--fill);
+      -webkit-backdrop-filter: var(--blur);
+      backdrop-filter: var(--blur);
+    }
+    &::after {
+      box-shadow: none;
+      -apple-visual-effect: -apple-system-glass-material-clear;
+    }
+  }
 }
 
-/* 对话框：最厚、几乎不透（里面要读要填），浮在遮罩上。 */
-[data-material="glass"] .glass-dialog {
-  background-color: oklch(var(--gw) / 92%);
-  border-color: transparent;
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
+/* 圆角收成两档：菜单、工具卡 14，对话框、输入框、详情卡 22。圆的（回到底部、缩放条）照旧。 */
+[data-material="glass"] .glass-popover:not(.rounded-full, :where(.sw-flow *)) {
+  border-radius: 14px;
+}
+[data-material="glass"] :is(.glass-dialog:not(.slide-in-right), .glass-popover.glass-sheet-lg) {
+  border-radius: 22px;
+}
+
+/* 工具卡、胶囊：叠在工具栏 / 窗口上的一小片，薄一点，落影贴身。 */
+[data-material="glass"] :is(.glass-tile, .glass-capsule) {
+  --fill: var(--float-tile-fill) !important;
+  --blur: var(--float-tile-blur) !important;
   box-shadow:
-    inset 0 1px 0 var(--glass-rim),
-    inset 0 -1px 0 var(--glass-popover-under),
-    0 0 0 1px var(--glass-popover-edge),
-    0 32px 80px -24px var(--glass-shade),
-    0 8px 20px -8px var(--glass-lift);
+    0 0 0 0.5px var(--float-line),
+    0 9px 16px -8px var(--glass-shade),
+    0 2px 4px -1px var(--glass-lift) !important;
+}
+[data-material="glass"] .glass-tile {
+  border-radius: 14px;
+  /* 快捷键、图标：叠了两层，灰字再深一档。 */
+  --color-ink-3: light-dark(#454549, #dcdce2);
+  --color-ink-4: light-dark(#58585e, #c8c8d0);
+}
+/* 卡和卡之间留出落影的地方。 */
+[data-material="glass"] .glass-tiles {
+  gap: 8px;
+}
+/* 指针移上去抬起一点、影子变长；按下去沉一下。 */
+[data-material="glass"] button.glass-tile {
+  transition:
+    transform var(--dur-base) var(--ease-out),
+    box-shadow var(--dur-base) var(--ease-out);
+}
+[data-material="glass"] button.glass-tile:hover {
+  transform: translateY(-1px) scale(1.012);
+  box-shadow:
+    0 0 0 0.5px var(--float-line),
+    0 18px 26px -12px var(--glass-shade),
+    0 4px 8px -2px var(--glass-lift) !important;
+}
+[data-material="glass"] button.glass-tile:active {
+  transform: scale(0.985);
+  transition-duration: 60ms;
+}
+/* 开着的那块（终端）：一直是沉下去的样子。 */
+[data-material="glass"] .glass-tile.glass-tile-on {
+  --fill: oklch(var(--gs) / 16%) !important;
+  box-shadow:
+    0 0 0 0.5px var(--float-line),
+    inset 0 2px 4px oklch(0.3 0.06 265 / 24%) !important;
+}
+
+/* 头上的胶囊：里面的按钮不再各有各的底和边。 */
+[data-material="glass"] .glass-capsule {
+  border-radius: 999px;
+
+  & button {
+    border-color: transparent;
+    border-radius: 999px;
+    background-color: transparent;
+  }
+  & button:enabled:hover {
+    background-color: oklch(var(--gs) / 9%);
+  }
+}
+
+/* 输入框：聚焦时影子拉长，像被拿起来一点（位移照旧由组件给）。 */
+[data-material="glass"] .glass-card:focus-within:not(:where(.sw-flow *)) {
+  box-shadow:
+    0 0 0 0.5px var(--float-line),
+    0 30px 60px -22px var(--glass-shade),
+    0 8px 18px -6px var(--glass-lift);
+}
+/* 拖图片进来：强调色的外圈。 */
+[data-material="glass"] .glass-card.border-accent:not(:where(.sw-flow *)) {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--color-accent) 22%, transparent);
+}
+
+/* 垫在输入框上面的几块（等批准、提问、目标、后台任务、新对话的「在哪跑」）：平面是塞在输入框底下连成一体；
+   玻璃下输入框是透的，塞进去会透出来，改成各自一片，隔开 8px、和输入框一样宽。 */
+[data-material="glass"] .glass-note:not(:where(.sw-flow *)) {
+  --fill: oklch(var(--gw) / 46%);
+  margin: 0 16px 8px;
+  padding-bottom: var(--note-pad, 0px);
+  border-radius: 18px;
+
+  &[data-tone="wait"] {
+    --fill: color-mix(in oklab, #ffb020 30%, oklch(var(--gw) / 60%));
+  }
+  &[data-tone="fail"] {
+    --fill: color-mix(in oklab, #ff3b30 20%, oklch(var(--gw) / 60%));
+  }
+  &[data-tone="done"] {
+    --fill: color-mix(in oklab, #34c759 24%, oklch(var(--gw) / 60%));
+  }
+  &[data-tone="steer"] {
+    --fill: color-mix(in oklab, var(--color-accent) 18%, oklch(var(--gw) / 55%));
+  }
+}
+/* 排队的话：一颗小气泡，位置不动。 */
+[data-material="glass"] .glass-note.glass-note-bubble:not(:where(.sw-flow *)) {
+  margin: 0;
+  padding-bottom: 10px;
+  border-radius: 16px 16px 5px 16px;
+}
+
+/* 浮层里面那一层（平面外观的底、边、影子都在它上面）：玻璃下只管滚动和排版。 */
+[data-material="glass"] .glass-popover > .float-body {
+  border-color: transparent;
+  border-radius: inherit;
+  background: none;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+[data-material="glass"] .glass-popover .float-row {
+  margin-inline: 5px;
+  border-radius: 8px;
+}
+/* 吸底的一条（上下文卡的「压缩上下文」、斜杠菜单的提示行）：不铺底，滚到它后面的内容自己淡掉。
+   --foot 是它的高度，组件给。 */
+[data-material="glass"] .glass-popover .float-foot {
+  border-color: transparent;
+  background: none;
+}
+[data-material="glass"] :is(.glass-popover, .glass-popover *):has(> .float-foot) > .thin-scroll {
+  -webkit-mask-image: linear-gradient(to top, transparent calc(var(--foot) - 6px), #000 calc(var(--foot) + 14px));
+  mask-image: linear-gradient(to top, transparent calc(var(--foot) - 6px), #000 calc(var(--foot) + 14px));
+}
+/* 上下文圆环、占用条空着的那一段：浅灰在玻璃上看不见，换一层烟灰。 */
+[data-material="glass"] .ring-track {
+  stroke: oklch(var(--gs) / 20%);
+}
+[data-material="glass"] .bar-track {
+  background-color: oklch(var(--gs) / 14%);
+}
+/* 玻璃片上的小胶囊按钮：画出来的一小片（片上再叠系统玻璃，字底下就太花了）。 */
+[data-material="glass"] .glass-knob {
+  background: linear-gradient(165deg, oklch(var(--gw) / 62%), oklch(var(--gw) / 30%));
+  box-shadow:
+    inset 0 1px 1px var(--glass-rim),
+    0 0 0 0.5px var(--float-line),
+    0 4px 9px -4px var(--glass-shade);
+}
+[data-material="glass"] .glass-knob:hover {
+  background: linear-gradient(165deg, oklch(var(--gw) / 82%), oklch(var(--gw) / 50%));
+}
+
+/* ---- 玻璃片怎么出现 ----
+   从按钮里长出来（grow.ts 量好四条边，写在 --from-*）：动的是玻璃的四条边和圆角，不是缩放；
+   落影跟着玻璃走，所以挪到 ::before 上。内容等玻璃长到九成再淡入、缩之前先淡掉，不会露到玻璃外面
+   （别用 clip-path 跟着裁：WebKit 里它不随这几个变量更新，会停在按钮那一小块）。 */
+@property --grow-t {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --grow-r {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --grow-b {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --grow-l {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --grow-radius {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 14px;
+}
+:root {
+  --grow-in: 480ms;
+  --grow-out: 240ms;
+  /* 阻尼 0.8 的弹簧：冲过头一点点再回来。 */
+  --grow-spring: linear(0, 0.068, 0.216, 0.389, 0.553, 0.692, 0.802, 0.883, 0.94, 0.976, 0.998, 1.009, 1.014, 1.015, 1.014, 1.011, 1.009, 1.006, 1.004, 1.003, 1.002, 1.001, 1, 1, 1, 1, 1, 1, 1);
+}
+@keyframes grow-in {
+  /* 先鼓一下（比按钮大一圈），再长开。 */
+  from {
+    --grow-t: calc(var(--from-t) - 2px);
+    --grow-r: calc(var(--from-r) - 3px);
+    --grow-b: calc(var(--from-b) - 2px);
+    --grow-l: calc(var(--from-l) - 3px);
+    --grow-radius: var(--from-radius);
+  }
+}
+@keyframes grow-out {
+  to {
+    --grow-t: var(--from-t);
+    --grow-r: var(--from-r);
+    --grow-b: var(--from-b);
+    --grow-l: var(--from-l);
+    --grow-radius: var(--from-radius);
+  }
+}
+@keyframes float-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes float-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+[data-material="glass"] .glass-grow {
+  --grow-radius: 14px;
+  box-shadow: none !important;
+
+  &.glass-sheet-lg {
+    --grow-radius: 22px;
+  }
+  &[data-grow="in"] {
+    animation: grow-in var(--grow-in) var(--grow-spring) both;
+  }
+  &[data-grow="out"] {
+    animation: grow-out var(--grow-out) cubic-bezier(0.5, 0, 0.2, 1) both;
+  }
+  &::before,
+  &::after {
+    --grow-t: inherit;
+    --grow-r: inherit;
+    --grow-b: inherit;
+    --grow-l: inherit;
+    --grow-radius: inherit;
+  }
+  &::before,
+  &::after {
+    inset: var(--grow-t) var(--grow-r) var(--grow-b) var(--grow-l) !important;
+    border-radius: var(--grow-radius) !important;
+  }
+  &::before {
+    box-shadow:
+      0 0 0 0.5px var(--float-line),
+      0 24px 56px -20px var(--glass-shade),
+      0 6px 16px -6px var(--glass-lift);
+  }
+  &[data-grow="in"] > .float-body {
+    animation: float-fade-in 200ms var(--ease-out) 140ms both;
+  }
+  &[data-grow="out"] > .float-body {
+    animation: float-fade-out 90ms var(--ease-out) both;
+  }
+}
+/* 别的浮层（右键菜单、斜杠菜单、对话框、抽屉）：自己只动位置，玻璃和内容各自淡入。 */
+@keyframes float-rise {
+  from {
+    transform: scale(0.97);
+  }
+}
+@keyframes float-slide {
+  from {
+    transform: translateX(24px);
+  }
+}
+[data-material="glass"] :is(.glass-popover, .glass-dialog):is(.pop-in, .slide-in-right):not(.glass-grow, :where(.sw-flow *)) {
+  animation: float-rise var(--dur-base) var(--ease-out) backwards;
+
+  &.slide-in-right {
+    animation-name: float-slide;
+  }
+  &::before,
+  &::after,
+  & > * {
+    animation: float-fade-in var(--dur-fast) var(--ease-out) backwards;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* 不长不缩，只淡入淡出。 */
+  [data-material="glass"] .glass-grow {
+    animation: none !important;
+
+    &[data-grow="in"]::before,
+    &[data-grow="in"]::after {
+      animation: float-fade-in 160ms linear both !important;
+    }
+    &[data-grow="out"]::before,
+    &[data-grow="out"]::after {
+      animation: float-fade-out 160ms linear both !important;
+    }
+  }
+}
+
+/* ---- 对话铺到底（SessionPane、子代理；chatFloat.ts 量 --chat-top / --chat-bottom） ----
+   对话往两头伸到窗口边，里面留出同样的空白；头栏、输入区浮在上面。
+   字快到头栏就淡下去，从输入框底下穿过去，到窗口底边前淡完。 */
+[data-material="glass"] .chat-float {
+  & > .chat-top {
+    position: relative;
+    z-index: 10;
+    border-bottom-color: transparent;
+
+    & > header {
+      border-bottom-color: transparent;
+    }
+  }
+  & .chat-body {
+    /* 里面带 z-index 的（消息导航）留在里面，不压到输入区弹出来的卡上。 */
+    isolation: isolate;
+    margin-block: calc(var(--chat-top, 0px) * -1) calc(var(--chat-bottom, 0px) * -1);
+  }
+  & .chat-scroll {
+    scroll-padding-top: var(--chat-top, 0px);
+    padding-top: calc(var(--chat-top, 0px) + 16px);
+    padding-bottom: calc(var(--chat-bottom, 0px) + 24px);
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      transparent calc(var(--chat-top, 0px) - 14px),
+      rgb(0 0 0 / 0.08) var(--chat-top, 0px),
+      #000 calc(var(--chat-top, 0px) + 34px),
+      #000 calc(100% - 54px),
+      transparent calc(100% - 14px)
+    );
+    mask-image: linear-gradient(
+      to bottom,
+      transparent calc(var(--chat-top, 0px) - 14px),
+      rgb(0 0 0 / 0.08) var(--chat-top, 0px),
+      #000 calc(var(--chat-top, 0px) + 34px),
+      #000 calc(100% - 54px),
+      transparent calc(100% - 14px)
+    );
+  }
+  & .chat-bottom {
+    position: relative;
+    z-index: 10;
+    /* 两张卡之间的空当点得到下面的对话。 */
+    pointer-events: none;
+
+    & > * {
+      pointer-events: auto;
+    }
+  }
+  & .chat-down {
+    bottom: calc(var(--chat-bottom, 0px) + 12px);
+  }
+}
+/* 工具栏的头栏和会话头是一条：同样不画横线。 */
+[data-material="glass"] .glass-sidebar-right > :first-child {
+  border-bottom-color: transparent;
+}
+
+/* 滑块的圆钮：拖着的时候变成一小块透明玻璃。 */
+[data-material="glass"] input.glass-range {
+  appearance: none;
+  height: 20px;
+  background: linear-gradient(var(--color-accent) 0 0) 0 50% / calc(var(--at, 50) * 1%) 4px no-repeat,
+    linear-gradient(oklch(var(--gs) / 20%) 0 0) 0 50% / 100% 4px no-repeat;
+
+  &::-webkit-slider-thumb {
+    appearance: none;
+    width: 28px;
+    height: 20px;
+    border-radius: 10px;
+    background: #fff;
+    box-shadow:
+      0 0 0 0.5px rgb(0 0 0 / 12%),
+      0 2px 6px oklch(0.3 0.06 265 / 32%);
+    transition:
+      background-color var(--dur-base) var(--ease-out),
+      transform var(--dur-base) var(--ease-out);
+  }
+  &:active::-webkit-slider-thumb {
+    transform: scale(1.3);
+    background: rgb(255 255 255 / 38%);
+    box-shadow:
+      inset 0 1px 1px rgb(255 255 255 / 90%),
+      inset 0 0 5px rgb(255 255 255 / 60%),
+      0 0 0 0.5px rgb(0 0 0 / 16%),
+      0 5px 12px -2px oklch(0.3 0.06 265 / 42%);
+  }
 }
 
 /* 对话框后面的那层磨砂（新建预设）：平面是 85% 的灰，玻璃下变薄，后面的材质还透得出来（模糊照旧）。 */
 [data-material="glass"] .glass-scrim {
   background-color: oklch(var(--gw) / 35%);
 }
-
-/* 菜单 / 弹层：最厚的一片，浮得最高；背后的对话流在这里才真被模糊。
-   边框留着宽度（不让布局挪 1px），颜色让给细线阴影。 */
-[data-material="glass"] .glass-popover {
-  background-color: var(--glass-popover);
-  border-color: transparent;
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  box-shadow:
-    inset 0 1px 0 var(--glass-rim),
-    inset 0 -1px 0 var(--glass-popover-under),
-    0 0 0 1px var(--glass-popover-edge),
-    0 24px 60px -18px var(--glass-shade),
-    0 6px 16px -6px var(--glass-lift);
-}
-
 /* 原生材质（Tauri 主窗口，prefs.ts 的 syncNativeGlass）：窗口底和侧栏透明，露出 macOS 侧栏材质。
    会话区、设置页仍是不透的面，读字不受背景影响。 */
 [data-material="glass"][data-native-glass],
@@ -1499,10 +1812,6 @@ body {
 [data-material="glass"][data-native-glass] .glass-backdrop {
   background: transparent;
 }
-/* 侧栏、终端栏：薄薄一层白，跟透明度走。Liquid Glass 透明款几乎无色，全透时字压在桌面上读不清。 */
-[data-material="glass"][data-native-glass] :is(.glass-sidebar, .glass-bar) {
-  background: oklch(var(--gw) / calc(var(--glass-alpha) * 60%));
-}
 /* 设置页盖在应用上：它的侧栏要透出原生材质，底下的应用先藏起来（visibility，不卸载、状态都在）。
    预设编辑器（glass-page）是从设置页「编辑」打开的，盖在设置页上面，不能跟着藏——
    以前它也被藏了，点「编辑」看起来没反应。编辑器开着时轮到设置页藏起来（编辑器是半透的）。 */
@@ -1511,11 +1820,6 @@ body {
 }
 [data-material="glass"][data-native-glass] .glass-window.settings-open > .settings-layer:has(~ .glass-page) {
   visibility: hidden;
-}
-
-/* 弹层里吸底的一条（斜杠菜单的提示行）：几乎不透，滚到它底下的项不透出来。 */
-[data-material="glass"] .glass-popover-fill {
-  background-color: var(--glass-popover-solid);
 }
 
 /* 右侧面板叠放（components/PanelStack.tsx）：压在下面的页铺底 + 落影，摊开那页的底交给面板自己。 */

@@ -64,6 +64,7 @@ import { PathLinkContext } from "./markdown/pathLink";
 import { usePathLinker } from "./markdown/usePathLinker";
 import { FollowingContext, TurnSteps } from "./TurnSteps";
 import { NAV_ATTR, navEntries, TurnNav } from "./TurnNav";
+import { coveredTop } from "./chatFloat";
 
 /** 阅读列宽：宽窗口里对话和输入框居中、行不拉太长（SessionPane 的输入区用同一个值）。 */
 export const READING_WIDTH = "max-w-[780px]";
@@ -340,7 +341,7 @@ export function Transcript({
     stick.current = false;
     setAtBottom(false);
     glideTo((el) => {
-      const top = el.scrollTop + node.getBoundingClientRect().top - el.getBoundingClientRect().top - JUMP_GAP;
+      const top = el.scrollTop + node.getBoundingClientRect().top - el.getBoundingClientRect().top - coveredTop(el) - JUMP_GAP;
       return Math.max(0, Math.min(top, el.scrollHeight - el.clientHeight));
     });
   }
@@ -371,7 +372,7 @@ export function Transcript({
     // flex-1：输入框固定在会话区底部，内容短时空白留在对话流下面（不再像 wonder-ui 的
     // ComposerFloating 那样跟着内容浮起来）。basis 是 0 也是为了不挤输入区：basis 按内容高度算时，
     // flex 按「shrink × basis」分摊超出的高度，对话越长输入区被压得越狠（输入区自 #296 起能被压矮）。
-    <div className="relative flex min-h-0 flex-1 flex-col">
+    <div className="chat-body relative flex min-h-0 flex-1 flex-col">
       <div
         ref={scrollRef}
         // 换会话重挂滚动区（进场动效、滚动位置）。和下面的 TurnNav 是兄弟：key 要带前缀，不能都用
@@ -406,7 +407,7 @@ export function Transcript({
           setAtBottom(stick.current);
         }}
         // 底边渐隐：内容滚到输入框边上时淡出，「回到底部」不压在字上（贴底时那一截是 pb-6 的留白）。
-        className={`thin-scroll enter-fade flex min-h-0 shrink flex-col overflow-y-auto pb-6 pt-4 select-text [overflow-anchor:none] [mask-image:linear-gradient(to_bottom,black_calc(100%-24px),transparent)] ${
+        className={`chat-scroll thin-scroll enter-fade flex min-h-0 shrink flex-col overflow-y-auto pb-6 pt-4 select-text [overflow-anchor:none] [mask-image:linear-gradient(to_bottom,black_calc(100%-24px),transparent)] ${
           options.compact ? "px-4 [--chat-text:14px]" : options.stage ? "overflow-x-hidden" : "px-8"
         } ${options.stage?.Cover ? "opacity-0" : ""}`}
       >
@@ -471,7 +472,7 @@ export function Transcript({
         aria-label="回到底部"
         onClick={toBottom}
         tabIndex={atBottom ? -1 : 0}
-        className={`glass-popover absolute bottom-3 left-1/2 flex size-9 -translate-x-1/2 items-center justify-center rounded-full border border-line-strong bg-white text-ink-2 shadow-[0px_4px_14px_rgba(0,0,0,0.1)] transition-[opacity,transform] duration-[var(--dur-base)] ease-[var(--ease-out)] hover:bg-hover ${
+        className={`glass-popover chat-down absolute bottom-3 left-1/2 flex size-9 -translate-x-1/2 items-center justify-center rounded-full border border-line-strong bg-white text-ink-2 shadow-[0px_4px_14px_rgba(0,0,0,0.1)] transition-[opacity,transform] duration-[var(--dur-base)] ease-[var(--ease-out)] hover:bg-hover ${
           atBottom || options.stage?.Cover ? "pointer-events-none translate-y-2 opacity-0" : "translate-y-0 opacity-100"
         }`}
       >
