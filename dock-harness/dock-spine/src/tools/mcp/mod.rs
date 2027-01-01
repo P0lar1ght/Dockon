@@ -106,7 +106,16 @@ pub fn session_key(sessions: &Sessions) -> String {
 pub fn view(exec: &Context) -> Option<serde_json::Value> {
     let mcp = exec.get::<Mcp>(MCP)?;
     let presets = exec.get::<crate::agent::presets::AgentPresets>(crate::names::AGENT_PRESETS);
-    let allowed = |server: &str| presets.as_ref().is_none_or(|p| p.allows_mcp_server(server));
+    let here = exec
+        .get::<Sessions>(SESSIONS)
+        .map(|s| s.identity().to_string());
+    // 别的页带来的服务器不是这一页的：连名字都不列。
+    let allowed = |server: &str| {
+        presets.as_ref().is_none_or(|p| p.allows_mcp_server(server))
+            && mcp
+                .page_of_server(server)
+                .is_none_or(|page| Some(page) == here)
+    };
     let callable = exec
         .get::<Tools>(TOOLS)
         .is_none_or(|t| t.reachable_on(exec, USE_TOOL_NAME));
@@ -323,6 +332,11 @@ struct Slot {
     /// 第几次连接。每次 `connect_slot` 开始、每次停用都加一；握手回来时对不上（期间被
     /// 停用、重连、重载换了配置）就是过期结果，不写回。
     attempt: u64,
+    /// 宿主开页时带来的（[`Mcp::add_page_servers`]）：只属于这一页（页身份），不在配置文件里，
+    /// 重载不碰它，页关了就断开。配置里的是 `None`。
+    page: Option<String>,
+    /// 这一页开页时要的名字（`page` 那台可能因重名改成了 `名字-2`）：同一页再给同名的认它，换掉旧的。
+    page_name: Option<String>,
 }
 
 struct Inner {
@@ -513,6 +527,10 @@ impl Mcp {
                 desired.iter().map(|s| (s.name.as_str(), s)).collect();
 
             inner.slots.retain_mut(|slot| {
+                // 宿主给某一页带来的：不在配置文件里，重载不管它。
+                if slot.page.is_some() {
+                    return true;
+                }
                 let want = by_name.get(slot.config.name.as_str()).copied();
                 let plan = plan_for(Some((&slot.config, slot.rpc.is_some())), want);
                 let Some(want) = want else {
@@ -587,6 +605,8 @@ impl Mcp {
                     last_error: None,
                     profile: protocol::ServerProfile::default(),
                     attempt: 0,
+                    page: None,
+                    page_name: None,
                 });
                 report.added.push(server.name.clone());
                 if server.enabled {
@@ -626,6 +646,91 @@ impl Mcp {
         }
 
         report
+    }
+
+    /// 宿主开页时带来的 MCP 服务器（网关 `thread/start` / `thread/open` 的 `mcpServers`）：只属于
+    /// 页身份是 `page` 的那一页，别的页看不到它的工具和 instructions；不写配置文件，重载不碰，
+    /// [`Self::remove_page_servers`] 时断开。名字和已有的重了就在后面加 `-2`、`-3`……
+    ///
+    /// 并发连接，每台回 `(宿主给的名字, Ok(实际名字) | Err(连不上的原因))`。连不上的槽位留着
+    /// （`/mcps` 看得到错误，能重连），和配置里的服务器一样。
+    pub async fn add_page_servers(
+        &self,
+        page: &str,
+        servers: Vec<McpServer>,
+    ) -> Vec<(String, Result<String, String>)> {
+        let mut planned = Vec::new();
+        {
+            let mut inner = self.inner.lock().unwrap();
+            for mut server in servers {
+                let asked = server.name.clone();
+                // 同一页再给一次同名的：换成新的配置，不另起一台。
+                if let Some(at) = inner.slots.iter().position(|s| {
+                    s.page.as_deref() == Some(page) && s.page_name.as_deref() == Some(&asked)
+                }) {
+                    let slot = &mut inner.slots[at];
+                    drop_registered(slot);
+                    stop_slot(slot);
+                    inner.slots.remove(at);
+                }
+                let taken = |name: &str| inner.slots.iter().any(|s| s.config.name == name);
+                let mut name = asked.clone();
+                let mut n = 2;
+                while taken(&name) {
+                    name = format!("{asked}-{n}");
+                    n += 1;
+                }
+                server.name = name;
+                server.enabled = true;
+                inner.slots.push(Slot {
+                    config: server.clone(),
+                    elicit: self.elicit.clone(),
+                    rpc: None,
+                    relist: None,
+                    stop: None,
+                    listed: Vec::new(),
+                    disabled_tools: HashSet::new(),
+                    registered: HashMap::new(),
+                    last_error: None,
+                    profile: protocol::ServerProfile::default(),
+                    attempt: 0,
+                    page: Some(page.to_string()),
+                    page_name: Some(asked.clone()),
+                });
+                planned.push((asked, server));
+            }
+        }
+        futures_util::future::join_all(planned.into_iter().map(|(asked, server)| async move {
+            let result = self
+                .connect_slot(&server)
+                .await
+                .map(|()| server.name.clone());
+            (asked, result)
+        }))
+        .await
+    }
+
+    /// 这一页带来的 MCP 服务器全部断开、收回工具（页关了）。
+    pub fn remove_page_servers(&self, page: &str) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.slots.retain_mut(|slot| {
+            if slot.page.as_deref() != Some(page) {
+                return true;
+            }
+            drop_registered(slot);
+            stop_slot(slot);
+            false
+        });
+    }
+
+    /// `server` 只属于哪一页：宿主带来的回页身份，配置里的（和没有这台的）回 `None`。
+    pub fn page_of_server(&self, server: &str) -> Option<String> {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .slots
+            .iter()
+            .find(|s| s.config.name == server)
+            .and_then(|s| s.page.clone())
     }
 
     /// Browser PKCE for an HTTP MCP server. Reconnects when the server is enabled.
@@ -935,7 +1040,11 @@ fn upsert_one(slot: &mut Slot, tools: &Tools, public: &str) {
         let _ = slot.registered.insert(public.to_string(), d);
         return;
     }
-    match tools.register_mcp(spec, body) {
+    let registered = match &slot.page {
+        Some(page) => tools.register_mcp_on_page(spec, body, page.clone()),
+        None => tools.register_mcp(spec, body),
+    };
+    match registered {
         Ok(d) => {
             slot.registered.insert(public.to_string(), d);
         }
@@ -1070,6 +1179,8 @@ pub fn mcp_client() -> Plugin {
                         last_error: None,
                         profile: protocol::ServerProfile::default(),
                         attempt: 0,
+                        page: None,
+                        page_name: None,
                     });
                 }
             }
@@ -1095,6 +1206,14 @@ pub fn mcp_client() -> Plugin {
                 })
             };
             ctx.provide(MCP, mcp.clone())?;
+            // 页关了（不管谁关的）：宿主给它带来的服务器跟着断开。
+            let for_closed = mcp.clone();
+            ctx.on(
+                crate::names::TABS_PAGE_CLOSED,
+                move |closed: &crate::host::tabs::PageClosed| {
+                    for_closed.remove_page_servers(&closed.identity)
+                },
+            )?;
             let mcp_drop = mcp;
             ctx.effect("mcp.servers", move |scope| {
                 scope.own(Disposable::from_fn(move || {
@@ -1653,6 +1772,8 @@ startup_timeout_sec = 1
             last_error: None,
             profile: protocol::ServerProfile::default(),
             attempt: 0,
+            page: None,
+            page_name: None,
         });
 
         let err = mcp.authenticate("login-rejected").await.unwrap_err();

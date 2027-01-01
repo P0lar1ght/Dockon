@@ -96,6 +96,17 @@ pub struct PermissionPrompt {
     /// 发起这次请求的子代理（agent id）；主会话自己发的是 `None`。子代理和派它的那一页
     /// 共用同一个队列、同一份「始终允许」；档位可以单独设（[`Permissions::set_agent_mode`]）。
     pub agent_id: Option<String>,
+    /// 要点头的是哪一次工具调用：宿主拿它画出要跑的命令、要改的 diff（ACP 的 `toolCall`）。
+    /// 不是工具调用的请求（网络出口、项目信任、密钥）是 `None`。
+    pub call: Option<PromptCall>,
+}
+
+/// [`PermissionPrompt::call`]：那一次调用的 id、工具名和原样的参数 JSON。
+#[derive(Clone, Debug, Default)]
+pub struct PromptCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
 }
 
 struct Pending {
@@ -117,6 +128,9 @@ pub struct Permissions {
     agent_modes: Mutex<HashMap<String, PermissionMode>>,
     last_resolve: Mutex<Option<PermissionOptionKind>>,
     next_seq: std::sync::atomic::AtomicU64,
+    /// 拒绝时这个人说的话（「别这么做，改成……」），按工具调用 id 记，
+    /// 权限门拿去写进那次调用的结果（[`Self::take_note`]）。
+    notes: Mutex<HashMap<String, String>>,
 }
 
 impl Permissions {
@@ -129,6 +143,7 @@ impl Permissions {
             agent_modes: Mutex::new(HashMap::new()),
             last_resolve: Mutex::new(None),
             next_seq: std::sync::atomic::AtomicU64::new(0),
+            notes: Mutex::new(HashMap::new()),
         }
     }
 
@@ -151,10 +166,38 @@ impl Permissions {
     /// Resolve the front of the queue. Returns `false` when empty so a second
     /// resolver (TUI vs web) can fail closed instead of auto-allowing.
     pub fn resolve(&self, kind: PermissionOptionKind) -> bool {
+        self.resolve_where(None, kind, None)
+    }
+
+    /// 只批复入队序号是 `seq` 的那一条（[`Self::front_seq`]）：它已经不在队首（批过了、
+    /// 那一轮停了、换成了别的请求）就回 `false`，不去批别的。拒绝时 `note` 是这个人说的话，
+    /// 工具调用的请求把它交给权限门写进结果（[`Self::take_note`]）。
+    pub fn resolve_seq(&self, seq: u64, kind: PermissionOptionKind, note: Option<String>) -> bool {
+        self.resolve_where(Some(seq), kind, note)
+    }
+
+    /// 拒绝工具调用 `call_id` 时这个人说的话；取了就没了。
+    pub fn take_note(&self, call_id: &str) -> Option<String> {
+        self.notes.lock().unwrap().remove(call_id)
+    }
+
+    fn resolve_where(
+        &self,
+        seq: Option<u64>,
+        kind: PermissionOptionKind,
+        note: Option<String>,
+    ) -> bool {
         let mut queue = self.queue.lock().unwrap();
+        if seq.is_some() && queue.front().map(|p| p.seq) != seq {
+            return false;
+        }
         let Some(pending) = queue.pop_front() else {
             return false;
         };
+        let note = note.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
+        if let (Some(note), Some(call), false) = (note, &pending.prompt.call, kind.is_allow()) {
+            self.notes.lock().unwrap().insert(call.id.clone(), note);
+        }
         let tool = pending.prompt.tool.clone();
         // 「始终 / 永不」对队列里同一颗工具已经排着的请求同样生效（一批只读命令并发跑时
         // 会一下排好几条），不然用户刚选了「始终允许」，后面几条还要一条条点。只读场景
@@ -259,17 +302,19 @@ impl Permissions {
     }
 
     pub async fn request(&self, tool: &str, summary: &str) -> bool {
-        self.ask(tool, summary, None, false).await.allowed()
+        self.ask(tool, summary, None, false, None).await.allowed()
     }
 
     /// 同 [`Self::request`]，并记下是哪个子代理发的（`agent_id`，展示用）。
     pub async fn request_from(&self, tool: &str, summary: &str, agent_id: Option<String>) -> bool {
-        self.ask(tool, summary, agent_id, false).await.allowed()
+        self.ask(tool, summary, agent_id, false, None)
+            .await
+            .allowed()
     }
 
     /// 同 [`Self::request_from`]，但分得清「被拒绝」和「无人值守时等超时了」。
     pub async fn decide(&self, tool: &str, summary: &str, agent_id: Option<String>) -> Decision {
-        self.ask(tool, summary, agent_id, false).await
+        self.ask(tool, summary, agent_id, false, None).await
     }
 
     /// 只读场景（只读子代理、旁问页）里一条可能改东西的 bash：一定要人点头。
@@ -282,7 +327,9 @@ impl Permissions {
         summary: &str,
         agent_id: Option<String>,
     ) -> bool {
-        self.ask(tool, summary, agent_id, true).await.allowed()
+        self.ask(tool, summary, agent_id, true, None)
+            .await
+            .allowed()
     }
 
     /// 同 [`Self::request_strict`]，分得清超时。
@@ -292,7 +339,19 @@ impl Permissions {
         summary: &str,
         agent_id: Option<String>,
     ) -> Decision {
-        self.ask(tool, summary, agent_id, true).await
+        self.ask(tool, summary, agent_id, true, None).await
+    }
+
+    /// 同 [`Self::decide`] / [`Self::decide_strict`]（看 `strict`），请求带上是哪一次工具调用。
+    pub async fn decide_call(
+        &self,
+        tool: &str,
+        summary: &str,
+        agent_id: Option<String>,
+        call: PromptCall,
+        strict: bool,
+    ) -> Decision {
+        self.ask(tool, summary, agent_id, strict, Some(call)).await
     }
 
     async fn ask(
@@ -301,6 +360,7 @@ impl Permissions {
         summary: &str,
         agent_id: Option<String>,
         strict: bool,
+        call: Option<PromptCall>,
     ) -> Decision {
         let auto = self.effective_mode(agent_id.as_deref()) == PermissionMode::Allow;
         if strict {
@@ -325,6 +385,7 @@ impl Permissions {
             tool: tool.to_string(),
             summary: summary.to_string(),
             agent_id,
+            call,
         };
         self.queue.lock().unwrap().push_back(Pending {
             seq,
@@ -390,7 +451,7 @@ mod tests {
         let perms = std::sync::Arc::new(Permissions::new(GateHost::detached()));
         let ask = |tool: &'static str, strict: bool| {
             let perms = perms.clone();
-            tokio::spawn(async move { perms.ask(tool, "s", None, strict).await.allowed() })
+            tokio::spawn(async move { perms.ask(tool, "s", None, strict, None).await.allowed() })
         };
         let first = ask("bash", false);
         let second = ask("bash", false);
@@ -434,7 +495,7 @@ mod tests {
             let perms = perms.clone();
             tokio::spawn(async move {
                 perms
-                    .ask("bash", "$ echo hello", None, false)
+                    .ask("bash", "$ echo hello", None, false, None)
                     .await
                     .allowed()
             })
@@ -455,7 +516,7 @@ mod tests {
             let perms = perms.clone();
             tokio::spawn(async move {
                 perms
-                    .ask("bash", "$ rm -rf build", None, false)
+                    .ask("bash", "$ rm -rf build", None, false, None)
                     .await
                     .allowed()
             })
@@ -466,6 +527,80 @@ mod tests {
         assert_eq!(perms.front().unwrap().summary, "$ rm -rf build");
         assert!(perms.resolve(PermissionOptionKind::AllowOnce));
         assert!(real.await.unwrap(), "点的「允许」给的是眼前这条");
+    }
+
+    /// 工具调用的请求带着那一次调用：宿主凭它画出要跑的命令、要改的 diff。
+    #[tokio::test]
+    async fn a_call_request_carries_the_call() {
+        let perms = std::sync::Arc::new(Permissions::new(GateHost::detached()));
+        let asking = {
+            let perms = perms.clone();
+            tokio::spawn(async move {
+                let call = PromptCall {
+                    id: "call-7".into(),
+                    name: "bash".into(),
+                    arguments: r#"{"command":"ls"}"#.into(),
+                };
+                perms
+                    .decide_call("bash", "$ ls", None, call, false)
+                    .await
+                    .allowed()
+            })
+        };
+        while perms.front().is_none() {
+            tokio::task::yield_now().await;
+        }
+        let call = perms.front().unwrap().call.expect("带着调用");
+        assert_eq!(call.id, "call-7");
+        assert_eq!(call.arguments, r#"{"command":"ls"}"#);
+        assert!(perms.resolve(PermissionOptionKind::AllowOnce));
+        assert!(asking.await.unwrap());
+        // 不是工具调用的请求没有这一项。
+        let plain = {
+            let perms = perms.clone();
+            tokio::spawn(async move { perms.request("net:example.com", "联网").await })
+        };
+        while perms.front().is_none() {
+            tokio::task::yield_now().await;
+        }
+        assert!(perms.front().unwrap().call.is_none());
+        assert!(perms.resolve(PermissionOptionKind::RejectOnce));
+        assert!(!plain.await.unwrap());
+    }
+
+    /// 按入队序号批复：对不上队首就不批；拒绝时说的话按调用 id 留给权限门，取一次就没了。
+    #[tokio::test]
+    async fn resolve_seq_only_answers_that_request_and_keeps_the_note() {
+        let perms = std::sync::Arc::new(Permissions::new(GateHost::detached()));
+        let asking = {
+            let perms = perms.clone();
+            tokio::spawn(async move {
+                let call = PromptCall {
+                    id: "call-9".into(),
+                    name: "bash".into(),
+                    arguments: "{}".into(),
+                };
+                perms
+                    .decide_call("bash", "$ rm x", None, call, false)
+                    .await
+                    .allowed()
+            })
+        };
+        while perms.front().is_none() {
+            tokio::task::yield_now().await;
+        }
+        let seq = perms.front_seq().unwrap();
+        assert!(!perms.resolve_seq(seq + 1, PermissionOptionKind::AllowOnce, None));
+        assert!(perms.front().is_some(), "对不上号的批复不动队列");
+        assert!(perms.resolve_seq(
+            seq,
+            PermissionOptionKind::RejectOnce,
+            Some("  改成 mv  ".into())
+        ));
+        assert!(!asking.await.unwrap());
+        assert_eq!(perms.take_note("call-9").as_deref(), Some("改成 mv"));
+        assert_eq!(perms.take_note("call-9"), None);
+        assert!(!perms.resolve_seq(seq, PermissionOptionKind::AllowOnce, None));
     }
 
     async fn within(h: tokio::task::JoinHandle<bool>) -> Option<bool> {
@@ -493,7 +628,7 @@ mod tests {
         let agent = agent.map(str::to_string);
         tokio::spawn(async move {
             perms
-                .ask("bash", "$ touch x", agent, strict)
+                .ask("bash", "$ touch x", agent, strict, None)
                 .await
                 .allowed()
         })

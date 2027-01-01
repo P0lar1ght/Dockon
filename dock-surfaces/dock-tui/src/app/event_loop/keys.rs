@@ -2262,6 +2262,7 @@ mod tests {
             tool: "project /x".into(),
             summary: (0..40).map(|i| format!("- 第 {i} 件\n")).collect(),
             agent_id: None,
+            call: None,
         };
         let area = Rect::new(0, 0, 60, 14);
         permission_view::render(&mut Buffer::empty(area), area, &prompt, None, 0, 0);

@@ -57,6 +57,8 @@ pub struct GatewayInner {
     /// 空页没人订阅多久再收：默认 [`DRAFT_GRACE`]；集成测试用环境变量
     /// `DOCK_GATEWAY_DRAFT_GRACE_MS` 调短（不是给用户的配置）。
     draft_grace: std::time::Duration,
+    /// 这个进程开页时的默认设置（`dock serve` 的启动参数，[`crate::ThreadDefaults`]）。
+    defaults: Mutex<crate::ThreadDefaults>,
 }
 
 /// 没人订阅的空页留多久再收：客户端断线重连（睡眠、换网）会重新订阅，期间不收。
@@ -106,10 +108,21 @@ impl GatewayHandle {
             }),
             opening: tokio::sync::Mutex::new(()),
             remote,
+            defaults: Mutex::new(crate::ThreadDefaults::default()),
             ctx: ctx.clone(),
         });
         listen_events(&inner);
         Self { inner, scope: None }
+    }
+
+    /// 这个进程开的每一页都照它（[`crate::ThreadDefaults`]）：启动参数定的，开页请求里给了的
+    /// 同名设置盖过它。
+    pub fn set_thread_defaults(&self, defaults: crate::ThreadDefaults) {
+        *self.inner.defaults.lock().unwrap() = defaults;
+    }
+
+    pub(crate) fn thread_defaults(&self) -> crate::ThreadDefaults {
+        self.inner.defaults.lock().unwrap().clone()
     }
 
     /// 开页锁，见 `GatewayInner::opening`。
@@ -499,6 +512,11 @@ impl GatewayHandle {
 
     pub fn turn_id_at(&self, page: &str, ordinal: usize) -> Option<String> {
         self.with_transcript(page, |t| t.turn_id_at(ordinal))
+    }
+
+    /// `page` 上报出去的审批 `request_id` 在权限队列里的入队序号（`permission/resolve` 对号用）。
+    pub fn permission_seq(&self, page: &str, request_id: &str) -> Option<u64> {
+        self.with_transcript(page, |t| t.permission_seq(request_id))
     }
 
     fn with_transcript<R>(&self, page: &str, f: impl FnOnce(&mut Transcript) -> R) -> R {

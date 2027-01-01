@@ -39,6 +39,24 @@ HTTP 握手与工具清单（`2026-07-28`）：
   - 来一条 `tools/list_changed` 缓存就作废，按代数判断：拉列表途中来的通知，拉完的那份也算过期。
 - `server/discover` 的 `capabilities.*.listChanged` 为真时，后台开一条 `subscriptions/listen`（POST + SSE），断了按退避重连；服务器回 404 / 405 / `-32601` 就不再开（`-32601` 用 JSON 回或用 SSE 回都认）。
 
+### 只挂在一页上的服务器（宿主带来的）
+
+宿主开页时可以带自己的 MCP 服务器（dock.1 `thread/start` / `thread/open` 的 `mcpServers`，同 ACP 的 `mcpServers`）。
+
+- `Mcp::add_page_servers(page, servers)` 并发连上，槽位记着属于哪一页（`Slot.page`）。
+- 工具照样进那一张 `"tools"` 表（`register_mcp_on_page`），但只有那一页看得见、调得到；别的页的 `mcp/list` 视图里也没有它。
+- 和全局的重名时改名加 `-2`、`-3`；同一页同名的替换掉旧的。
+- 关页（`TABS_PAGE_CLOSED`）就断开、注销；`reload` 配置不动它们。
+- 不读 `config.toml`、不落盘、不过项目信任门：是受信连接（桌面 GUI、设备令牌、管道）当场交给这一页的。
+
+### 起进程时给的服务器（`dock serve --mcp-config`）
+
+宿主拉起 Dock 时可以用启动参数定这个进程连哪些服务器（同 `claude --mcp-config` / `--strict-mcp-config`）。
+
+- `dock_base::config::set_mcp_override` 在挂 MCP 客户端之前设一次，只在这个进程里，不写配置文件。
+- `load_mcp_servers` 先照常合出配置里的 + 内置行，再用参数给的同名盖掉、新名加上；`--strict-mcp-config` 时只剩参数给的。
+- 这些是全局服务器（每页都有），和上面只挂一页的不同。写法见 `mcp_servers_from_json`。
+
 ### 项目自带的服务器要点头
 
 项目 `.dock/config.toml` 里的 `[mcp_servers.*]` 会在本机起命令，或者带着环境变量里的令牌去连别的地址。

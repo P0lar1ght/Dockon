@@ -171,6 +171,14 @@ pub fn model_list(gateway: &GatewayHandle) -> Result<Value, RpcError> {
                     m.api_backends.iter().map(|b| b.name()).collect::<Vec<_>>()
                 },
                 "decision": m.decision,
+                // 这个模型能设哪几档思考（`thread/reasoning/set`）：`null` = 没写，按通用四档；
+                // `[]` = 不能设（不推理，或推理但不接档位参数）。
+                "reasoningEfforts": if m.reasoning == Some(false) {
+                    json!([])
+                } else {
+                    json!(m.reasoning_efforts)
+                },
+                "defaultReasoningEffort": m.reasoning_effort,
                 "auth": auth,
                 "keyEnv": m.env_key,
                 // 环境变量或 secrets.json 里有这个名字（设置页填的密钥存在后者）。

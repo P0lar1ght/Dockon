@@ -12,5 +12,5 @@ pub mod hooks;
 pub mod permissions;
 
 pub use permissions::{
-    Decision, GateHost, PermissionMode, PermissionPrompt, Permissions, RunApproval,
+    Decision, GateHost, PermissionMode, PermissionPrompt, Permissions, PromptCall, RunApproval,
 };

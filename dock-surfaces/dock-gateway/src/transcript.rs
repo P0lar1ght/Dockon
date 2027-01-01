@@ -166,6 +166,23 @@ struct Projector {
     /// 正在收的这条事件是 [`Sessions::insert_preamble`] 插到首条用户消息之前的
     /// （实时：[`dock_spine::PageLogEvent::preamble`]；回放：按它在日志里的位置）。
     preamble: bool,
+    /// 按会话事件重放的任务清单：`plan/updated` 推的就是它（见 `todo_write`）。
+    todos: dock_spine::Todos,
+}
+
+/// `item/tool_started` 的载荷：原样的名字和参数，加上给宿主的归一描述（[`crate::tool_kind`]）。
+fn tool_started(id: &str, name: &str, arguments: Value) -> Value {
+    let mut payload = json!({
+        "toolCallId": id,
+        "itemId": id,
+        "toolName": name,
+        "title": name,
+    });
+    let described = crate::tool_kind::describe(name, &arguments);
+    let obj = payload.as_object_mut().unwrap();
+    obj.extend(described);
+    obj.insert("arguments".into(), arguments);
+    payload
 }
 
 /// 报给客户端的一条交互（批准 / 提问 / MCP elicitation）。
@@ -412,13 +429,7 @@ impl Transcript {
                             serde_json::from_str(&call.arguments).unwrap_or(json!({}));
                         self.push(
                             "item/tool_started",
-                            json!({
-                                "toolCallId": call.id,
-                                "itemId": call.id,
-                                "toolName": call.name,
-                                "title": call.name,
-                                "arguments": arguments
-                            }),
+                            tool_started(&call.id, &call.name, arguments),
                         );
                     }
                 }
@@ -439,16 +450,7 @@ impl Transcript {
                 }
                 if self.projector.seen_tools.insert(id.clone()) {
                     let args: Value = serde_json::from_str(&arguments).unwrap_or(json!({}));
-                    self.push(
-                        "item/tool_started",
-                        json!({
-                            "toolCallId": id,
-                            "itemId": id,
-                            "toolName": name,
-                            "title": name,
-                            "arguments": args
-                        }),
-                    );
+                    self.push("item/tool_started", tool_started(&id, &name, args));
                 }
                 self.projector.pending_tools.remove(&id);
                 // 照 Dock 落下的标记报，不按输出猜。停止时补的中断结果算 cancelled，
@@ -478,6 +480,22 @@ impl Transcript {
                         "attachments": tool_attachment_values(&images)
                     }),
                 );
+                // 任务清单改完了：推整份（按会话事件重放，合并规则和工具自己的同一套）。
+                if name == "todo_write"
+                    && status == "completed"
+                    && self.projector.todos.apply_arguments(&arguments).is_ok()
+                {
+                    let entries: Vec<Value> = self
+                        .projector
+                        .todos
+                        .snapshot()
+                        .into_iter()
+                        .map(|(id, item)| {
+                            json!({ "id": id, "content": item.content, "status": item.status })
+                        })
+                        .collect();
+                    self.push("plan/updated", json!({ "entries": entries }));
+                }
             }
             LogEvent::TurnEnd(status) => self.turn_ended(&status),
             // 子代理在跑时，父级发来的话在下一步开头以 system-reminder 进它的会话
@@ -682,7 +700,7 @@ impl Transcript {
     }
 
     pub fn permission_requested(&mut self, prompt: &PermissionPrompt) {
-        let payload = json!({
+        let mut payload = json!({
             "toolName": prompt.tool,
             "title": prompt.tool,
             "summary": prompt.summary,
@@ -690,6 +708,23 @@ impl Transcript {
             // 子代理发的请求带它的 agent id（客户端标「来自子代理」）；主会话发的是 null。
             "agentId": prompt.agent_id
         });
+        // 是哪一次工具调用：宿主凭它画出要跑的命令、要改的 diff（同 `item/tool_started`）。
+        if let (Some(call), Some(obj)) = (&prompt.call, payload.as_object_mut()) {
+            let arguments: Value = serde_json::from_str(&call.arguments).unwrap_or(json!({}));
+            let started = tool_started(&call.id, &call.name, arguments);
+            for key in [
+                "toolCallId",
+                "arguments",
+                "kind",
+                "label",
+                "locations",
+                "diff",
+            ] {
+                if let Some(value) = started.get(key) {
+                    obj.insert(key.into(), value.clone());
+                }
+            }
+        }
         self.projector.perm =
             Some(self.announce("permission/requested", "requestId", "perm", payload));
     }
@@ -803,6 +838,13 @@ impl Transcript {
         if let Some((_, prompt)) = front {
             self.permission_requested(&prompt);
         }
+    }
+
+    /// 报出去的那条审批（`permission/requested` 的 `requestId`）在权限队列里的入队序号；
+    /// 不是眼下挂着的那一条回 `None`。
+    pub fn permission_seq(&self, request_id: &str) -> Option<u64> {
+        let asked = self.projector.perm.as_ref()?;
+        (asked.id == request_id).then_some(self.projector.perm_seq?)
     }
 
     /// 同 [`Self::sync_permission`]，提问队列。翻题、作答也会发事件，序号不变就不重报。
@@ -1786,6 +1828,7 @@ mod tests {
                 1,
                 PermissionPrompt {
                     agent_id: Some("kid-1".into()),
+                    call: None,
                     ..prompt("echo hi")
                 },
             )),
@@ -1924,6 +1967,7 @@ mod tests {
             tool: "bash".into(),
             summary: summary.into(),
             agent_id: None,
+            call: None,
         }
     }
 

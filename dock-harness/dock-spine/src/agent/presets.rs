@@ -356,6 +356,89 @@ struct Inner {
     current: String,
     presets: IndexMap<String, AgentPreset>,
     persist: bool,
+    /// 宿主开页时给的改法（[`AgentPresets::set_host`]）。重读盘会换掉整张表，所以单独存着，
+    /// 每次读完再叠到当前预设上。
+    host: Option<HostOverride>,
+    /// 不从盘上重读的那种（`persist: false`）：第一次叠宿主设置之前当前预设的原样，再叠时从它起步，
+    /// 规则不会接两遍。从盘上读的用不着（`resync` 重读一份干净的）。
+    host_base: Option<AgentPreset>,
+}
+
+/// 宿主开页时对这一页预设的改法：网关 `thread/start` / `thread/open` 的 `instructions`、
+/// `instructionsMode`、`tools`。只在内存里，不写盘。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HostOverride {
+    /// 宿主自己的规则。
+    pub instructions: Option<String>,
+    /// `true` = 规则整份替换系统提示；`false` = 接在人设后面。
+    pub replace: bool,
+    pub tools: HostTools,
+    /// 这一页常驻的工具（写法同 [`AgentPreset::resident_tools`]）：宿主带来的 MCP 服务器的
+    /// 工具直接进工具表，不用先搜。
+    pub resident: Vec<String>,
+    /// 工具的允许名单（写法同 [`AgentPreset::tools`]，`Some([])` = 一颗不给），`None` = 照预设。
+    pub tool_list: Option<Vec<String>>,
+    /// 技能的允许名单（同 [`AgentPreset::skills`]），`None` = 照预设。
+    pub skills: Option<Vec<String>>,
+}
+
+/// 宿主给这一页的工具档位。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HostTools {
+    /// 照预设。
+    #[default]
+    All,
+    /// 只读场景（[`AgentPreset::read_only`]）：不改项目。
+    Read,
+    /// 一颗工具、一个技能都不给，只说话。
+    None,
+}
+
+impl HostOverride {
+    fn apply(&self, preset: &mut AgentPreset) {
+        if let Some(text) = &self.instructions {
+            if self.replace || preset.persona.trim().is_empty() {
+                preset.persona = text.clone();
+            } else {
+                preset.persona = format!("{}\n\n{text}", preset.persona.trim_end());
+            }
+            preset.replace_prompt = self.replace;
+        }
+        // 先上启动参数的名单，再上这一页的档位：页上说了「一颗不给」就真的一颗不给。
+        if let Some(list) = &self.tool_list {
+            preset.tools = Some(list.clone());
+        }
+        if let Some(list) = &self.skills {
+            preset.skills = Some(list.clone());
+        }
+        match self.tools {
+            HostTools::All => {}
+            HostTools::Read => preset.read_only = true,
+            HostTools::None => {
+                preset.tools = Some(Vec::new());
+                preset.resident_tools = Vec::new();
+                preset.skills = Some(Vec::new());
+            }
+        }
+        for name in &self.resident {
+            if !preset.resident_tools.contains(name) {
+                preset.resident_tools.push(name.clone());
+            }
+        }
+    }
+}
+
+/// 把宿主的改法叠到当前预设上。表是刚从盘上读来的（或刚叠之前重读过），不会叠两遍。
+fn apply_host(inner: &mut Inner) {
+    let Some(host) = inner.host.clone() else {
+        return;
+    };
+    let id = inner.current.clone();
+    let preset = inner
+        .presets
+        .entry(id.clone())
+        .or_insert_with(|| AgentPreset::new(id));
+    host.apply(preset);
 }
 
 /// Named `agentPresets` service. TUI live-looks it; the loop filters specs
@@ -410,6 +493,8 @@ impl AgentPresets {
                 current: id,
                 presets,
                 persist: false,
+                host: None,
+                host_base: None,
             })),
             order,
             depth: 0,
@@ -503,10 +588,13 @@ impl AgentPresets {
         let user = inner.user_dir.clone();
         let project = inner.project_dir.clone();
         let keep = inner.current.clone();
+        let host = inner.host.take();
         let mut loaded = load_inner(user, project);
         if loaded.presets.contains_key(&keep) {
             loaded.current = keep;
         }
+        loaded.host = host;
+        apply_host(&mut loaded);
         *inner = loaded;
     }
 
@@ -535,6 +623,40 @@ impl AgentPresets {
 
     pub fn current_id(&self) -> String {
         self.inner.lock().unwrap().current.clone()
+    }
+
+    /// 这一份（按页 fork 出来的）叠上宿主的改法：规则、工具档位（网关 `thread/start` /
+    /// `thread/open`）。只在内存里，不写盘、不改 `roster.yml`，别的页看不到；重读盘之后照样
+    /// 叠着，续上这个会话时宿主再给一次。回叠完的当前预设。
+    pub fn set_host(&self, host: HostOverride) -> AgentPreset {
+        let mut inner = self.inner.lock().unwrap();
+        inner.host = Some(host);
+        if inner.persist {
+            drop(inner);
+            // 从盘上重读一份干净的再叠：同一页再给一次不会把规则接两遍。
+            self.resync();
+        } else {
+            // 不重读盘的：从第一次叠之前的原样起步再叠。
+            let id = inner.current.clone();
+            if inner.host_base.is_none() {
+                inner.host_base = inner.presets.get(&id).cloned();
+            }
+            if let Some(base) = inner.host_base.clone() {
+                inner.presets.insert(id, base);
+            }
+            apply_host(&mut inner);
+            drop(inner);
+        }
+        self.current()
+    }
+
+    /// 当前预设明确写了 `tools: []`：一颗工具都不给，连 `search_tool` / `use_tool` 也不给。
+    pub fn has_no_tools(&self) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .presets
+            .get(&inner.current)
+            .is_some_and(|p| p.broken.is_none() && p.tools.as_ref().is_some_and(Vec::is_empty))
     }
 
     pub fn current(&self) -> AgentPreset {
@@ -774,6 +896,7 @@ impl AgentPresets {
         if !inner.presets.contains_key(&inner.current) {
             inner.current = DEFAULT_PRESET_ID.into();
         }
+        apply_host(&mut inner);
         persist_roster(&inner)
     }
 
@@ -2377,6 +2500,8 @@ fn load_inner(user_dir: PathBuf, project_dir: Option<PathBuf>) -> Inner {
         current,
         presets,
         persist: true,
+        host: None,
+        host_base: None,
     };
     if migrated {
         let _ = persist_roster(&inner);
@@ -4371,6 +4496,29 @@ mod tests {
         assert!(presets.apply("leaky").is_err());
         presets.delete("leaky").unwrap();
         assert!(presets.get("leaky").is_none());
+    }
+
+    #[test]
+    fn set_host_applies_once_on_an_in_memory_copy() {
+        let mut preset = AgentPreset::new("overlay".to_string());
+        preset.persona = "原来的人设".into();
+        let presets = AgentPresets::overlay(preset);
+        let host = || HostOverride {
+            instructions: Some("宿主的规矩".into()),
+            replace: false,
+            tools: HostTools::Read,
+            ..HostOverride::default()
+        };
+        presets.set_host(host());
+        let got = presets.set_host(host());
+        assert!(got.read_only, "不重读盘的也要叠上：{got:?}");
+        assert_eq!(
+            got.persona.matches("宿主的规矩").count(),
+            1,
+            "{}",
+            got.persona
+        );
+        assert!(got.persona.starts_with("原来的人设"), "{}", got.persona);
     }
 
     #[test]

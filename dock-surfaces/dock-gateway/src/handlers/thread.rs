@@ -3,12 +3,14 @@ use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 
 use base64::Engine;
+use dock_base::config::McpServer;
 use dock_spine::LogEvent;
 use serde_json::{json, Value};
 
 use dock_spine::{
     apply_restored_preset, session_cwd, session_space, AgentPresets, ApplyRestoredPreset,
-    ArchivedSession, Roster, RosterEntry, Sessions, AGENT_PRESETS, ROSTER, SESSIONS,
+    ArchivedSession, HostOverride, HostTools, Mcp, Roster, RosterEntry, Sessions, AGENT_PRESETS,
+    MCP, ROSTER, SESSIONS,
 };
 use dock_spine::{
     Goal, SessionRef, Slash, Subagents, Tabs, GOAL, SESSION_PORT, SLASH, SUBAGENTS, TABS,
@@ -268,12 +270,15 @@ pub async fn restore(gateway: &GatewayHandle, params: Value) -> Result<Value, Rp
     }))
 }
 
-/// `thread/start { cwd, title?, presetId? }`：在 `cwd` 另开一页（不动第 1 页、不切
+/// `thread/start { cwd, title?, presetId?, instructions?, instructionsMode?, tools?, model?, effort? }`
+/// （后几项见 [`HostSetup`]）：在 `cwd` 另开一页（不动第 1 页、不切
 /// 终端里正在看的页），回它的会话 id。预设在创建时定下：给了 `presetId` 就只在这一
 /// 页切过去并记进这份会话的 `meta.json`（不改全局默认）；不给就沿用新页继承来的。
 /// `{ chat: true }` 不给 `cwd`：日常聊天，目录由网关新建（见 [`super::chat`]）。
 pub async fn start_at(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
     let chat = params.get("chat").and_then(Value::as_bool) == Some(true);
+    let defaults = gateway.thread_defaults();
+    let setup = HostSetup::parse(&params)?.with_defaults(defaults.clone());
     if chat && params.get("cwd").is_some() {
         return Err(RpcError::invalid_params("chat 和 cwd 只能给一个"));
     }
@@ -287,7 +292,8 @@ pub async fn start_at(gateway: &GatewayHandle, params: Value) -> Result<Value, R
         .get("presetId")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())
+        .or(defaults.preset.as_deref());
     // 先验再开页：点名的预设不存在就报错，别留下一个空页。
     if let Some(id) = requested {
         let presets = gateway
@@ -322,12 +328,26 @@ pub async fn start_at(gateway: &GatewayHandle, params: Value) -> Result<Value, R
             return Err(RpcError::invalid_params(e));
         }
     }
+    let servers = match setup.apply(gateway, &page).await {
+        Ok(servers) => servers,
+        Err(e) => {
+            if let Ok(tabs) = tabs(gateway) {
+                let _ = tabs.close_session(&page.session_id()).await;
+            }
+            gateway.drop_page(&page.identity);
+            return Err(e);
+        }
+    };
     if let Some(title) = params.get("title").and_then(Value::as_str) {
         page.sessions()?.set_live_title(title);
     }
     // 一直不说话、又没人订阅的话由网关兜底关掉（见 `GatewayHandle::reap_drafts`）。
     gateway.mark_draft(&page.identity);
-    Ok(json!({ "thread": open_summary(&page)? }))
+    let mut reply = json!({ "thread": open_summary(&page)? });
+    if let Some(servers) = servers {
+        reply["mcpServers"] = servers;
+    }
+    Ok(reply)
 }
 
 /// `thread/open { threadId }`：把一份落盘会话开成一页（在它自己的 cwd 下），已经
@@ -335,8 +355,188 @@ pub async fn start_at(gateway: &GatewayHandle, params: Value) -> Result<Value, R
 /// 这一页切回它 `meta.json` 记的那个（老会话没记就沿用新页继承的）。
 pub async fn open(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
     let id = text(&params, "threadId")?;
+    let setup = HostSetup::parse(&params)?.with_defaults(gateway.thread_defaults());
     let page = open_thread(gateway, &id).await?;
-    Ok(json!({ "thread": open_summary(&page)? }))
+    let servers = setup.apply(gateway, &page).await?;
+    let mut reply = json!({ "thread": open_summary(&page)? });
+    if let Some(servers) = servers {
+        reply["mcpServers"] = servers;
+    }
+    Ok(reply)
+}
+
+/// 宿主开页时一起给的设置，`thread/start` 和 `thread/open` 都认，都可以不给：
+///
+/// - `instructions`：宿主自己的规则。`instructionsMode: "append"`（默认）接在预设的人设后面；
+///   `"replace"` 整份替换系统提示（只干一件事的帮手，如画板）。
+/// - `tools`：`"all"`（默认，照预设）、`"read"`（只读场景：不改项目，见 `read_only`）、
+///   `"none"`（一颗工具、一个技能都不给，只说话）。
+/// - `model`、`effort`：这一页用哪个模型、思考档。先换模型再设档（换模型会把档重置成
+///   那个模型自己的默认），校验同 `thread/model/set`、`thread/reasoning/set`。
+/// - `mcpServers`：宿主自己的 MCP 服务器，只给这一页用（别的页看不到），工具直接进这一页的
+///   工具表；页关了就断开。每台 `{ name, command, args?, env? }`（本机子进程）或
+///   `{ name, type: "http" | "sse", url, headers? }`；`env` / `headers` 是对象，或
+///   `[{ name, value }]`。回复的 `mcpServers` 逐台报 `server`（实际的名字，重名会加 `-2`）或 `error`。
+///
+/// 规则、工具档位、服务器都只在内存里：续上会话时宿主再给一次。
+#[derive(Default)]
+struct HostSetup {
+    instructions: Option<(String, bool)>,
+    tools: Option<&'static str>,
+    /// 工具 / 技能的允许名单：只从启动参数来（[`crate::ThreadDefaults`]），协议里没有。
+    tool_list: Option<Vec<String>>,
+    skills: Option<Vec<String>>,
+    model: Option<String>,
+    effort: Option<String>,
+    servers: Vec<McpServer>,
+}
+
+/// `mcpServers` 的一台（写法见 [`dock_base::config::mcp_server_from_json`]）。
+fn host_server(raw: &Value) -> Result<McpServer, RpcError> {
+    if raw
+        .get("name")
+        .and_then(Value::as_str)
+        .is_none_or(|n| n.trim().is_empty())
+    {
+        return Err(RpcError::invalid_params("mcpServers 每一台都要有 name"));
+    }
+    dock_base::config::mcp_server_from_json(None, raw).map_err(RpcError::invalid_params)
+}
+
+impl HostSetup {
+    /// 开页之前先验：写错了不留下一个半成品的页。
+    fn parse(params: &Value) -> Result<Self, RpcError> {
+        let given = |key: &str| {
+            params
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        };
+        let replace = match given("instructionsMode") {
+            None | Some("append") => false,
+            Some("replace") => true,
+            Some(other) => {
+                return Err(RpcError::invalid_params(format!(
+                    "instructionsMode 只能是 append 或 replace，不是 {other}"
+                )))
+            }
+        };
+        let tools = match given("tools") {
+            None => None,
+            Some("all") => Some("all"),
+            Some("read") => Some("read"),
+            Some("none") => Some("none"),
+            Some(other) => {
+                return Err(RpcError::invalid_params(format!(
+                    "tools 只能是 all、read 或 none，不是 {other}"
+                )))
+            }
+        };
+        let instructions = given("instructions").map(|text| (text.to_string(), replace));
+        if replace && instructions.is_none() {
+            return Err(RpcError::invalid_params(
+                "instructionsMode 是 replace 时要给 instructions",
+            ));
+        }
+        let servers = match params.get("mcpServers") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(items)) => items.iter().map(host_server).collect::<Result<_, _>>()?,
+            Some(_) => return Err(RpcError::invalid_params("mcpServers 要是数组")),
+        };
+        Ok(Self {
+            instructions,
+            tools,
+            tool_list: None,
+            skills: None,
+            servers,
+            model: given("model").map(str::to_string),
+            effort: params
+                .get("effort")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        })
+    }
+
+    /// 请求里没给的，照这个进程的启动参数（[`crate::ThreadDefaults`]）补上。
+    fn with_defaults(mut self, defaults: crate::ThreadDefaults) -> Self {
+        if self.instructions.is_none() {
+            self.instructions = defaults.instructions;
+        }
+        self.tool_list = defaults.tools;
+        self.skills = defaults.skills;
+        if self.model.is_none() {
+            self.model = defaults.model;
+        }
+        if self.effort.is_none() {
+            self.effort = defaults.effort;
+        }
+        self
+    }
+
+    /// 回每台 MCP 服务器的结果（没给服务器就是 `None`）。
+    async fn apply(&self, gateway: &GatewayHandle, page: &Page) -> Result<Option<Value>, RpcError> {
+        let mut resident = Vec::new();
+        let mut reports = Vec::new();
+        if !self.servers.is_empty() {
+            let mcp = gateway
+                .ctx()
+                .get::<Mcp>(MCP)
+                .ok_or_else(|| RpcError::app("unavailable", "MCP 客户端没有挂载"))?;
+            for (asked, result) in mcp
+                .add_page_servers(&page.identity, self.servers.clone())
+                .await
+            {
+                reports.push(match result {
+                    Ok(server) => {
+                        resident.push(format!("mcp_{server}__*"));
+                        json!({ "name": asked, "server": server, "error": null })
+                    }
+                    Err(e) => json!({ "name": asked, "server": null, "error": e }),
+                });
+            }
+        }
+        if self.instructions.is_some()
+            || self.tools.is_some()
+            || self.tool_list.is_some()
+            || self.skills.is_some()
+            || !resident.is_empty()
+        {
+            let presets = page
+                .ctx
+                .get::<AgentPresets>(AGENT_PRESETS)
+                .ok_or_else(|| RpcError::app("unavailable", "预设服务没有挂载"))?;
+            presets.set_host(HostOverride {
+                instructions: self.instructions.as_ref().map(|(text, _)| text.clone()),
+                replace: self
+                    .instructions
+                    .as_ref()
+                    .is_some_and(|(_, replace)| *replace),
+                tools: match self.tools {
+                    Some("read") => HostTools::Read,
+                    Some("none") => HostTools::None,
+                    _ => HostTools::All,
+                },
+                resident,
+                tool_list: self.tool_list.clone(),
+                skills: self.skills.clone(),
+            });
+        }
+        let thread = json!(page.session_id());
+        if let Some(model) = &self.model {
+            super::environment::set_model(
+                gateway,
+                json!({ "threadId": thread, "modelId": model }),
+            )?;
+        }
+        if let Some(effort) = &self.effort {
+            super::environment::set_reasoning(
+                gateway,
+                json!({ "threadId": thread, "effort": effort }),
+            )?;
+        }
+        Ok((!self.servers.is_empty()).then_some(Value::Array(reports)))
+    }
 }
 
 /// `thread/fork { threadId, turnId?, title? }`：把会话分叉成一份新会话——新开一页（在来源
@@ -495,6 +695,13 @@ async fn open_page(
         .open_at(cwd, archived)
         .await
         .map_err(|e| RpcError::app("open_failed", e))?;
+    // 这个进程说了不落盘（`dock serve --no-session-persistence`）：新开的页只在内存里。
+    // 要在建投影之前换 id，线程 id 才对得上。
+    if archived.is_none() && gateway.thread_defaults().ephemeral {
+        if let Some(sessions) = ctx.get::<Sessions>(SESSIONS) {
+            sessions.make_ephemeral();
+        }
+    }
     Ok(adopt_page(gateway, ctx, cwd))
 }
 

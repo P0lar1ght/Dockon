@@ -22,6 +22,7 @@ mod rpc;
 mod serve;
 mod subagents;
 mod threads;
+mod tool_kind;
 mod transcript;
 mod workflows;
 mod ws;
@@ -33,10 +34,11 @@ pub use methods::{
     method, register_methods, GatewayMethods, MethodHandler, MethodPolicy, GATEWAY_METHODS,
 };
 pub use plugin::{
-    features, gateway, gateway_bind, gateway_idle, gateway_remote, gateway_serve, DEFAULT_BIND,
+    features, gateway, gateway_bind, gateway_idle, gateway_remote, gateway_serve, gateway_stdio,
+    DEFAULT_BIND,
 };
 pub use protocol::{RpcError, CAPABILITIES, LIVE_THREAD_ID, PROTOCOL_VERSION};
-pub use serve::{ServeConfig, ServeControl, GATEWAY_SERVE};
+pub use serve::{ServeConfig, ServeControl, ThreadDefaults, GATEWAY_SERVE};
 
 pub const GATEWAY: &str = dock_spine::GATEWAY;
 pub const GATEWAY_PAIRING: &str = dock_spine::GATEWAY_PAIRING;

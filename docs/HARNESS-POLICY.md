@@ -132,6 +132,7 @@ Rust 写的 handler 用的也是同一组类型（`ContextItem`、`PromptAssembl
 
 - **关掉一部分**：`harness` 的设置卡里每一部分一个开关（第 7 节的名字就是 key），默认都开着，改了立刻生效，不用重新加载。
   GUI 是侧栏「插件」→ harness →「配置」，终端是 `/cordis set harness <部分> false`。存在 `$DOCK_HOME/plugin-settings.json`。
+  宿主给专用角色单起一个 Dock 时，用 `dock serve --set harness.<key>=false` 只在那个进程里关，不改用户的设置（见 `dock-surfaces/dock-gateway/README.md`「启动参数定的开页设置」）。
 - **换掉一部分**：关掉它的开关，自己写个插件来给。系统提示不用关：别的插件回的 `base` / `replace` 盖得住自带的。
 - **按条压**：`suppress` 压一条，再给自己的一条（换个 id，同 id 的会一起被压）。
 - **整份换**：用户 / 项目目录里有同名的 `harness` 就盖住自带的，GUI 的「复制一份来改」（`plugin/customize`）做的就是这一步。

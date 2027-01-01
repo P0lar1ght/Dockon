@@ -165,6 +165,18 @@ pub const CAPABILITIES: &[(&str, bool)] = &[
     // `preset/preview { id?, preset?, cwd?, role?, prompt? }` 拼出第一次采样的完整请求（不发）。
     // 预览只认受信连接。
     ("presetPreview", true),
+    // `dock serve --stdio`：stdin / stdout 就是一条受信的 dock.1 连接（宿主拉起 Dock 直接说话）。
+    ("stdio", true),
+    // `thread/start` / `thread/open` 一起给宿主的设置：`instructions` / `instructionsMode`、
+    // `tools`（all / read / none）、`model` / `effort`、`mcpServers`（只给这一页的 MCP 服务器）。
+    ("hostSetup", true),
+    // `item/tool_started` 带归一好的 `kind`（read / edit / search / execute / fetch / other）、
+    // `label`（一行人话）、`locations`（涉及的文件和行）、编辑类的 `diff`：宿主不用认 Dock 的工具名。
+    ("toolKinds", true),
+    // 推送 `plan/updated { entries: [{ id, content, status }] }`：模型的任务清单改完之后的整份。
+    ("planEvents", true),
+    // `turn/start` / `turn/steer` 的 `resources`：随消息给的上下文（文件内容或链接）。
+    ("turnResources", true),
 ];
 
 pub fn capabilities_object() -> Value {

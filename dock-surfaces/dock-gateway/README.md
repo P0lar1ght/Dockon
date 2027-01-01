@@ -57,6 +57,39 @@ for feature in features() { root.plugin(feature, ())?; }
 
 ticket 由 `PairingStore::issue_trusted` 签出：不要求绑定、不经 TUI 确认，但照样钉在 `origin` 上、照样一小时过期。**只经 stdout 交给父进程**，不留绑定——所以 `/v1/connection/tickets` 仍然 403，别的本机进程伪造同一个 Origin 也领不到。serve 模式下 stdout 只能写这些行，诊断走 stderr。
 
+### 管道模式（能力 `stdio`，`dock serve --stdio`）
+
+给自己拉起 Dock 的宿主用（Apellea、编辑器），相当于 ACP 的 stdio 传输。
+
+- stdin / stdout 就是**一条** dock.1 连接：一行一个 JSON-RPC 消息，和 WebSocket 上的帧一样。
+- 管道本身就是鉴权：连接一开始就是受信的（`Auth::Parent`），不要 ticket、不看 Origin。
+  先发 `initialize`，`connection.application` 是 `--application`（默认 `dock-gui`）。
+- 网关照样挂载、照样只绑回环，只是这条连接不经它；`ServeControl::run_stdio` 读到 EOF 返回，Dock 退出。
+- 和 `--remote` 互斥。诊断走 stderr。
+- 传输无关的连接循环在 `ws::run_connection`：WebSocket（`handle_socket`）和管道（`serve_lines`）各是一层薄适配。
+
+#### 启动参数定的开页设置（`ThreadDefaults`）
+
+宿主也可以像起 `claude` 那样，用启动参数一次定好这个进程开的每一页，不落盘、不写配置文件。
+画板这种专用角色就起一个单独的 Dock 进程，参数写死。
+
+| 参数 | 作用 | 开页请求给了同名设置时 |
+|---|---|---|
+| `--system-prompt <文字>` / `--append-system-prompt <文字>` | 同 `instructions` + `instructionsMode` replace / append，只能给一个 | 请求的盖过它 |
+| `--model <id>` / `--effort <档>` | 同 `model` / `effort` | 请求的盖过它 |
+| `--preset <id>` | 新页用的预设 | `presetId` 盖过它 |
+| `--tools a,b` | 工具允许名单，`""` = 一颗不给 | `tools: "none"` 仍然一颗不给；`read` 再叠只读 |
+| `--skills a,b` | 技能允许名单，`""` = 一个不给 | 同上 |
+| `--mcp-config <JSON 或文件>` | 多连的 MCP 服务器（Claude 的 `{"mcpServers":{名:{…}}}`、`{名:{…}}` 或 ACP 的数组），可给多次 | 与 `mcpServers`（只给那一页）并存 |
+| `--strict-mcp-config` | 只连上面那些，不读 `config.toml`、不加内置行 | — |
+| `--set <插件>.<设置>=<值>` | 只在这个进程里盖插件设置（`PluginSettings::pretend`），如 `harness.environment=false` 关掉环境提醒 | — |
+| `--no-session-persistence` | 新页只在内存里：临时 id `temp-…`，不落盘，进程退出就没了 | — |
+
+- 只认 `dock serve`（`--stdio` 或 `--origin`），和 `--remote` 互斥：远程客户端不该被父进程的参数管。
+- 写错了（没有的设置、JSON 不对、两种系统提示都给）直接退出，退出码 2。
+- `--mcp-config` / `--strict-mcp-config` 经 `dock_base::config::set_mcp_override`，在挂 MCP 客户端之前定下。
+- 别的设置经 `ServeControl::set_thread_defaults` 交给网关，`thread/start` / `thread/open` 的 `HostSetup` 用 `with_defaults` 补上请求里没给的。
+
 ## 远程模式与设备令牌（`devices.rs`，`dock serve --remote`）
 
 部署步骤见 [docs/REMOTE.md](../../docs/REMOTE.md)。这里只记网关的行为。
@@ -433,6 +466,54 @@ MCP 服务器向用户要信息（表单 / URL）。网关把提问投影成 `el
 - 像素：`item/image { threadId, itemId, index? }` → `{ mimeType, width, height, data }`（base64）。
 - 开着的会话读内存，关着的读落盘（和 `thread/history` 同一套查找）；找不到回 `not_found`。
 - 典型来源：cua-driver 的 `get_window_state` 截图；GUI 的 CUA 面板和工具卡用它。
+
+### 宿主开页（能力 `hostSetup`，`handlers/thread.rs`）
+
+宿主（Apellea 这类）开页时把自己的规则、工具档位和工具一次交给 Dock，不用另写预设。
+`thread/start` 和 `thread/open` 都认这几个参数，都可选：
+
+| 参数 | 作用 |
+|---|---|
+| `instructions` | 宿主的规则 |
+| `instructionsMode` | `append`（默认）：接在预设的 persona 后面；`replace`：规则就是整份系统提示（要带 `instructions`） |
+| `tools` | `all`（默认）/ `read`：只读场景，写项目的工具不给 / `none`：一颗工具都没有（技能、工具搜索也不给） |
+| `model` / `effort` | 这一页的模型和思考档；先换模型再设档（换模型会把档重置成那个模型的默认） |
+| `mcpServers` | 只挂在这一页的 MCP 服务（ACP 的 `mcpServers`），见下 |
+
+- 宿主的设置存在这一页的预设上（`AgentPresets::set_host`），预设从盘上重读（`resync`）后照样生效。
+- `mcpServers` 每项是 `{ name, command, args?, env? }`（stdio）或 `{ name, type: "http" | "sse", url, headers? }`。
+  - `env` / `headers` 可以是对象，也可以是 ACP 的 `[{ name, value }]`。
+  - `name` 只许字母、数字、`_`、`-`，不能含 `__`；同一页里重名的会替换，和全局的重名加 `-2`、`-3`。
+  - 只有这一页看得见它的工具（`mcp_<name>__<tool>`），都进常驻（不用先搜）；关页就断开。
+  - 回包的 `mcpServers` 逐台报 `{ name, server, error }`：`server` 是实际用的名字，连不上 `error` 有原因，页照样开。
+- 参数写错回 `invalid_params`，不开页（`thread/start` 开到一半的页会关掉）。
+
+### 工具种类与计划（能力 `toolKinds`、`planEvents`，`tool_kind.rs`、`transcript.rs`）
+
+- `item/tool_started` 和 `permission/requested` 带 ACP 式的描述：
+  - `kind`：`read` / `edit` / `search` / `execute` / `fetch` / `other`。
+  - `label`：一行说明（命令、路径、查询）。
+  - `locations`：`[{ path, line? }]`，碰到的文件。
+  - `diff`：改文件的工具带 `[{ path, oldText, newText }]`（`write_file` 的 `oldText` 是 `null`）。
+- `permission/requested` 另带 `toolCallId` 和 `arguments`：宿主不用去对 `item/tool_started` 就知道要点头的是哪一次调用。
+  不是工具调用的请求（网络出口、项目信任、密钥）没有这几项。
+- `permission/resolve { threadId, requestId?, decision, always?, reason? }`：
+  - 带 `requestId` 就只批那一条；它已经不在了（批过、那一轮停了、换成了别的请求）回 `stale_request`，不会批到别的请求上。
+    不带是老用法，批队首。
+  - 拒绝时的 `reason`（「别这么做，改成……」）接在那次调用的结果后面交给模型：`权限被拒绝。用户拒绝时说：…`。
+- `plan/updated { entries: [{ id, content, status }] }`：`todo_write` 每次跑完推整份清单（ACP 的 `plan`）。
+  `status` 是 `pending` / `in_progress` / `completed` / `cancelled` / `awaiting_user`。
+
+### 开一轮时直接带图和上下文（能力 `turnResources`，`handlers/turn.rs`）
+
+`turn/start` / `turn/enqueue` / `turn/steer` 除了先 `imageInputs/put` 再引用，还认：
+
+- `imageInputs` 里直接给图：`{ dataBase64, mimeType? }`，或本机路径 `{ path }`。
+  - 类型、宽高网关自己认（PNG / JPEG / GIF / WebP），每张不超过 2 MB，每轮最多 4 张。
+  - `path` 能读到工作区外的文件，只给受信连接（桌面 GUI、设备令牌、管道）。
+- `resources: [{ uri, text?, mimeType? }]`（ACP 的 `resource` / `resource_link`）：
+  - 带 `text` 的接在消息后面，用 `<context uri="…">…</context>` 框起来；单条超过 20 万字截掉并注明。
+  - 只有 `uri` 的是链接，列成一行「附带的链接：…」，要看让模型自己去读。
 
 ### 用户消息里的图（`handlers/thread.rs`、`handlers/turn.rs`）
 

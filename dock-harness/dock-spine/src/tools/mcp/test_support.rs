@@ -109,6 +109,8 @@ pub fn attach_fake(mcp: &Mcp, name: &str, raw_tools: &[(&str, &str)]) {
             last_error: None,
             profile: protocol::ServerProfile::default(),
             attempt: 0,
+            page: None,
+            page_name: None,
         });
     }
     let tools = inner.tools.clone();

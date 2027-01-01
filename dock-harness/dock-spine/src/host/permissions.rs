@@ -10,7 +10,7 @@ use std::sync::Arc;
 use cordis::{plugin, Context, Inject, Plugin};
 
 pub use dock_guardrail::permissions::{
-    Decision, GateHost, PermissionPrompt, Permissions, RunApproval,
+    Decision, GateHost, PermissionPrompt, Permissions, PromptCall, RunApproval,
 };
 
 use crate::host::settings::AppSettings;

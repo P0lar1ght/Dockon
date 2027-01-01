@@ -38,6 +38,11 @@ pub struct PluginSettings {
     ctx: Option<Context>,
 }
 
+/// [`PluginSettings::pretend`] 按插件记：一个进程里装着好几颗插件，设置名可能重。
+fn pretended_key(plugin_id: &str, key: &str) -> String {
+    format!("{plugin_id}\u{0}{key}")
+}
+
 impl PluginSettings {
     pub fn at(path: PathBuf) -> Self {
         Self {
@@ -50,8 +55,8 @@ impl PluginSettings {
         }
     }
 
-    /// 当用户把 `key` 填成了 `raw` 来跑，不落盘：离线检查（`dock check plugin --set`）试设置用。
-    /// 一个进程里只装着一颗插件，所以只按 key 记。
+    /// 当用户把 `key` 填成了 `raw` 来跑，不落盘、只管这个进程：离线检查（`dock check plugin
+    /// --set`）试设置用，宿主起 Dock 时用启动参数定设置（`dock serve --set 插件.设置=值`）也用它。
     pub fn pretend(&self, plugin_id: &str, key: &str, raw: &str) -> Result<(), String> {
         let schema = self.schema(plugin_id).ok_or("插件没有登记设置卡")?;
         let field = schema
@@ -59,7 +64,7 @@ impl PluginSettings {
             .ok_or_else(|| format!("设置卡里没有字段 {key}"))?;
         if field.kind == FieldKind::Secret {
             let mut secrets = self.pretended_secrets.lock().unwrap();
-            secrets.insert(key.into(), json!(raw));
+            secrets.insert(pretended_key(plugin_id, key), json!(raw));
             return Ok(());
         }
         let typed = serde_json::from_str::<Value>(raw).ok();
@@ -67,13 +72,20 @@ impl PluginSettings {
             .filter(|v| field.check(v).is_ok())
             .unwrap_or_else(|| json!(raw));
         field.check(&value)?;
-        self.pretended.lock().unwrap().insert(key.into(), value);
+        self.pretended
+            .lock()
+            .unwrap()
+            .insert(pretended_key(plugin_id, key), value);
         Ok(())
     }
 
-    pub(crate) fn pretended_secret(&self, key: &str) -> Option<String> {
+    /// 同普通设置，按插件记：别的插件同名的密钥读不到这一颗盖的值。
+    pub(crate) fn pretended_secret(&self, plugin_id: &str, key: &str) -> Option<String> {
         let secrets = self.pretended_secrets.lock().unwrap();
-        secrets.get(key)?.as_str().map(str::to_string)
+        secrets
+            .get(&pretended_key(plugin_id, key))?
+            .as_str()
+            .map(str::to_string)
     }
 
     fn changed(&self, plugin_id: &str) {
@@ -150,7 +162,12 @@ impl PluginSettings {
         if field.kind == FieldKind::Secret {
             return None;
         }
-        if let Some(value) = self.pretended.lock().unwrap().get(key) {
+        if let Some(value) = self
+            .pretended
+            .lock()
+            .unwrap()
+            .get(&pretended_key(plugin_id, key))
+        {
             return Some(value.clone());
         }
         self.stored(plugin_id)
@@ -268,10 +285,42 @@ mod tests {
             "title": "部署助手",
             "fields": [
                 { "key": "region", "type": "select", "options": ["cn", "us"], "default": "cn" },
-                { "key": "timeout", "type": "number", "min": 10, "max": 600 }
+                { "key": "timeout", "type": "number", "min": 10, "max": 600 },
+                { "key": "token", "type": "secret" }
             ]
         }))
         .unwrap()
+    }
+
+    /// 启动参数盖的设置（`dock serve --set harness.environment=false`）按插件记、不落盘：
+    /// 两颗插件有同名设置时只盖点名的那颗。
+    #[test]
+    fn pretend_is_per_plugin_and_stays_off_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let settings = PluginSettings::at(path.clone());
+        let _a = settings.register("deploy", schema()).unwrap();
+        let _b = settings.register("other", schema()).unwrap();
+        settings.pretend("deploy", "region", "us").unwrap();
+        assert_eq!(settings.get("deploy", "region"), Some(json!("us")));
+        assert_eq!(
+            settings.get("other", "region"),
+            Some(json!("cn")),
+            "只盖点名的插件"
+        );
+        assert!(settings.pretend("deploy", "region", "eu").is_err());
+        settings.pretend("deploy", "token", "s3cret").unwrap();
+        assert_eq!(
+            settings.pretended_secret("deploy", "token").as_deref(),
+            Some("s3cret")
+        );
+        assert_eq!(
+            settings.pretended_secret("other", "token"),
+            None,
+            "密钥也只盖点名的插件"
+        );
+        assert!(settings.pretend("deploy", "nope", "1").is_err());
+        assert!(!path.exists(), "不写盘");
     }
 
     #[test]

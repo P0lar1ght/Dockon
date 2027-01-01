@@ -126,6 +126,13 @@ impl Todos {
             .store(logic::all_closed(&state), Ordering::Relaxed);
     }
 
+    /// 同 [`Self::apply`]，收的是 `todo_write` 的参数原文：网关的投影按会话事件重放清单，
+    /// 和工具自己用同一套合并规则。
+    pub fn apply_arguments(&self, raw: &str) -> Result<String, String> {
+        let input: TodoWriteInput = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+        self.apply(input).map_err(|e| e.to_string())
+    }
+
     /// Apply one `todo_write`. Validated on a copy first: a write that would
     /// leave two items `in_progress` changes nothing.
     pub fn apply(&self, input: TodoWriteInput) -> Result<String, logic::TodoError> {

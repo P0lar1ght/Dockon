@@ -10,6 +10,10 @@
 //! - stdin 关闭（父进程退出）→ 控制循环返回，`dock serve` 随之退出，不留孤儿
 //!
 //! 所以 serve 模式下 stdout 只能写这些行；其它诊断一律走 stderr。
+//!
+//! `dock serve --stdio`：stdin / stdout 不再是控制通道，直接就是一条 dock.1 连接（一行一个
+//! JSON-RPC，[`ServeControl::run_stdio`]）。父进程自己的管道就是鉴权：不发 ticket、不看 Origin，
+//! 上来直接 `initialize`。别的宿主（Apellea、编辑器）拉起 `dock` 就能说话，不用 WebSocket。
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -30,6 +34,25 @@ pub const GATEWAY_SERVE: &str = "gateway.serve";
 pub struct ServeConfig {
     pub application: String,
     pub origin: String,
+}
+
+/// 这个进程开页时的默认设置：宿主起 Dock 时用启动参数一次定好（`dock serve --system-prompt`
+/// `--tools` `--no-session-persistence` …），不写盘，也不用每次开页再给。开页请求
+/// （`thread/start` / `thread/open`）里给了的同名设置盖过它。
+#[derive(Clone, Debug, Default)]
+pub struct ThreadDefaults {
+    /// 新开的页用哪个预设（`thread/start` 没给 `presetId` 时）。
+    pub preset: Option<String>,
+    /// 宿主的规则和写法：`true` = 整份替换系统提示，`false` = 接在人设后面。
+    pub instructions: Option<(String, bool)>,
+    /// 工具的允许名单，`Some([])` = 一颗不给。
+    pub tools: Option<Vec<String>>,
+    /// 技能的允许名单，`Some([])` = 一个不给。
+    pub skills: Option<Vec<String>>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// 新开的页只在内存里：不落盘，进程退出就没了。
+    pub ephemeral: bool,
 }
 
 /// `"gateway.serve"` 服务：驱动 stdin / stdout 控制通道。
@@ -53,6 +76,11 @@ impl ServeControl {
                 addr,
             }),
         }
+    }
+
+    /// 见 [`ThreadDefaults`]。
+    pub fn set_thread_defaults(&self, defaults: ThreadDefaults) {
+        self.inner.handle.set_thread_defaults(defaults);
     }
 
     /// 网关实际监听的地址（端口可能是 OS 分配的）。
@@ -89,6 +117,21 @@ impl ServeControl {
             write_line(&mut writer, &reply).await?;
         }
         Ok(())
+    }
+
+    /// `--stdio`：在 `reader` / `writer` 上跑一条受信的 dock.1 连接，`reader` 读到 EOF 才返回。
+    pub async fn run_stdio<R, W>(&self, reader: R, writer: W)
+    where
+        R: AsyncBufRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        crate::ws::serve_lines(
+            self.inner.handle.clone(),
+            self.inner.config.application.clone(),
+            reader,
+            writer,
+        )
+        .await
     }
 
     fn handle_command(&self, line: &str) -> Value {
