@@ -206,6 +206,10 @@ pub struct Transcript {
     /// 子代理的投影（[`Self::for_child`]）：它的 agent id。事件照样编号、记进自己的
     /// 历史，但推送时包成父线程上的一条 `subagent/event`。
     agent: Option<String>,
+    /// 正在从落盘事件重建（[`Self::replay`]）：事件只进投影，不推。重建出来的是旧事件、
+    /// seq 从头编，推出去订阅方会当成正在发生的事（旧的 `turn/completed` 收掉刚开的一轮）；
+    /// 要历史的客户端走 `thread/history`。
+    replaying: bool,
 }
 
 impl Transcript {
@@ -228,6 +232,7 @@ impl Transcript {
             thread_id: thread_id.into(),
             clock: None,
             agent: None,
+            replaying: false,
         }
     }
 
@@ -296,7 +301,11 @@ impl Transcript {
     /// [`LogEvent::TurnEnd`] 收尾。更早的会话没有这一行，就在下一条用户消息前、
     /// 以及末尾按它最后一条事件的时间补一个（[`Self::close_legacy_turn`]）——重建
     /// 只发生在页空闲时（`thread/start` / restore 之后、关着的会话）。
+    ///
+    /// 重建只进投影、不推给订阅方（见 `replaying`）：客户端开页 / 重置后自己拉
+    /// `thread/history`。
     pub fn replay(&mut self, events: &[LogEvent], times: &[SystemTime]) {
+        self.replaying = true;
         self.events.clear();
         self.projector = Projector::default();
         let ms = |i: usize| times.get(i).map(|t| unix_ms(*t));
@@ -323,6 +332,7 @@ impl Transcript {
         self.clock = events.len().checked_sub(1).and_then(ms);
         self.close_legacy_turn();
         self.clock = None;
+        self.replaying = false;
     }
 
     #[cfg(test)]
@@ -1119,6 +1129,9 @@ impl Transcript {
             payload,
         };
         self.events.push(event.clone());
+        if self.replaying {
+            return;
+        }
         if let Some(agent) = &self.agent {
             let wrapped = ProjectedEvent {
                 seq: 0,
@@ -2872,6 +2885,65 @@ mod tests {
         assert_eq!(started[0].timestamp, "100000", "用落盘的时间");
         assert_eq!(ends[0].timestamp, "130000");
         assert_eq!(ends[1].timestamp, "203000");
+    }
+
+    /// 回归：重建投影（重开一页、`session/reset`、撤回）以前把整段历史经广播重推了一遍：
+    /// seq、turnId 从头编，末尾还有补的 `turn/completed`。重开页之后紧接着订阅的宿主
+    /// （Apellea 每轮 `thread/open` → `thread/subscribe` → `turn/start`）抢到了这串旧事件，
+    /// 把旧的 `turn/completed` 当成刚开的这一轮做完了。重建只进投影（`thread/history`
+    /// 拿得到），不推；之后的实时事件照常推，seq 接着重建后的编。
+    #[test]
+    fn replay_rebuilds_silently_and_live_events_still_broadcast() {
+        let tx = Transcript::channel();
+        let mut rx = tx.subscribe();
+        let mut t = Transcript::for_page("main#2", "s-1", tx);
+        let events = vec![
+            LogEvent::User("a".into()),
+            LogEvent::LlmStream(LlmOutput {
+                text: "旧答复".into(),
+                ..Default::default()
+            }),
+            LogEvent::TurnEnd(TurnEndStatus::Completed),
+        ];
+        t.replay(&events, &[]);
+        assert_eq!(
+            methods(&t),
+            [
+                "turn/started",
+                "item/user_message",
+                "item/message_delta",
+                "turn/completed"
+            ],
+            "历史照样进投影"
+        );
+        let leaked: Vec<String> = std::iter::from_fn(|| rx.try_recv().ok())
+            .map(|e| e.method)
+            .collect();
+        assert!(leaked.is_empty(), "重建不该推给订阅方：{leaked:?}");
+
+        t.ingest_log(LogEvent::User("b".into()));
+        let live = rx.try_recv().expect("实时事件照常推");
+        assert_eq!(live.method, "turn/started");
+        assert_eq!(live.seq, 5, "seq 接着重建后的编");
+        assert_eq!(live.turn_id, "t2");
+    }
+
+    /// 同上，续跑的子代理（`for_child`）补旧对话时也不推 `subagent/event`。
+    #[test]
+    fn child_replay_does_not_broadcast_subagent_events() {
+        let tx = Transcript::channel();
+        let mut rx = tx.subscribe();
+        let mut t = Transcript::for_child("main#2", "s-1", "agent-1", tx);
+        t.replay(
+            &[
+                LogEvent::User("旧任务".into()),
+                LogEvent::TurnEnd(TurnEndStatus::Completed),
+            ],
+            &[],
+        );
+        assert!(rx.try_recv().is_err(), "续跑补的旧对话不该推");
+        t.ingest_log(LogEvent::User("新的一句".into()));
+        assert_eq!(rx.try_recv().unwrap().method, "subagent/event");
     }
 
     #[test]
