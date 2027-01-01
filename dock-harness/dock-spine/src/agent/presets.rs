@@ -376,6 +376,10 @@ pub struct HostOverride {
     /// 这一页常驻的工具（写法同 [`AgentPreset::resident_tools`]）：宿主带来的 MCP 服务器的
     /// 工具直接进工具表，不用先搜。
     pub resident: Vec<String>,
+    /// 工具的允许名单（写法同 [`AgentPreset::tools`]，`Some([])` = 一颗不给），`None` = 照预设。
+    pub tool_list: Option<Vec<String>>,
+    /// 技能的允许名单（同 [`AgentPreset::skills`]），`None` = 照预设。
+    pub skills: Option<Vec<String>>,
 }
 
 /// 宿主给这一页的工具档位。
@@ -399,6 +403,13 @@ impl HostOverride {
                 preset.persona = format!("{}\n\n{text}", preset.persona.trim_end());
             }
             preset.replace_prompt = self.replace;
+        }
+        // 先上启动参数的名单，再上这一页的档位：页上说了「一颗不给」就真的一颗不给。
+        if let Some(list) = &self.tool_list {
+            preset.tools = Some(list.clone());
+        }
+        if let Some(list) = &self.skills {
+            preset.skills = Some(list.clone());
         }
         match self.tools {
             HostTools::All => {}
@@ -4496,7 +4507,7 @@ mod tests {
             instructions: Some("宿主的规矩".into()),
             replace: false,
             tools: HostTools::Read,
-            resident: Vec::new(),
+            ..HostOverride::default()
         };
         presets.set_host(host());
         let got = presets.set_host(host());

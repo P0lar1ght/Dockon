@@ -68,6 +68,28 @@ ticket 由 `PairingStore::issue_trusted` 签出：不要求绑定、不经 TUI �
 - 和 `--remote` 互斥。诊断走 stderr。
 - 传输无关的连接循环在 `ws::run_connection`：WebSocket（`handle_socket`）和管道（`serve_lines`）各是一层薄适配。
 
+#### 启动参数定的开页设置（`ThreadDefaults`）
+
+宿主也可以像起 `claude` 那样，用启动参数一次定好这个进程开的每一页，不落盘、不写配置文件。
+画板这种专用角色就起一个单独的 Dock 进程，参数写死。
+
+| 参数 | 作用 | 开页请求给了同名设置时 |
+|---|---|---|
+| `--system-prompt <文字>` / `--append-system-prompt <文字>` | 同 `instructions` + `instructionsMode` replace / append，只能给一个 | 请求的盖过它 |
+| `--model <id>` / `--effort <档>` | 同 `model` / `effort` | 请求的盖过它 |
+| `--preset <id>` | 新页用的预设 | `presetId` 盖过它 |
+| `--tools a,b` | 工具允许名单，`""` = 一颗不给 | `tools: "none"` 仍然一颗不给；`read` 再叠只读 |
+| `--skills a,b` | 技能允许名单，`""` = 一个不给 | 同上 |
+| `--mcp-config <JSON 或文件>` | 多连的 MCP 服务器（Claude 的 `{"mcpServers":{名:{…}}}`、`{名:{…}}` 或 ACP 的数组），可给多次 | 与 `mcpServers`（只给那一页）并存 |
+| `--strict-mcp-config` | 只连上面那些，不读 `config.toml`、不加内置行 | — |
+| `--set <插件>.<设置>=<值>` | 只在这个进程里盖插件设置（`PluginSettings::pretend`），如 `harness.environment=false` 关掉环境提醒 | — |
+| `--no-session-persistence` | 新页只在内存里：临时 id `temp-…`，不落盘，进程退出就没了 | — |
+
+- 只认 `dock serve`（`--stdio` 或 `--origin`），和 `--remote` 互斥：远程客户端不该被父进程的参数管。
+- 写错了（没有的设置、JSON 不对、两种系统提示都给）直接退出，退出码 2。
+- `--mcp-config` / `--strict-mcp-config` 经 `dock_base::config::set_mcp_override`，在挂 MCP 客户端之前定下。
+- 别的设置经 `ServeControl::set_thread_defaults` 交给网关，`thread/start` / `thread/open` 的 `HostSetup` 用 `with_defaults` 补上请求里没给的。
+
 ## 远程模式与设备令牌（`devices.rs`，`dock serve --remote`）
 
 部署步骤见 [docs/REMOTE.md](../../docs/REMOTE.md)。这里只记网关的行为。

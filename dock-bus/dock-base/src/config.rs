@@ -933,10 +933,138 @@ impl McpServer {
 /// Later files overlay the same name (Grok project `< user`)，配置文件里的同名行
 /// 整条盖掉内置行。
 pub fn load_mcp_servers() -> Vec<McpServer> {
-    merge_builtin_mcp_servers(
-        builtin_mcp_servers(),
-        load_mcp_servers_from(&catalog_paths()),
-    )
+    let configured = || {
+        merge_builtin_mcp_servers(
+            builtin_mcp_servers(),
+            load_mcp_servers_from(&catalog_paths()),
+        )
+    };
+    let Some(given) = MCP_OVERRIDE.get() else {
+        return configured();
+    };
+    // 启动参数给的（`dock serve --mcp-config`）：同名的盖掉配置里的；`strict` 时只用它们。
+    let mut servers = if given.strict {
+        Vec::new()
+    } else {
+        configured()
+    };
+    servers.retain(|s| !given.servers.iter().any(|g| g.name == s.name));
+    servers.extend(given.servers.iter().cloned());
+    servers
+}
+
+/// 这个进程启动时给的 MCP 服务器（[`set_mcp_override`]）。
+#[derive(Clone, Debug, Default)]
+pub struct McpOverride {
+    /// `true` = 只用 `servers`，不读配置文件、不加内置行（`--strict-mcp-config`）。
+    pub strict: bool,
+    pub servers: Vec<McpServer>,
+}
+
+static MCP_OVERRIDE: std::sync::OnceLock<McpOverride> = std::sync::OnceLock::new();
+
+/// 只在这个进程里换掉 [`load_mcp_servers`] 的结果，不写配置文件：宿主起 Dock 时用启动参数
+/// 定好连哪些 MCP 服务器（`dock serve --mcp-config` / `--strict-mcp-config`）。只能设一次，
+/// 要在挂 MCP 客户端之前设。
+pub fn set_mcp_override(given: McpOverride) -> Result<(), String> {
+    MCP_OVERRIDE
+        .set(given)
+        .map_err(|_| "MCP 服务器的启动参数只能给一次".to_string())
+}
+
+/// 一台 MCP 服务器的 JSON：`{ name?, command, args?, env? }`（本机子进程）或
+/// `{ name?, type: "http" | "sse", url, headers? }`。`env` / `headers` 是对象或 ACP 的
+/// `[{ name, value }]`。`name` 不在对象里时用参数给的（Claude 的 `mcpServers` 对象写法）。
+/// 服务器名只许字母、数字、`_`、`-`，不能有 `__`（工具公名是 `mcp_<名>__<工具>`）。
+pub fn mcp_server_from_json(
+    name: Option<&str>,
+    raw: &serde_json::Value,
+) -> Result<McpServer, String> {
+    use serde_json::Value;
+    let field = |key: &str| raw.get(key).and_then(Value::as_str).map(str::trim);
+    let name = field("name")
+        .or(name.map(str::trim))
+        .filter(|n| !n.is_empty())
+        .ok_or("MCP 服务器要有名字")?;
+    if name.contains("__")
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(format!(
+            "MCP 服务器名只能用字母、数字、_ 和 -，也不能有 __：{name}"
+        ));
+    }
+    let pairs = |key: &str| -> BTreeMap<String, String> {
+        match raw.get(key) {
+            Some(Value::Object(map)) => map
+                .iter()
+                .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string())))
+                .collect(),
+            Some(Value::Array(items)) => items
+                .iter()
+                .filter_map(|item| {
+                    Some((
+                        item.get("name")?.as_str()?.to_string(),
+                        item.get("value")?.as_str()?.to_string(),
+                    ))
+                })
+                .collect(),
+            _ => BTreeMap::new(),
+        }
+    };
+    let transport = match (field("type"), field("command"), field("url")) {
+        (None | Some("stdio"), Some(command), _) if !command.is_empty() => McpTransport::Stdio {
+            command: command.to_string(),
+            args: raw
+                .get("args")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            env: pairs("env"),
+            framing: Default::default(),
+        },
+        (None | Some("http") | Some("sse"), None, Some(url)) if !url.is_empty() => {
+            McpTransport::Http {
+                url: url.to_string(),
+                headers: pairs("headers"),
+            }
+        }
+        _ => {
+            return Err(format!(
+                "MCP 服务器 {name} 要给 command（本机子进程）或 url（http / sse）"
+            ))
+        }
+    };
+    Ok(McpServer {
+        name: name.to_string(),
+        transport,
+        startup_timeout_sec: DEFAULT_MCP_STARTUP_TIMEOUT_SECS,
+        enabled: true,
+        oauth: Default::default(),
+    })
+}
+
+/// 一组 MCP 服务器的 JSON：Claude 的 `{ "mcpServers": { 名字: {…} } }`、直接的 `{ 名字: {…} }`，
+/// 或 ACP 的 `[{ name, … }]`。
+pub fn mcp_servers_from_json(raw: &serde_json::Value) -> Result<Vec<McpServer>, String> {
+    use serde_json::Value;
+    let raw = raw.get("mcpServers").unwrap_or(raw);
+    match raw {
+        Value::Array(items) => items
+            .iter()
+            .map(|v| mcp_server_from_json(None, v))
+            .collect(),
+        Value::Object(map) => map
+            .iter()
+            .map(|(name, v)| mcp_server_from_json(Some(name), v))
+            .collect(),
+        _ => Err("MCP 服务器要写成对象或数组".into()),
+    }
 }
 
 /// 代码里自带的 MCP 行：零配置就能用，优先级低于任何配置文件。
@@ -3804,6 +3932,44 @@ env_key = "OPENROUTER_API_KEY"
             load_default_model_from(&[path]).as_deref(),
             Some("minimax/minimax-m3:free")
         );
+    }
+
+    /// `dock serve --mcp-config` 认的三种写法：Claude 的 `{ mcpServers: { 名: {…} } }`、
+    /// 直接的 `{ 名: {…} }`、ACP 的 `[{ name, … }]`；名字不合规的整份回错。
+    #[test]
+    fn mcp_servers_from_json_takes_claude_and_acp_shapes() {
+        let claude = serde_json::json!({ "mcpServers": {
+            "draw": { "command": "node", "args": ["draw.js"], "env": { "K": "v" } },
+            "web": { "type": "http", "url": "http://127.0.0.1:9/mcp" },
+        }});
+        let got = mcp_servers_from_json(&claude).unwrap();
+        let names: Vec<&str> = got.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["draw", "web"]);
+        match &got[0].transport {
+            McpTransport::Stdio {
+                command, args, env, ..
+            } => {
+                assert_eq!(command, "node");
+                assert_eq!(args, &["draw.js".to_string()]);
+                assert_eq!(env.get("K").map(String::as_str), Some("v"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(got[1].transport, McpTransport::Http { .. }));
+
+        let bare = serde_json::json!({ "draw": { "command": "node" } });
+        assert_eq!(mcp_servers_from_json(&bare).unwrap()[0].name, "draw");
+        let acp = serde_json::json!([{ "name": "draw", "command": "node",
+            "env": [{ "name": "K", "value": "v" }] }]);
+        assert_eq!(mcp_servers_from_json(&acp).unwrap()[0].name, "draw");
+
+        for bad in [
+            serde_json::json!({ "a__b": { "command": "node" } }),
+            serde_json::json!({ "draw": { "args": [] } }),
+            serde_json::json!("draw"),
+        ] {
+            assert!(mcp_servers_from_json(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

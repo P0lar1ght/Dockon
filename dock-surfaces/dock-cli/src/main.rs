@@ -3,7 +3,7 @@ use std::sync::Arc;
 use dock_cli::{cron_driver, session_actor, tab_mount, tab_mount_headless};
 use dock_gateway::{
     devices, gateway, gateway_remote, gateway_serve, gateway_stdio, ServeConfig, ServeControl,
-    GATEWAY_SERVE,
+    ThreadDefaults, GATEWAY_SERVE,
 };
 use dock_plugins::install_app;
 use dock_spine::{
@@ -49,6 +49,12 @@ struct ServeArgs {
     bind: String,
     /// `--stdio`：stdin / stdout 直接是一条 dock.1 连接，不是控制通道。
     stdio: bool,
+    /// 宿主用启动参数一次定好的开页设置（`--system-prompt` `--tools` …），只管这个进程。
+    defaults: ThreadDefaults,
+    /// `--mcp-config` / `--strict-mcp-config`：这个进程连哪些 MCP 服务器。
+    mcp: Option<dock_base::config::McpOverride>,
+    /// `--set 插件.设置=值`：只在这个进程里盖住插件设置，不写盘。
+    settings: Vec<(String, String, String)>,
 }
 
 /// `dock serve` 默认让 OS 分配端口：GUI 从 ready 行里读实际地址，不和 TUI
@@ -163,6 +169,10 @@ fn parse_args() -> (Mode, ResumeArg) {
     let mut origin: Option<String> = None;
     let mut application = SERVE_DEFAULT_APPLICATION.to_string();
     let mut bind = SERVE_DEFAULT_BIND.to_string();
+    let mut defaults = ThreadDefaults::default();
+    let mut mcp: Option<dock_base::config::McpOverride> = None;
+    let mut settings = Vec::new();
+    let mut host_flags = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -195,6 +205,33 @@ fn parse_args() -> (Mode, ResumeArg) {
                     }
                 }
             }
+            "--strict-mcp-config" if serve => {
+                host_flags = true;
+                mcp.get_or_insert_with(Default::default).strict = true;
+            }
+            "--no-session-persistence" if serve => {
+                host_flags = true;
+                defaults.ephemeral = true;
+            }
+            "--preset"
+            | "--system-prompt"
+            | "--append-system-prompt"
+            | "--tools"
+            | "--skills"
+            | "--model"
+            | "--effort"
+            | "--mcp-config"
+            | "--set"
+                if serve =>
+            {
+                host_flags = true;
+                let Some(value) = args.next() else {
+                    usage_error(&format!("{arg} 需要一个值"));
+                };
+                if let Err(e) = host_flag(&arg, value, &mut defaults, &mut mcp, &mut settings) {
+                    usage_error(&e);
+                }
+            }
             other if serve => usage_error(&format!("dock serve 不认识参数 {other}")),
             _ => {}
         }
@@ -204,6 +241,9 @@ fn parse_args() -> (Mode, ResumeArg) {
     }
     if remote && stdio {
         usage_error("--remote 和 --stdio 只能选一个");
+    }
+    if remote && host_flags {
+        usage_error("--remote 服务远程客户端，不认 --system-prompt、--tools 这类开页设置");
     }
     if remote {
         if origin.is_some() {
@@ -231,8 +271,65 @@ fn parse_args() -> (Mode, ResumeArg) {
         },
         bind,
         stdio,
+        defaults,
+        mcp,
+        settings,
     });
     (mode, resume)
+}
+
+/// 宿主定开页设置的一个启动参数（`dock serve --system-prompt …`）。
+fn host_flag(
+    flag: &str,
+    value: String,
+    defaults: &mut ThreadDefaults,
+    mcp: &mut Option<dock_base::config::McpOverride>,
+    settings: &mut Vec<(String, String, String)>,
+) -> Result<(), String> {
+    // 逗号分开的名单；空串 = 一个都不给。
+    let list = |v: &str| -> Vec<String> {
+        v.split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    match flag {
+        "--preset" => defaults.preset = Some(value),
+        "--system-prompt" | "--append-system-prompt" => {
+            if defaults.instructions.is_some() {
+                return Err("--system-prompt 和 --append-system-prompt 只能给一个".into());
+            }
+            defaults.instructions = Some((value, flag == "--system-prompt"));
+        }
+        "--tools" => defaults.tools = Some(list(&value)),
+        "--skills" => defaults.skills = Some(list(&value)),
+        "--model" => defaults.model = Some(value),
+        "--effort" => defaults.effort = Some(value),
+        "--mcp-config" => {
+            // 直接写 JSON，或给一个 JSON 文件的路径（同 Claude 的 --mcp-config）。
+            let text = if value.trim_start().starts_with(['{', '[']) {
+                value
+            } else {
+                std::fs::read_to_string(&value)
+                    .map_err(|e| format!("读不了 --mcp-config 文件 {value}：{e}"))?
+            };
+            let raw: serde_json::Value = serde_json::from_str(&text)
+                .map_err(|e| format!("--mcp-config 不是合法的 JSON：{e}"))?;
+            let servers = dock_base::config::mcp_servers_from_json(&raw)?;
+            mcp.get_or_insert_with(Default::default)
+                .servers
+                .extend(servers);
+        }
+        "--set" => {
+            let usage = "--set 后面要跟 <插件>.<设置>=<值>，如 harness.environment=false";
+            let (path, raw) = value.split_once('=').ok_or(usage)?;
+            let (plugin, key) = path.split_once('.').ok_or(usage)?;
+            settings.push((plugin.to_string(), key.to_string(), raw.to_string()));
+        }
+        _ => unreachable!("host_flag 只收上面列的参数"),
+    }
+    Ok(())
 }
 
 fn usage_error(message: &str) -> ! {
@@ -257,7 +354,7 @@ Usage:
   dock update --check
   dock serve --origin <origin> [--application <id>] [--bind <addr>] [options]
   dock serve --remote [--bind <addr>] [options]
-  dock serve --stdio [--application <id>] [options]
+  dock serve --stdio [--application <id>] [host options] [options]
   dock device add <name> | list | revoke <name|id>
   dock schedule list | run <id> [--input <text>] | pause <id> | resume <id>
   dock check plugin <dir> [--call <tool> [<json>]] | workflow <file.js> [--args <json>] | preset <agent.yml>
@@ -303,6 +400,20 @@ serve --stdio: stdin / stdout are one dock.1 connection (one JSON-RPC message pe
 line) for a host that starts Dock itself (Apellea, an editor). The pipe is the
 authentication: no ticket, no Origin; send initialize first. Dock exits when
 stdin closes. Diagnostics go to stderr.
+
+serve host options (this process only, nothing written to disk; a value sent in
+thread/start or thread/open wins over the first four):
+  --system-prompt <text>        Replace the whole system prompt
+  --append-system-prompt <text> Append to the preset's persona
+  --model <id>                  Model for new threads
+  --effort <level>              Reasoning effort for new threads
+  --preset <id>                 Preset for new threads (when presetId is absent)
+  --tools <a,b,...>             Tool allowlist; \"\" = no tools
+  --skills <a,b,...>            Skill allowlist; \"\" = no skills
+  --mcp-config <json|file>      Extra MCP servers ({{\"mcpServers\":{{name:{{...}}}}}}); repeatable
+  --strict-mcp-config           Only those servers: skip config.toml and built-in rows
+  --set <plugin>.<key>=<value>  Override a plugin setting, e.g. harness.environment=false
+  --no-session-persistence      New threads live in memory only (never saved)
 
 serve --remote: long-running gateway for remote clients (desktop GUI or web UI
 on another machine). Still binds loopback only (default 127.0.0.1:18990, never
@@ -412,6 +523,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         dock_spine::set_dock_bin(exe.clone());
         dock_spine::register_builtin_browser_mcp(exe);
     }
+    // 宿主给的 MCP 服务器要在挂 MCP 客户端之前定下。
+    if let Mode::Serve(ServeArgs {
+        mcp: Some(given), ..
+    }) = &mode
+    {
+        dock_base::config::set_mcp_override(given.clone())?;
+    }
     let root = cordis::Context::new();
     install_app(&root).await?;
     // Orchestration 层：跨会话的能力，spine 不依赖它，由组合根挂。插件的入口是
@@ -422,7 +540,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     root.plugin(dock_orchestrator::tool_project_task(), ())?
         .wait()
         .await?;
-    if let Some(sessions) = root.get::<Sessions>(SESSIONS) {
+    // `--set`：插件都装好了（设置卡登记完）再盖，写错了直接退出。
+    if let Mode::Serve(args) = &mode {
+        if !args.settings.is_empty() {
+            let card = root.require::<dock_spine::PluginSettings>(dock_spine::PLUGIN_SETTINGS)?;
+            for (plugin, key, raw) in &args.settings {
+                if let Err(e) = card.pretend(plugin, key, raw) {
+                    usage_error(&format!("--set {plugin}.{key}={raw}：{e}"));
+                }
+            }
+        }
+    }
+    // `--no-session-persistence`：根会话也不落盘。
+    let ephemeral = matches!(&mode, Mode::Serve(args) if args.defaults.ephemeral);
+    if let Some(sessions) = root.get::<Sessions>(SESSIONS).filter(|_| !ephemeral) {
         sessions.attach_disk();
         if let Some(presets) = root.get::<AgentPresets>(AGENT_PRESETS) {
             // Stamp the live preset on new archives even before `/preset`.
@@ -483,6 +614,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             root.plugin(cron_driver(), ())?.wait().await?;
             root.plugin(tabs(), tab_mount_headless())?.wait().await?;
             let control: Arc<ServeControl> = root.require::<ServeControl>(GATEWAY_SERVE)?;
+            control.set_thread_defaults(args.defaults);
             let stdin = tokio::io::BufReader::new(tokio::io::stdin());
             // 父进程关了 stdin（退出或崩了）就收尾：会话是逐条实时落盘的，不用额外保存。
             if args.stdio {

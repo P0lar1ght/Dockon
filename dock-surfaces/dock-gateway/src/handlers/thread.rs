@@ -1,10 +1,9 @@
-use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 
 use base64::Engine;
-use dock_base::config::{McpServer, McpTransport};
+use dock_base::config::McpServer;
 use dock_spine::LogEvent;
 use serde_json::{json, Value};
 
@@ -278,7 +277,8 @@ pub async fn restore(gateway: &GatewayHandle, params: Value) -> Result<Value, Rp
 /// `{ chat: true }` 不给 `cwd`：日常聊天，目录由网关新建（见 [`super::chat`]）。
 pub async fn start_at(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
     let chat = params.get("chat").and_then(Value::as_bool) == Some(true);
-    let setup = HostSetup::parse(&params)?;
+    let defaults = gateway.thread_defaults();
+    let setup = HostSetup::parse(&params)?.with_defaults(defaults.clone());
     if chat && params.get("cwd").is_some() {
         return Err(RpcError::invalid_params("chat 和 cwd 只能给一个"));
     }
@@ -292,7 +292,8 @@ pub async fn start_at(gateway: &GatewayHandle, params: Value) -> Result<Value, R
         .get("presetId")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())
+        .or(defaults.preset.as_deref());
     // 先验再开页：点名的预设不存在就报错，别留下一个空页。
     if let Some(id) = requested {
         let presets = gateway
@@ -354,7 +355,7 @@ pub async fn start_at(gateway: &GatewayHandle, params: Value) -> Result<Value, R
 /// 这一页切回它 `meta.json` 记的那个（老会话没记就沿用新页继承的）。
 pub async fn open(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> {
     let id = text(&params, "threadId")?;
-    let setup = HostSetup::parse(&params)?;
+    let setup = HostSetup::parse(&params)?.with_defaults(gateway.thread_defaults());
     let page = open_thread(gateway, &id).await?;
     let servers = setup.apply(gateway, &page).await?;
     let mut reply = json!({ "thread": open_summary(&page)? });
@@ -382,79 +383,24 @@ pub async fn open(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcEr
 struct HostSetup {
     instructions: Option<(String, bool)>,
     tools: Option<&'static str>,
+    /// 工具 / 技能的允许名单：只从启动参数来（[`crate::ThreadDefaults`]），协议里没有。
+    tool_list: Option<Vec<String>>,
+    skills: Option<Vec<String>>,
     model: Option<String>,
     effort: Option<String>,
     servers: Vec<McpServer>,
 }
 
-/// `mcpServers` 的一台。
+/// `mcpServers` 的一台（写法见 [`dock_base::config::mcp_server_from_json`]）。
 fn host_server(raw: &Value) -> Result<McpServer, RpcError> {
-    let field = |key: &str| raw.get(key).and_then(Value::as_str).map(str::trim);
-    let name = field("name")
-        .filter(|n| !n.is_empty())
-        .ok_or_else(|| RpcError::invalid_params("mcpServers 每一台都要有 name"))?;
-    if name.contains("__")
-        || !name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    if raw
+        .get("name")
+        .and_then(Value::as_str)
+        .is_none_or(|n| n.trim().is_empty())
     {
-        return Err(RpcError::invalid_params(format!(
-            "MCP 服务器名只能用字母、数字、_ 和 -，也不能有 __：{name}"
-        )));
+        return Err(RpcError::invalid_params("mcpServers 每一台都要有 name"));
     }
-    // `{ k: v }` 或 ACP 那样的 `[{ name, value }]`。
-    let pairs = |key: &str| -> BTreeMap<String, String> {
-        match raw.get(key) {
-            Some(Value::Object(map)) => map
-                .iter()
-                .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string())))
-                .collect(),
-            Some(Value::Array(items)) => items
-                .iter()
-                .filter_map(|item| {
-                    Some((
-                        item.get("name")?.as_str()?.to_string(),
-                        item.get("value")?.as_str()?.to_string(),
-                    ))
-                })
-                .collect(),
-            _ => BTreeMap::new(),
-        }
-    };
-    let transport = match (field("type"), field("command"), field("url")) {
-        (None | Some("stdio"), Some(command), _) if !command.is_empty() => McpTransport::Stdio {
-            command: command.to_string(),
-            args: raw
-                .get("args")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default(),
-            env: pairs("env"),
-            framing: Default::default(),
-        },
-        (None | Some("http") | Some("sse"), None, Some(url)) if !url.is_empty() => {
-            McpTransport::Http {
-                url: url.to_string(),
-                headers: pairs("headers"),
-            }
-        }
-        _ => {
-            return Err(RpcError::invalid_params(format!(
-                "MCP 服务器 {name} 要给 command（本机子进程）或 url（http / sse）"
-            )))
-        }
-    };
-    Ok(McpServer {
-        name: name.to_string(),
-        transport,
-        startup_timeout_sec: dock_base::config::DEFAULT_MCP_STARTUP_TIMEOUT_SECS,
-        enabled: true,
-        oauth: Default::default(),
-    })
+    dock_base::config::mcp_server_from_json(None, raw).map_err(RpcError::invalid_params)
 }
 
 impl HostSetup {
@@ -501,6 +447,8 @@ impl HostSetup {
         Ok(Self {
             instructions,
             tools,
+            tool_list: None,
+            skills: None,
             servers,
             model: given("model").map(str::to_string),
             effort: params
@@ -508,6 +456,22 @@ impl HostSetup {
                 .and_then(Value::as_str)
                 .map(str::to_string),
         })
+    }
+
+    /// 请求里没给的，照这个进程的启动参数（[`crate::ThreadDefaults`]）补上。
+    fn with_defaults(mut self, defaults: crate::ThreadDefaults) -> Self {
+        if self.instructions.is_none() {
+            self.instructions = defaults.instructions;
+        }
+        self.tool_list = defaults.tools;
+        self.skills = defaults.skills;
+        if self.model.is_none() {
+            self.model = defaults.model;
+        }
+        if self.effort.is_none() {
+            self.effort = defaults.effort;
+        }
+        self
     }
 
     /// 回每台 MCP 服务器的结果（没给服务器就是 `None`）。
@@ -532,7 +496,12 @@ impl HostSetup {
                 });
             }
         }
-        if self.instructions.is_some() || self.tools.is_some() || !resident.is_empty() {
+        if self.instructions.is_some()
+            || self.tools.is_some()
+            || self.tool_list.is_some()
+            || self.skills.is_some()
+            || !resident.is_empty()
+        {
             let presets = page
                 .ctx
                 .get::<AgentPresets>(AGENT_PRESETS)
@@ -549,6 +518,8 @@ impl HostSetup {
                     _ => HostTools::All,
                 },
                 resident,
+                tool_list: self.tool_list.clone(),
+                skills: self.skills.clone(),
             });
         }
         let thread = json!(page.session_id());
@@ -724,6 +695,13 @@ async fn open_page(
         .open_at(cwd, archived)
         .await
         .map_err(|e| RpcError::app("open_failed", e))?;
+    // 这个进程说了不落盘（`dock serve --no-session-persistence`）：新开的页只在内存里。
+    // 要在建投影之前换 id，线程 id 才对得上。
+    if archived.is_none() && gateway.thread_defaults().ephemeral {
+        if let Some(sessions) = ctx.get::<Sessions>(SESSIONS) {
+            sessions.make_ephemeral();
+        }
+    }
     Ok(adopt_page(gateway, ctx, cwd))
 }
 

@@ -9,7 +9,7 @@ use std::time::Duration;
 use cordis::Context;
 use dock_gateway::{
     devices, gateway_bind, gateway_idle, gateway_remote, gateway_serve, gateway_stdio, ServeConfig,
-    ServeControl, GATEWAY, GATEWAY_SERVE, PROTOCOL_VERSION,
+    ServeControl, ThreadDefaults, GATEWAY, GATEWAY_SERVE, PROTOCOL_VERSION,
 };
 use dock_spine::{
     agent_loop, agent_presets, compact, install_fakes, install_without_llm, mcp_client,
@@ -5767,6 +5767,95 @@ async fn thread_start_takes_the_hosts_rules_and_tool_level() {
         before["result"]["threads"].as_array().map(Vec::len),
         after["result"]["threads"].as_array().map(Vec::len),
         "写错了不该留下页"
+    );
+}
+
+/// 宿主用启动参数一次定好开页设置（`dock serve --system-prompt … --tools … --skills ""
+/// --model … --no-session-persistence`）：不用每次开页再给，新页照它开、只在内存里（临时 id、
+/// 项目下不落盘）；开页请求里给了的同名设置盖过它，`tools: "none"` 盖过允许名单。
+#[tokio::test]
+async fn thread_start_follows_the_processs_startup_defaults() {
+    let root = harness_root_tools(Some(Arc::new(EchoSetup)), true).await;
+    root.plugin(agent_presets(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    root.plugin(
+        dock_spine::tabs(),
+        dock_spine::TabsConfig::headless(test_page_mount()),
+    )
+    .unwrap()
+    .wait()
+    .await
+    .unwrap();
+    let (addr, ticket, _serve) = serve_trusted(&root).await;
+    root.require::<ServeControl>(GATEWAY_SERVE)
+        .unwrap()
+        .set_thread_defaults(ThreadDefaults {
+            instructions: Some(("你只画白板。".into(), true)),
+            tools: Some(vec!["read_file".into()]),
+            skills: Some(Vec::new()),
+            model: Some("some-other-model".into()),
+            ephemeral: true,
+            ..ThreadDefaults::default()
+        });
+    let (mut rpc, _) = Rpc::connect_as(addr, &ticket, GUI_ORIGIN).await;
+    let _ = rpc.call("initialize", json!({})).await;
+    let dir = project_dir("startup-defaults");
+
+    let drawer = thread_id(
+        &rpc.call("thread/start", json!({ "cwd": dir.display().to_string() }))
+            .await,
+    );
+    assert!(drawer.starts_with("temp-"), "不落盘的页给临时 id：{drawer}");
+    let said = one_turn(&mut rpc, &drawer, "画一下").await;
+    let system = said
+        .split("SYSTEM<<")
+        .nth(1)
+        .and_then(|s| s.split(">>").next())
+        .unwrap();
+    assert!(system.starts_with("你只画白板。"), "{said}");
+    let tools = said
+        .split("TOOLS<<")
+        .nth(1)
+        .and_then(|s| s.split(">>").next())
+        .unwrap();
+    assert!(tools.contains("read_file"), "{said}");
+    assert!(
+        !tools.contains("search_replace") && !tools.contains("bash"),
+        "只给允许名单里的：{said}"
+    );
+    let env = rpc
+        .call("thread/environment/get", json!({ "threadId": drawer }))
+        .await;
+    assert_eq!(env["result"]["model"]["id"], "some-other-model", "{env}");
+    let saved = std::fs::read_dir(dock_spine::sessions_cwd_dir(&dir))
+        .map(|d| d.count())
+        .unwrap_or(0);
+    assert_eq!(saved, 0, "--no-session-persistence 的页不该落盘");
+
+    // 开页请求里给了的盖过启动参数。
+    let own = thread_id(
+        &rpc.call(
+            "thread/start",
+            json!({
+                "cwd": dir.display().to_string(),
+                "instructions": "这一页自己的规矩。",
+                "instructionsMode": "replace",
+                "tools": "none",
+            }),
+        )
+        .await,
+    );
+    let said = one_turn(&mut rpc, &own, "说话").await;
+    assert!(
+        said.contains("SYSTEM<<这一页自己的规矩。"),
+        "请求里的规则盖过启动参数：{said}"
+    );
+    assert!(
+        said.contains("TOOLS<<>>"),
+        "tools: none 盖过允许名单：{said}"
     );
 }
 

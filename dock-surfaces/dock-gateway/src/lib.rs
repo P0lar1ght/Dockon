@@ -38,7 +38,7 @@ pub use plugin::{
     DEFAULT_BIND,
 };
 pub use protocol::{RpcError, CAPABILITIES, LIVE_THREAD_ID, PROTOCOL_VERSION};
-pub use serve::{ServeConfig, ServeControl, GATEWAY_SERVE};
+pub use serve::{ServeConfig, ServeControl, ThreadDefaults, GATEWAY_SERVE};
 
 pub const GATEWAY: &str = dock_spine::GATEWAY;
 pub const GATEWAY_PAIRING: &str = dock_spine::GATEWAY_PAIRING;

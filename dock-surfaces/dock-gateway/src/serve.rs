@@ -36,6 +36,25 @@ pub struct ServeConfig {
     pub origin: String,
 }
 
+/// 这个进程开页时的默认设置：宿主起 Dock 时用启动参数一次定好（`dock serve --system-prompt`
+/// `--tools` `--no-session-persistence` …），不写盘，也不用每次开页再给。开页请求
+/// （`thread/start` / `thread/open`）里给了的同名设置盖过它。
+#[derive(Clone, Debug, Default)]
+pub struct ThreadDefaults {
+    /// 新开的页用哪个预设（`thread/start` 没给 `presetId` 时）。
+    pub preset: Option<String>,
+    /// 宿主的规则和写法：`true` = 整份替换系统提示，`false` = 接在人设后面。
+    pub instructions: Option<(String, bool)>,
+    /// 工具的允许名单，`Some([])` = 一颗不给。
+    pub tools: Option<Vec<String>>,
+    /// 技能的允许名单，`Some([])` = 一个不给。
+    pub skills: Option<Vec<String>>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// 新开的页只在内存里：不落盘，进程退出就没了。
+    pub ephemeral: bool,
+}
+
 /// `"gateway.serve"` 服务：驱动 stdin / stdout 控制通道。
 #[derive(Clone)]
 pub struct ServeControl {
@@ -57,6 +76,11 @@ impl ServeControl {
                 addr,
             }),
         }
+    }
+
+    /// 见 [`ThreadDefaults`]。
+    pub fn set_thread_defaults(&self, defaults: ThreadDefaults) {
+        self.inner.handle.set_thread_defaults(defaults);
     }
 
     /// 网关实际监听的地址（端口可能是 OS 分配的）。

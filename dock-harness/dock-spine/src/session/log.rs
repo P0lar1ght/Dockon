@@ -2949,6 +2949,13 @@ impl Sessions {
         }
     }
 
+    /// 这一页从此只在内存里（[`Self::detach_disk`]），另给一个临时 id 让网关能按它寻址：
+    /// 宿主起 Dock 时说了不落盘（`dock serve --no-session-persistence`）。
+    pub fn make_ephemeral(&self) {
+        self.detach_disk();
+        *self.live_id.lock().unwrap() = format!("temp-{}", crate::session::persist::new_id());
+    }
+
     /// 已经有的落盘目录（不新建、不分配 id）：读这一页落过盘的东西（子代理）用。
     pub fn existing_session_dir(&self) -> Option<std::path::PathBuf> {
         let cwd = self.disk_cwd.lock().unwrap().clone()?;
