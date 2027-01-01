@@ -64,7 +64,7 @@ impl PluginSettings {
             .ok_or_else(|| format!("设置卡里没有字段 {key}"))?;
         if field.kind == FieldKind::Secret {
             let mut secrets = self.pretended_secrets.lock().unwrap();
-            secrets.insert(key.into(), json!(raw));
+            secrets.insert(pretended_key(plugin_id, key), json!(raw));
             return Ok(());
         }
         let typed = serde_json::from_str::<Value>(raw).ok();
@@ -79,9 +79,13 @@ impl PluginSettings {
         Ok(())
     }
 
-    pub(crate) fn pretended_secret(&self, key: &str) -> Option<String> {
+    /// 同普通设置，按插件记：别的插件同名的密钥读不到这一颗盖的值。
+    pub(crate) fn pretended_secret(&self, plugin_id: &str, key: &str) -> Option<String> {
         let secrets = self.pretended_secrets.lock().unwrap();
-        secrets.get(key)?.as_str().map(str::to_string)
+        secrets
+            .get(&pretended_key(plugin_id, key))?
+            .as_str()
+            .map(str::to_string)
     }
 
     fn changed(&self, plugin_id: &str) {
@@ -281,7 +285,8 @@ mod tests {
             "title": "部署助手",
             "fields": [
                 { "key": "region", "type": "select", "options": ["cn", "us"], "default": "cn" },
-                { "key": "timeout", "type": "number", "min": 10, "max": 600 }
+                { "key": "timeout", "type": "number", "min": 10, "max": 600 },
+                { "key": "token", "type": "secret" }
             ]
         }))
         .unwrap()
@@ -304,6 +309,16 @@ mod tests {
             "只盖点名的插件"
         );
         assert!(settings.pretend("deploy", "region", "eu").is_err());
+        settings.pretend("deploy", "token", "s3cret").unwrap();
+        assert_eq!(
+            settings.pretended_secret("deploy", "token").as_deref(),
+            Some("s3cret")
+        );
+        assert_eq!(
+            settings.pretended_secret("other", "token"),
+            None,
+            "密钥也只盖点名的插件"
+        );
         assert!(settings.pretend("deploy", "nope", "1").is_err());
         assert!(!path.exists(), "不写盘");
     }

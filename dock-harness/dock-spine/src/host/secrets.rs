@@ -171,7 +171,7 @@ pub fn lookup(name: &str, store_path: &Path) -> Result<String, String> {
 pub fn resolve(ctx: &Context, plugin_id: &str, name: &str) -> Result<String, String> {
     validate_name(name)?;
     let settings = ctx.get::<PluginSettings>(PLUGIN_SETTINGS);
-    if let Some(value) = settings.and_then(|s| s.pretended_secret(name)) {
+    if let Some(value) = settings.and_then(|s| s.pretended_secret(plugin_id, name)) {
         return Ok(value);
     }
     let value = lookup(name, &default_path())?;

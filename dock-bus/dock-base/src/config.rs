@@ -939,18 +939,11 @@ pub fn load_mcp_servers() -> Vec<McpServer> {
             load_mcp_servers_from(&catalog_paths()),
         )
     };
-    let Some(given) = MCP_OVERRIDE.get() else {
-        return configured();
-    };
-    // 启动参数给的（`dock serve --mcp-config`）：同名的盖掉配置里的；`strict` 时只用它们。
-    let mut servers = if given.strict {
-        Vec::new()
-    } else {
-        configured()
-    };
-    servers.retain(|s| !given.servers.iter().any(|g| g.name == s.name));
-    servers.extend(given.servers.iter().cloned());
-    servers
+    match MCP_OVERRIDE.get() {
+        Some(given) if given.strict => given.over(Vec::new()),
+        Some(given) => given.over(configured()),
+        None => configured(),
+    }
 }
 
 /// 这个进程启动时给的 MCP 服务器（[`set_mcp_override`]）。
@@ -959,6 +952,18 @@ pub struct McpOverride {
     /// `true` = 只用 `servers`，不读配置文件、不加内置行（`--strict-mcp-config`）。
     pub strict: bool,
     pub servers: Vec<McpServer>,
+}
+
+impl McpOverride {
+    /// 叠到 `configured` 上：同名的盖掉，新名加在后面；`--mcp-config` 给了好几次、名字重了的，
+    /// 后给的盖掉先给的。
+    fn over(&self, mut servers: Vec<McpServer>) -> Vec<McpServer> {
+        for given in &self.servers {
+            servers.retain(|s| s.name != given.name);
+            servers.push(given.clone());
+        }
+        servers
+    }
 }
 
 static MCP_OVERRIDE: std::sync::OnceLock<McpOverride> = std::sync::OnceLock::new();
@@ -3970,6 +3975,35 @@ env_key = "OPENROUTER_API_KEY"
         ] {
             assert!(mcp_servers_from_json(&bad).is_err(), "{bad}");
         }
+    }
+
+    /// 启动参数给的服务器叠到配置上：同名盖掉配置里的；`--mcp-config` 给了两次同名的，只留后一台。
+    #[test]
+    fn mcp_override_keeps_one_server_per_name() {
+        let server = |name: &str, command: &str| {
+            mcp_server_from_json(Some(name), &serde_json::json!({ "command": command })).unwrap()
+        };
+        let given = McpOverride {
+            strict: false,
+            servers: vec![
+                server("draw", "first"),
+                server("web", "w"),
+                server("draw", "second"),
+            ],
+        };
+        let got = given.over(vec![server("draw", "configured"), server("fs", "f")]);
+        let seen: Vec<(String, String)> = got
+            .iter()
+            .map(|s| match &s.transport {
+                McpTransport::Stdio { command, .. } => (s.name.clone(), command.clone()),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [("fs", "f"), ("web", "w"), ("draw", "second")]
+                .map(|(n, c)| (n.to_string(), c.to_string()))
+        );
     }
 
     #[test]
