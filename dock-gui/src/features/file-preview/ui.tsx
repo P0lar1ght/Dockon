@@ -7,7 +7,7 @@ import { formatSize } from "./bytes";
 export function Loading({ label, loaded, total }: { label: string; loaded?: number; total?: number }) {
   const pct = total && loaded !== undefined ? Math.min(100, (loaded / total) * 100) : null;
   return (
-    <div className="enter-fade flex min-h-0 flex-1 flex-col items-center justify-center gap-3 bg-pane">
+    <div className="enter-fade flex min-h-0 flex-1 flex-col items-center justify-center gap-3 glass-through bg-pane">
       <span className="text-[13px] text-ink-3">{label}</span>
       {pct !== null && (
         <>
@@ -25,7 +25,7 @@ export function Loading({ label, loaded, total }: { label: string; loaded?: numb
 
 export function Failed({ title, text, onRetry }: { title: string; text: string; onRetry?: () => void }) {
   return (
-    <div className="enter-fade flex min-w-0 flex-1 flex-col items-center justify-center gap-3 bg-pane px-10">
+    <div className="enter-fade flex min-w-0 flex-1 flex-col items-center justify-center gap-3 glass-through bg-pane px-10">
       <div className="flex size-12 items-center justify-center rounded-full border border-line-strong bg-white">
         <FileWarning size={20} className="text-ink-3" />
       </div>

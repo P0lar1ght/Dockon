@@ -731,7 +731,7 @@ export default function App() {
           label={panelOpen ? "收起侧边面板" : "展开侧边面板"}
           size={15}
           onClick={() => setPanelOpen((v) => !v)}
-          className="size-7"
+          className="glass-capsule size-7"
         />
       </div>
     ),

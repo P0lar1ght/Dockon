@@ -65,7 +65,7 @@ export function BackgroundTasks({ threadId }: { threadId: string }) {
   const latest = running[running.length - 1];
 
   return (
-    <div className="md-surface enter-up mx-8 -mb-4 flex shrink-0 flex-col rounded-t-[16px] border border-b-0 border-line-strong bg-[#f5f5f7] px-3.5 pb-4">
+    <div className="glass-note enter-up mx-8 -mb-4 flex shrink-0 flex-col rounded-t-[16px] border border-b-0 border-line-strong bg-[#f5f5f7] px-3.5 pb-4">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}

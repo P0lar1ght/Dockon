@@ -3,7 +3,7 @@
 // 字体只换对话正文（回复 + 你发的消息）和等宽字；界面外壳固定用系统字体。
 
 import { Check } from "lucide-react";
-import { CHAT_FONTS, CODE_FONTS, effectiveTheme, prefs, usePrefs, type ChatFont, type CodeFont, type Prefs, type Theme } from "../../dock/prefs";
+import { CHAT_FONTS, CODE_FONTS, effectiveTheme, prefs, transparencyReduced, usePrefs, type ChatFont, type CodeFont, type Prefs, type Theme } from "../../dock/prefs";
 import { Markdown } from "../Markdown";
 import { CODE_THEMES, codeThemeFor, preloadTheme } from "../markdown/highlight";
 import { Card, Page, Range, Row, Section, Segmented, Select, Toggle, flashSaved } from "./ui";
@@ -57,7 +57,14 @@ export function AppearancePane() {
               ))}
             </div>
           </Row>
-          <Row label="材质" desc="玻璃：窗口透出桌面，各层跟着透明度变">
+          <Row
+            label="材质"
+            desc={
+              p.material === "glass" && transparencyReduced()
+                ? "系统开着「降低透明度」，现在按平面显示；关掉就变回玻璃"
+                : "玻璃：窗口透出桌面，能按的浮在上面"
+            }
+          >
             <Segmented
               value={p.material}
               options={[
@@ -80,7 +87,7 @@ export function AppearancePane() {
                   onChange={(v) => set("glassStyle", v)}
                 />
               </Row>
-              <Row label="透明度" desc="侧栏、会话区、卡片一起变；菜单和对话框保持读得清">
+              <Row label="透明度" desc="窗口和侧栏一起变；拉到底，字底下也留一层">
                 <Range
                   label="玻璃透明度"
                   value={p.glassClarity}

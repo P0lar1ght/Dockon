@@ -16,6 +16,7 @@ import { IconButton } from "../../components/chrome";
 import { PanelHeader } from "../../components/PanelHeader";
 import { Pending } from "../../components/Pending";
 import { Transcript, TranscriptOptionsContext } from "../../components/Transcript";
+import { useChatFloat } from "../../components/chatFloat";
 import { useFeatureHost, type PanelProps } from "../registry";
 
 /** 写进主线的笔记最多多少字（同 Dock `SIDE_NOTE_MAX_CHARS`）。 */
@@ -191,8 +192,43 @@ export function SideChatPanel({ sessionId, onClose, lead, controls }: PanelProps
   }
 
   return (
-    <Shell header={header}>
-      <ParentBanner parentId={parentId} />
+    <Shell
+      header={
+        <>
+          {header}
+          <ParentBanner parentId={parentId} />
+        </>
+      }
+      foot={
+        <>
+          <HandbackCard
+            state={handback}
+            onCancel={() => setHandback({ step: "idle" })}
+            onRetry={() => void draft()}
+            onMerge={(note) => void merge(note)}
+          />
+          {asideId && pending && (
+            <div className="flex min-h-0 flex-col px-3">
+              <Pending
+                key={pending.id}
+                item={pending}
+                noAlways
+                onPermission={(allow) => store.resolvePermission(asideId, allow, false)}
+                onAnswer={(answers) => store.answer(asideId, answers)}
+                onElicit={(action) => store.resolveElicit(asideId, action)}
+                onElicitOpen={() => store.openElicit(asideId)}
+              />
+            </div>
+          )}
+          <AsideComposer
+            disabled={handback.step === "drafting"}
+            running={running}
+            onSend={(text) => store.sendAside(parentId, text)}
+            onStop={() => asideId && store.cancel(asideId)}
+          />
+        </>
+      }
+    >
       {thread.turns.length === 0 ? (
         <Centered
           title="问点什么，不打断主线"
@@ -205,32 +241,6 @@ export function SideChatPanel({ sessionId, onClose, lead, controls }: PanelProps
       )}
       {/* 不另放 flex-1 占位：Transcript / Centered 自己就是 flex-1（basis 0），再放一个会平分剩余高度，
           对话流只剩一半。 */}
-      <HandbackCard
-        state={handback}
-        onCancel={() => setHandback({ step: "idle" })}
-        onRetry={() => void draft()}
-        onMerge={(note) => void merge(note)}
-      />
-      {asideId && pending && (
-        // 同主会话：问答卡最多占面板 60%，题目区在卡内滚动。
-        <div className="flex max-h-[60%] min-h-0 flex-col px-3">
-          <Pending
-            key={pending.id}
-            item={pending}
-            noAlways
-            onPermission={(allow) => store.resolvePermission(asideId, allow, false)}
-            onAnswer={(answers) => store.answer(asideId, answers)}
-            onElicit={(action) => store.resolveElicit(asideId, action)}
-            onElicitOpen={() => store.openElicit(asideId)}
-          />
-        </div>
-      )}
-      <AsideComposer
-        disabled={handback.step === "drafting"}
-        running={running}
-        onSend={(text) => store.sendAside(parentId, text)}
-        onStop={() => asideId && store.cancel(asideId)}
-      />
       {confirming && <CloseConfirm onCancel={() => setConfirming(false)} onConfirm={() => void finish()} />}
     </Shell>
   );
@@ -246,11 +256,21 @@ function quoted(text: string): string {
   return `（来自侧边聊天）\n${body}\n\n`;
 }
 
-function Shell({ header, children }: { header: ReactNode; children: ReactNode }) {
+/** `foot`：底下的卡和输入框。玻璃材质下头和脚浮在对话上（components/chatFloat.ts）。 */
+function Shell({ header, children, foot }: { header: ReactNode; children: ReactNode; foot?: ReactNode }) {
+  const float = useChatFloat();
   return (
-    <aside className="glass-pane enter-fade relative flex min-h-0 min-w-0 flex-1 flex-col bg-[#fafafa]">
-      {header}
+    <aside ref={float.root} className="glass-pane chat-float enter-fade relative flex min-h-0 min-w-0 flex-1 flex-col bg-[#fafafa]">
+      <div ref={float.top} className="chat-top flex shrink-0 flex-col">
+        {header}
+      </div>
       {children}
+      {foot && (
+        // 同主会话：最多占面板 75%，问答卡题多时在卡内滚动。
+        <div ref={float.bottom} className="chat-bottom flex max-h-[75%] min-h-0 shrink-0 flex-col">
+          {foot}
+        </div>
+      )}
     </aside>
   );
 }
@@ -320,7 +340,7 @@ function HandbackCard({
   useEffect(() => {
     if (state.step === "preview") setNote(state.note);
   }, [state]);
-  const card = "enter-up mx-3 mb-2 flex shrink-0 flex-col gap-2 rounded-[10px] border p-3";
+  const card = "glass-note enter-up mx-3 mb-2 flex shrink-0 flex-col gap-2 rounded-[10px] border p-3 [--note-pad:12px]";
   switch (state.step) {
     case "idle":
       return null;
@@ -382,7 +402,7 @@ function HandbackCard({
       );
     case "error":
       return (
-        <div className={`${card} border-[#fecaca] bg-[#fef2f2]`}>
+        <div data-tone="fail" className={`${card} border-[#fecaca] bg-[#fef2f2]`}>
           <span className="flex items-center gap-2 text-xs font-semibold text-[#c0392b]">
             <AlertCircle size={14} className="shrink-0 text-[#ff3b30]" />
             没能整理出结论
@@ -433,7 +453,7 @@ function AsideComposer({
   };
   return (
     <div className="shrink-0 px-3 pb-3 pt-1">
-      <div className="flex flex-col rounded-[16px] border border-[#e5e5ea] bg-white px-3 pb-2 pt-2.5 shadow-[0_1px_2px_rgba(0,0,0,0.04)] focus-within:border-[#c7c7cc]">
+      <div className="glass-card flex flex-col rounded-[16px] border border-[#e5e5ea] bg-white px-3 pb-2 pt-2.5 shadow-[0_1px_2px_rgba(0,0,0,0.04)] focus-within:border-[#c7c7cc]">
         <textarea
           value={text}
           disabled={disabled}

@@ -56,13 +56,13 @@ export function GoalBar({
   if (!goal || (goal.status === "completed" && !done)) return null;
 
   const paused = goal.status === "paused";
-  const shell = `mx-8 -mb-4 flex shrink-0 flex-col border border-b-0 px-3.5 pb-4 transition-[opacity,transform] duration-[var(--dur-fast)] ease-[var(--ease-in)] ${
+  const shell = `glass-note mx-8 -mb-4 flex shrink-0 flex-col border border-b-0 px-3.5 pb-4 transition-[opacity,transform] duration-[var(--dur-fast)] ease-[var(--ease-in)] ${
     leaving ? "translate-y-2 opacity-0" : "enter-up"
   } rounded-t-[16px]`;
 
   if (done) {
     return (
-      <div role="status" className={`${shell} border-[#c9ecd3] bg-[#eaf8ee]`}>
+      <div role="status" data-tone="done" className={`${shell} border-[#c9ecd3] bg-[#eaf8ee]`}>
         <div className="flex h-10 items-center gap-2">
           <CircleCheck size={16} className="pop-in shrink-0 text-[#248a3d]" />
           <span className="shrink-0 text-[13px] font-semibold text-ink">目标已完成</span>
@@ -127,7 +127,7 @@ export function GoalBar({
   );
 
   return (
-    <div className={`md-surface ${shell} border-line-strong bg-[#f5f5f7]`}>
+    <div className={`${shell} border-line-strong bg-[#f5f5f7]`}>
       <div className="flex h-10 items-center gap-2">
         <Goal size={16} className={`shrink-0 ${paused ? "text-ink-4" : "text-accent"}`} />
         <span className="shrink-0 text-[13px] font-semibold text-ink">{paused ? "已暂停的目标" : "进行中的目标"}</span>

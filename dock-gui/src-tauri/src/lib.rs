@@ -2,6 +2,7 @@
 mod app_icon;
 mod cua_pip;
 mod dictation;
+mod display_options;
 mod dock;
 mod dock_app;
 mod mcp_app;
@@ -920,6 +921,9 @@ pub fn run() {
             // 程序坞图标跟白天 / 黑夜走（app_icon.rs）。
             #[cfg(target_os = "macos")]
             app_icon::follow_system(app.handle());
+            // 「降低透明度」「增强对比度」改了就告诉网页（display_options.rs）。
+            #[cfg(target_os = "macos")]
+            display_options::watch(app.handle());
             let remotes = app.state::<RemoteStore>();
             remotes.init(app.handle());
             // 本机 Dock 跟 GUI 同寿命。看远程的时候它也留着，上面的回合不会被停掉。
@@ -947,6 +951,7 @@ pub fn run() {
             open_panel_window,
             focus_panel_window,
             cua_pip::cua_pip_show,
+            display_options::display_options,
             pop_out_drag,
             save_text_file,
             save_base64_file,

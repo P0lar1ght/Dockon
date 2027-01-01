@@ -170,7 +170,7 @@ export function SurfaceBody({
 /** 插件页里的「界面」：同一个面板，会话用主窗口正在看的那个。插件想关它也不收，只是照新的重画。 */
 export function PluginInterface({ pluginId, threadId }: { pluginId: string; threadId: string | null }) {
   return (
-    <div className="enter-fade relative flex min-h-0 min-w-0 flex-1 flex-col bg-[#fafafa]">
+    <div className="enter-fade relative flex min-h-0 min-w-0 flex-1 flex-col glass-through bg-[#fafafa]">
       <SurfaceBody id={pluginId} threadId={threadId} detached={false} onClosed={() => {}} />
     </div>
   );

@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronRight, Shrink } from "lucide-react";
 import { useEscape } from "./escape";
+import { useGrow } from "./grow";
 import type { ContextBreakdown, ContextDetailGroup, ContextSlice, ContextUsage, SessionUsage } from "../model";
 import { ld } from "../dock/colors";
 
@@ -25,10 +26,11 @@ const GROUPS: { id: ContextSlice["group"]; title: string }[] = [
 /** 离阈值多近算「快满了」（百分点）。 */
 const NEAR_POINTS = 10;
 
-function ringTone(usage: ContextUsage): { arc: string; track: string } {
+/** `plain`：底轨是中性灰（玻璃材质下换成烟灰，见 styles.css 的 ring-track）。 */
+function ringTone(usage: ContextUsage): { arc: string; track: string; plain?: boolean } {
   if (usage.percent >= usage.triggerPercent) return { arc: "#ff3b30", track: ld("#ffd6d3", "#5a2a28") };
-  if (usage.percent >= usage.triggerPercent - NEAR_POINTS) return { arc: "#ff9f0a", track: ld("#e5e5ea", "#3a3a3e") };
-  return { arc: ld("#636366", "#a6a6ad"), track: ld("#e5e5ea", "#3a3a3e") };
+  if (usage.percent >= usage.triggerPercent - NEAR_POINTS) return { arc: "#ff9f0a", track: ld("#e5e5ea", "#3a3a3e"), plain: true };
+  return { arc: ld("#636366", "#a6a6ad"), track: ld("#e5e5ea", "#3a3a3e"), plain: true };
 }
 
 /** `812` / `18.4K` / `128K`。 */
@@ -52,14 +54,14 @@ export function RingSvg({
   size = 18,
 }: {
   percent: number;
-  tone: { arc: string; track: string };
+  tone: { arc: string; track: string; plain?: boolean };
   size?: number;
 }) {
   const C = 2 * Math.PI * 7;
   const arc = Math.min(1, percent / 100) * C;
   return (
     <svg width={size} height={size} viewBox="0 0 18 18" aria-hidden>
-      <circle cx="9" cy="9" r="7" fill="none" stroke={tone.track} strokeWidth="2.25" className="transition-[stroke] duration-300" />
+      <circle cx="9" cy="9" r="7" fill="none" stroke={tone.track} strokeWidth="2.25" className={`transition-[stroke] duration-300 ${tone.plain ? "ring-track" : ""}`} />
       <circle
         cx="9"
         cy="9"
@@ -77,9 +79,9 @@ export function RingSvg({
 }
 
 /** 子代理那套颜色：过了自动压缩门槛是橙的（主会话那边是红）。 */
-function arcTone(usage: ContextUsage): { arc: string; track: string } {
-  if (usage.percent >= usage.triggerPercent) return { arc: "#ff9f0a", track: ld("#e5e5ea", "#3a3a3e") };
-  return { arc: ld("#636366", "#a6a6ad"), track: ld("#e5e5ea", "#3a3a3e") };
+function arcTone(usage: ContextUsage): { arc: string; track: string; plain?: boolean } {
+  if (usage.percent >= usage.triggerPercent) return { arc: "#ff9f0a", track: ld("#e5e5ea", "#3a3a3e"), plain: true };
+  return { arc: ld("#636366", "#a6a6ad"), track: ld("#e5e5ea", "#3a3a3e"), plain: true };
 }
 
 /**
@@ -124,6 +126,8 @@ export function ContextRing({
   onCompact: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const grow = useGrow(open, ref, panel);
   const [data, setData] = useState<ContextBreakdown | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -140,6 +144,11 @@ export function ContextRing({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, usage?.used]);
+
+  // 指针一到就先拉：点开时内容已经在了，卡一次长到位，不用先出骨架再撑高。
+  const prefetch = () => {
+    if (!data) load().then(setData, () => {});
+  };
 
   useEscape(open, () => onOpenChange(false));
   useEffect(() => {
@@ -164,6 +173,7 @@ export function ContextRing({
         type="button"
         aria-label={`上下文 ${usage.percent}%`}
         aria-expanded={open}
+        onPointerEnter={prefetch}
         onClick={() => onOpenChange(!open)}
         className={`motion-colors flex size-7 items-center justify-center rounded-full hover:bg-[#f5f5f7] ${open ? "bg-[#ececf0]" : ""}`}
       >
@@ -177,13 +187,16 @@ export function ContextRing({
           上下文 {fmtTokens(usage.used)} / {fmtTokens(usage.total)}（{usage.percent}%）· {hint}
         </div>
       )}
-      {open && (
+      {grow.present && (
         <div
+          ref={panel}
+          {...grow.bind}
           role="dialog"
           aria-label="上下文占用"
           style={{ transformOrigin: "bottom right" }}
-          className="glass-popover pop-in thin-scroll absolute bottom-[calc(100%+10px)] right-0 z-30 flex max-h-[min(640px,70vh)] w-[400px] max-w-[calc(100vw-32px)] flex-col overflow-y-auto rounded-[16px] border border-line-strong bg-white shadow-[0px_12px_36px_rgba(0,0,0,0.14)]"
+          className="glass-popover glass-sheet-lg glass-grow pop-in absolute bottom-[calc(100%+10px)] right-0 z-30 flex flex-col"
         >
+          <div className="float-body relative flex max-h-[min(640px,70vh)] w-[400px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-[16px] border border-line-strong bg-white shadow-[0px_12px_36px_rgba(0,0,0,0.14)] [--foot:49px]">
           {data ? (
             <Breakdown
               data={data}
@@ -201,6 +214,7 @@ export function ContextRing({
               <div className="h-28 w-full animate-pulse rounded-xl bg-fill" />
             </div>
           )}
+          </div>
         </div>
       )}
     </div>
@@ -217,6 +231,7 @@ function Breakdown({ data, onCompact }: { data: ContextBreakdown; onCompact: () 
 
   return (
     <>
+      <div className="thin-scroll flex min-h-0 flex-col overflow-y-auto pb-[var(--foot)]">
       <div className="flex items-center gap-4 px-4 pb-3 pt-4">
         <Donut slices={used} span={span} percent={data.percent} />
         <div className="flex min-w-0 flex-col gap-0.5">
@@ -233,7 +248,7 @@ function Breakdown({ data, onCompact }: { data: ContextBreakdown; onCompact: () 
       </div>
 
       <div className="flex flex-col gap-1 px-4 pb-3">
-        <div className="relative flex h-2 w-full overflow-hidden rounded-full bg-[#f2f2f7]">
+        <div className="bar-track relative flex h-2 w-full overflow-hidden rounded-full bg-[#f2f2f7]">
           {used.map((s) => (
             <div
               key={s.id}
@@ -303,8 +318,9 @@ function Breakdown({ data, onCompact }: { data: ContextBreakdown; onCompact: () 
       )}
 
       {data.usage && <Usage usage={data.usage} />}
+      </div>
 
-      <div className="sticky bottom-0 flex items-center justify-between gap-2 border-t border-[#f2f2f7] bg-white px-4 py-2.5">
+      <div className="float-foot absolute inset-x-0 bottom-0 flex h-[var(--foot)] items-center justify-between gap-2 border-t border-[#f2f2f7] bg-white px-4 py-2.5">
         <span className="min-w-0 truncate text-[11px] text-ink-4">
           {[data.model, data.compactions > 0 ? `已压缩 ${data.compactions} 次` : "", "估算值"].filter(Boolean).join(" · ")}
         </span>
@@ -312,7 +328,7 @@ function Breakdown({ data, onCompact }: { data: ContextBreakdown; onCompact: () 
           type="button"
           title="现在就压缩上下文（/compact）"
           onClick={onCompact}
-          className="motion-colors flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-[#f5f5f7] px-3 text-xs font-medium text-ink-2 hover:bg-[#ececf0] active:scale-95"
+          className="glass-knob motion-colors flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-[#f5f5f7] px-3 text-xs font-medium text-ink-2 hover:bg-[#ececf0] active:scale-95"
         >
           <Shrink size={14} />
           压缩上下文
@@ -353,7 +369,7 @@ function Donut({ slices, span, percent }: { slices: ContextSlice[]; span: number
   return (
     <div className="relative flex size-16 shrink-0 items-center justify-center">
       <svg width="64" height="64" viewBox="0 0 64 64" aria-hidden>
-        <circle cx="32" cy="32" r={r} fill="none" stroke={ld("#f2f2f7", "#36363a")} strokeWidth="6" />
+        <circle cx="32" cy="32" r={r} fill="none" stroke={ld("#f2f2f7", "#36363a")} strokeWidth="6" className="ring-track" />
         <g transform="rotate(-90 32 32)">
           {slices.map((s) => {
             const len = (s.tokens / span) * C;

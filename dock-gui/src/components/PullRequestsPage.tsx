@@ -734,7 +734,7 @@ function PrDiffView({
             : "还没有 Agent review：点下面的「让 Agent review」"}
         </span>
       </div>
-      <div className="thin-scroll flex min-h-0 flex-1 flex-col overflow-auto bg-[#fafafa] px-5 py-4">
+      <div className="thin-scroll flex min-h-0 flex-1 flex-col overflow-auto glass-through bg-[#fafafa] px-5 py-4">
         {diff.error ? (
           <ErrorBar message={diff.error} />
         ) : diff.text === undefined ? (

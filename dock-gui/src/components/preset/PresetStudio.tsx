@@ -626,7 +626,7 @@ export function PresetStudio({
       )}
 
           <main
-            className={`thin-scroll flex min-h-0 min-w-0 flex-1 flex-col gap-6 overflow-y-auto bg-white ${
+            className={`thin-scroll flex min-h-0 min-w-0 flex-1 flex-col gap-6 overflow-y-auto glass-through bg-white ${
               section === "tools" && !agent ? "px-7 py-6" : "px-10 py-7"
             }`}
           >
@@ -860,7 +860,7 @@ const primaryButton =
 /** 左栏（整页的预设切换器 + 分区导航）+ 右边的配置区。对话框盖住整块。 */
 function Frame({ side, children }: { side: ReactNode; children: ReactNode }) {
   return (
-    <div className="enter-fade relative flex h-full min-h-0 w-full min-w-0 overflow-hidden bg-white text-ink">
+    <div className="enter-fade relative flex h-full min-h-0 w-full min-w-0 overflow-hidden glass-through bg-white text-ink">
       <aside className="flex w-[232px] shrink-0 flex-col border-r border-line bg-sidebar">{side}</aside>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">{children}</div>
     </div>

@@ -14,14 +14,24 @@
 - 对齐情况记在 `docs/DESIGN-MAP.md`。
 - 动效按 `docs/MOTION.md`，不要生硬切换。
 - 玻璃材质只写在 styles.css 的 `[data-material="glass"]` 下；平面模式必须与设计稿一致。
+- 玻璃下两种东西分开：能按的、浮着的是玻璃片；只是读的（消息、代码、表格、设置分组）一层淡灰底，不描边、不落影。
+- 玻璃片：glass-popover（菜单、弹层）、glass-dialog、glass-card（输入框）、glass-tile（工具卡）、
+  glass-capsule（头上的胶囊）、glass-note（垫在输入框上面的卡，`data-tone` 给颜色）。
+- 玻璃片用系统液态玻璃：CSS `-apple-visual-effect`，靠 webkit.rs 打开的 `UseSystemAppearance`；没有就退回 CSS 磨砂。
+- 玻璃画在伪元素上：这几个类自己不能滚（里面再套一层滚），自己和外层不能动 opacity / filter / mask / clip-path
+  （玻璃会取不到底下的画面）。进场动画见 styles.css「玻璃片怎么出现」。
+- 从按钮弹出的浮层用 `Popover` / `MenuButton`，自己写的用 `useGrow`（components/grow.ts）：从按钮里长出来、缩回去。
+- 玻璃面：glass-sidebar / glass-bar（最薄）、glass-pane（阅读面，底下至少留 --glass-floor，正文对比度才够 4.5:1）、
+  glass-backdrop（透明）。铺满一块面的区域（面板正文、空状态）加 glass-through，别再叠一层白。
+- 对话类的页挂 chat-float + `useChatFloat`（components/chatFloat.ts）：对话铺到窗口边，头栏、输入区浮在上面。
+- 窗口面的透明度跟着 `--glass-alpha`（设置里的滑块）；玻璃片用固定值（--float-*），改了要在纯黑、纯白底上量对比度。
+- 离屏截图里玻璃不跟着底下的变化更新，是截图的假象；量玻璃的颜色要在屏幕上的窗口里量。
+- 系统「降低透明度」时按平面显示，「增强对比度」挂 `<html data-contrast>`（prefs.ts，外壳 display_options.rs 告诉它）。
+  判断材质用 `effectiveMaterial(prefs)`，别直接看 `prefs.material`。
 - 主窗口和拖出的独立窗都是透明窗口（原生玻璃用）：平面靠 body / `.glass-window` 的不透底；新的全窗覆盖层要自带不透背景。
 - 独立窗的最外层也挂 glass-window（原生玻璃时放透明）；偏好靠 storage 事件跨窗口同步。
-- 原生材质只在 `[data-native-glass]` 下放透明（prefs.ts 的 syncNativeGlass 成功才挂）。
-- 玻璃层的白色透明度都写成 `calc(var(--glass-alpha) * …)`（设置里的透明度滑块）；浮层、对话框、输入框用固定值。
-- 玻璃类：glass-sidebar / glass-backdrop / glass-bar（原生时透明）、glass-pane（阅读面，白 42%；里面的块用 md-surface / md-surface-head / md-quote / md-inline-code / glass-bubble，不加模糊）、glass-tile / glass-card（玻璃边）、glass-popover / glass-dialog（带模糊）。
-- 带 backdrop-filter 的元素里不要放 position: fixed 的后代（会被它当包含块，位置跑偏）。
-- glass-pane / glass-sidebar 里手写的浅色底按色系统一换玻璃（styles.css「玻璃面…手写的浅色底」）。
-- 新用的浅色底色值，加进那里对应的色系；不用组件里一个个写。
+- 原生材质只在 `[data-native-glass]` 下放透明（prefs.ts 的 syncNativeWindow 成功才挂）。
+- 手写的浅色底、浅灰线在玻璃上自动换成半透的（scripts/glass-colors.mjs 扫 src/ 生成），新写的不用登记。
 - 主题（设置 › 外观：浅色 / 深色 / 跟随系统）挂在 `<html data-theme>` + color-scheme（prefs.ts 的 applyAppearance）。
 - 深色值：主题变量在 styles.css「深色主题」；组件里手写的色值由 scripts/dark-colors.mjs 扫 src/ 自动生成换色表。
 - 新写的颜色用主题变量（text-ink、bg-fill…）最省事；手写色值也行，换色表会带上（按用途：底 / 填充 / 线 / 字）。

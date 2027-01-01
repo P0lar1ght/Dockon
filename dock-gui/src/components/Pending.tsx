@@ -42,11 +42,12 @@ function PermissionSummary({ summary }: { summary: string }) {
 }
 
 /** 卡片外观。问答卡不带 shrink-0：题多、字长时它要能被压矮，题目区在卡内滚动。 */
-const cardBase = "md-surface enter-up flex flex-col gap-2.5 border border-line-strong bg-[#f5f5f7]";
+const cardBase = "glass-note enter-up flex flex-col gap-2.5 border border-line-strong bg-[#f5f5f7]";
 /** 单独放着（侧边聊天、子代理面板）。 */
-const loose = "mx-4 mb-2 rounded-[10px] p-3";
-/** 接在输入框上沿：和目标条、后台任务条一样垫在输入框底下（输入框带 relative，压在它下沿上）。 */
-const docked = "mx-8 -mb-4 rounded-t-[16px] border-b-0 px-3.5 pb-7 pt-3";
+const loose = "mx-4 mb-2 rounded-[10px] p-3 [--note-pad:12px]";
+/** 接在输入框上沿：和目标条、后台任务条一样垫在输入框底下（输入框带 relative，压在它下沿上）。
+ *  玻璃材质下输入框是透的，不垫：各自是一片玻璃，隔开一点（styles.css 的 glass-note，--note-pad 是那时的下内边距）。 */
+const docked = "mx-8 -mb-4 rounded-t-[16px] border-b-0 px-3.5 pb-7 pt-3 [--note-pad:12px]";
 const primary =
   "motion-colors flex h-[26px] shrink-0 items-center rounded-[7px] bg-ink px-3 text-[11px] font-medium text-white hover:bg-ink-2 active:scale-[0.97] disabled:bg-line-strong disabled:text-ink-4 disabled:active:scale-100";
 const secondary =
@@ -80,7 +81,8 @@ export function Pending({
         // 在等你：橙色。窄的时候按钮整排换到下一行，命令不被挤没。
         <div
           key={item.id}
-          className={`enter-up flex shrink-0 flex-row flex-wrap items-center gap-2.5 border border-[#f5d48a] bg-[#fff8e6] ${place}`}
+          data-tone="wait"
+          className={`glass-note enter-up flex shrink-0 flex-row flex-wrap items-center gap-2.5 border border-[#f5d48a] bg-[#fff8e6] ${place}`}
         >
           <div className="flex min-w-0 flex-1 basis-[200px] items-center gap-2.5">
             <Shield size={15} className="shrink-0 text-[#b25e00]" />
@@ -186,7 +188,7 @@ function TrustCard({ trust, place, onDecide }: { trust: TrustPrompt; place: stri
     return () => watch.disconnect();
   }, [trust]);
   return (
-    <div className={`enter-up flex shrink-0 flex-col gap-2 border border-[#f5d48a] bg-[#fff8e6] ${place}`}>
+    <div data-tone="wait" className={`glass-note enter-up flex shrink-0 flex-col gap-2 border border-[#f5d48a] bg-[#fff8e6] ${place}`}>
       <div className="flex items-center gap-2.5">
         <Shield size={15} className="shrink-0 text-[#b25e00]" />
         <span className="text-[13px] font-semibold text-ink">{trust.title}</span>

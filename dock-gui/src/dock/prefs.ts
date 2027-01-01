@@ -181,12 +181,51 @@ export function useDarkTheme(): boolean {
   return effectiveTheme(usePrefs()) === "dark";
 }
 
+// ---- 系统的显示选项 ----
+
+/** 系统设置 › 辅助功能 › 显示（外壳 display_options.rs 读；网页自己读不到「降低透明度」）。 */
+interface DisplayOptions {
+  reduceTransparency: boolean;
+  increaseContrast: boolean;
+}
+let display: DisplayOptions = { reduceTransparency: false, increaseContrast: false };
+
+/** 系统开着「降低透明度」：选了玻璃也按平面画（设置页里说明一句）。 */
+export const transparencyReduced = () => display.reduceTransparency;
+
+/** 实际用的材质：系统要求降低透明度时就是平面，偏好留着，关掉就回来。 */
+export function effectiveMaterial(p: Prefs = current): Material {
+  return p.material === "glass" && !display.reduceTransparency ? "glass" : "flat";
+}
+
+function setDisplay(next: DisplayOptions) {
+  if (next.reduceTransparency === display.reduceTransparency && next.increaseContrast === display.increaseContrast) return;
+  display = next;
+  current = { ...current }; // 同上：换一份快照，订阅的组件才重渲染。
+  applyAppearance(current);
+  for (const l of listeners) l();
+}
+
+/** 启动时取一次，之后系统改了跟着换。没有外壳（浏览器预览）就当没开。 */
+async function watchDisplayOptions() {
+  if (!("__TAURI_INTERNALS__" in window)) return;
+  try {
+    const [{ invoke }, { listen }] = await Promise.all([import("@tauri-apps/api/core"), import("@tauri-apps/api/event")]);
+    await listen<DisplayOptions>("dock://display-options", (e) => setDisplay(e.payload));
+    const now = await invoke<DisplayOptions | null>("display_options");
+    if (now) setDisplay(now);
+  } catch {
+    // 旧外壳没有这个命令：照没开处理。
+  }
+}
+void watchDisplayOptions();
+
 const ZOOM: Record<FontSize, string> = { sm: "0.92", md: "1", lg: "1.08" };
 
 /**
  * 强调色、字体走 CSS 变量（Tailwind 的 accent / font-chat / font-mono 都读它）；
  * 主题挂在 <html data-theme> + color-scheme（styles.css 的深色色板、`light-dark()` 都看它）；
- * 材质挂在 <html data-material>；字号整窗缩放（界面字号都是像素写死的）。
+ * 材质挂在 <html data-material>（系统「降低透明度」时按平面），系统「增强对比度」挂在 <html data-contrast>；字号整窗缩放（界面字号都是像素写死的）。
  */
 export function applyAppearance(p: Prefs = current) {
   const root = document.documentElement;
@@ -194,10 +233,13 @@ export function applyAppearance(p: Prefs = current) {
   root.dataset.theme = theme;
   root.style.colorScheme = theme;
   root.style.setProperty("--color-accent", p.accent);
-  root.dataset.material = p.material === "glass" ? "glass" : "flat";
+  const material = effectiveMaterial(p);
+  root.dataset.material = material;
+  if (display.increaseContrast) root.dataset.contrast = "more";
+  else delete root.dataset.contrast;
   const clarity = Math.min(100, Math.max(0, Number(p.glassClarity) || 0));
   root.style.setProperty("--glass-alpha", String(1 - clarity / 100));
-  void syncNativeWindow(p.material, p.glassStyle, p.theme);
+  void syncNativeWindow(material, p.glassStyle, p.theme);
   root.style.setProperty("--font-chat", (CHAT_FONTS[p.chatFont] ?? CHAT_FONTS.sf).stack);
   root.style.setProperty("--font-mono", (CODE_FONTS[p.codeFont] ?? CODE_FONTS.sfmono).stack);
   const app = document.getElementById("root");
