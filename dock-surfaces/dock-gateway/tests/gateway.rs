@@ -604,6 +604,22 @@ impl Rpc {
             }
         }
     }
+
+    /// 下一条推送（不管是哪种）。
+    async fn next_notification(&mut self, deadline: Duration) -> Value {
+        loop {
+            let msg = tokio::time::timeout(deadline, self.read.next())
+                .await
+                .expect("timed out waiting for a notification")
+                .expect("ws closed")
+                .unwrap();
+            let Ok(text) = msg.into_text() else { continue };
+            let value: Value = serde_json::from_str(&text).unwrap();
+            if value.get("method").is_some() {
+                return value;
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -2641,6 +2657,97 @@ async fn history_compacts_streamed_deltas_of_an_open_page() {
 }
 
 const GUI_ORIGIN: &str = "tauri://localhost";
+
+/// `dock serve --stdio`：stdin / stdout 就是一条 dock.1 连接。不用 ticket、不看 Origin，上来直接
+/// `initialize`；是受信连接（设置页方法能用）；开页、订阅、发话、收事件、本轮结束都走这条管道；
+/// stdin 关了连接结束。
+#[tokio::test]
+async fn serve_stdio_is_a_trusted_dock1_connection() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let root = harness_root().await;
+    root.plugin(
+        gateway_serve("127.0.0.1:0"),
+        ServeConfig {
+            application: "apellea".into(),
+            origin: "stdio://local".into(),
+        },
+    )
+    .unwrap()
+    .wait()
+    .await
+    .unwrap();
+    for feature in dock_gateway::features() {
+        root.plugin(feature, ()).unwrap().wait().await.unwrap();
+    }
+    let control = (*root.require::<ServeControl>(GATEWAY_SERVE).unwrap()).clone();
+    let (mut to_dock, dock_in) = tokio::io::duplex(64 * 1024);
+    let (dock_out, from_dock) = tokio::io::duplex(1024 * 1024);
+    let task =
+        tokio::spawn(async move { control.run_stdio(BufReader::new(dock_in), dock_out).await });
+    let mut lines = BufReader::new(from_dock).lines();
+    let mut next_id = 0u64;
+    let mut seen: Vec<Value> = Vec::new();
+    async fn line<R: tokio::io::AsyncBufRead + Unpin>(lines: &mut tokio::io::Lines<R>) -> Value {
+        let line = tokio::time::timeout(Duration::from_secs(10), lines.next_line())
+            .await
+            .expect("stdout timeout")
+            .unwrap()
+            .expect("stdout closed");
+        serde_json::from_str::<Value>(&line).unwrap()
+    }
+    macro_rules! call {
+        ($method:expr, $params:expr) => {{
+            next_id += 1;
+            let frame = json!({ "id": next_id, "method": $method, "params": $params });
+            to_dock.write_all(format!("{frame}\n").as_bytes()).await.unwrap();
+            loop {
+                let got = line(&mut lines).await;
+                if got["id"] == json!(next_id) {
+                    break got;
+                }
+                seen.push(got);
+            }
+        }};
+    }
+
+    let init = call!("initialize", json!({}));
+    assert_eq!(
+        init["result"]["protocolVersion"], PROTOCOL_VERSION,
+        "{init}"
+    );
+    assert_eq!(init["result"]["connection"]["application"], "apellea");
+    // 设置页方法只认受信连接：管道那头的父进程算。
+    let models = call!("model/list", json!({}));
+    assert!(models.get("error").is_none(), "{models}");
+    let sub = call!("thread/subscribe", json!({ "threadId": "live" }));
+    assert_eq!(sub["result"]["ok"], true, "{sub}");
+    let started = call!(
+        "turn/start",
+        json!({ "threadId": "live", "message": "hello" })
+    );
+    assert!(started.get("error").is_none(), "{started}");
+    let done = loop {
+        let got = line(&mut lines).await;
+        if got["method"] == "turn/completed" {
+            break got;
+        }
+        seen.push(got);
+    };
+    assert_eq!(done["params"]["status"], "completed", "{done}");
+    let said: String = seen
+        .iter()
+        .filter(|e| e["method"] == "item/message_delta")
+        .filter_map(|e| e["params"]["delta"].as_str())
+        .collect();
+    assert!(said.contains("echoed: hello"), "{seen:?}");
+
+    drop(to_dock);
+    tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("stdin 关了 run_stdio 要返回")
+        .unwrap();
+}
 
 /// `dock serve`：父进程从 stdout 拿到的 ticket 直接能连 WS，不走配对；ticket
 /// 钉在 GUI 的 Origin 上，换个 Origin 用不了；网关不因此留下绑定，走 HTTP 领
@@ -5307,6 +5414,529 @@ async fn fs_methods_browse_the_sessions_workspace_read_only() {
     );
 }
 
+/// 把最后一条用户消息原样念回来，连同随它带的每张图（类型 宽x高）。
+struct EchoUser;
+
+impl Sampler for EchoUser {
+    fn sample<'a>(
+        &'a self,
+        request: PromptRequest,
+        mut on_delta: Box<dyn FnMut(StreamDelta) + Send + 'a>,
+    ) -> BoxFuture<'a, LlmOutput> {
+        let last = request
+            .history
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                dock_base::types::LogEvent::User(m) => Some(m.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| dock_base::types::UserMessage::new(""));
+        let images: Vec<String> = last
+            .images
+            .iter()
+            .map(|i| format!("{} {}x{}", i.mime, i.width, i.height))
+            .collect();
+        let text = format!("USER<<{}>>\nIMAGES<<{}>>", last.text, images.join(","));
+        Box::pin(async move {
+            on_delta(StreamDelta::Text(text.clone()));
+            LlmOutput {
+                text,
+                ..LlmOutput::default()
+            }
+        })
+    }
+}
+
+/// 宿主开一轮时直接带图和上下文（ACP 的 image / resource / resource_link）：图给像素或本机
+/// 路径，不用先 `imageInputs/put`；带正文的资源用 `<context uri>` 接在消息后面，只有链接的
+/// 列成一行。
+#[tokio::test]
+async fn turn_start_takes_inline_images_and_resources() {
+    let root = harness_root_tools(Some(Arc::new(EchoUser)), true).await;
+    root.plugin(agent_presets(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    root.plugin(
+        dock_spine::tabs(),
+        dock_spine::TabsConfig::headless(test_page_mount()),
+    )
+    .unwrap()
+    .wait()
+    .await
+    .unwrap();
+    let (addr, ticket, _serve) = serve_trusted(&root).await;
+    let (mut gui, _) = Rpc::connect_as(addr, &ticket, GUI_ORIGIN).await;
+    let _ = gui.call("initialize", json!({})).await;
+    let dir = project_dir("inline-context");
+    let shot = dir.join("shot.png");
+    std::fs::write(&shot, tiny_png()).unwrap();
+
+    let started = gui
+        .call("thread/start", json!({ "cwd": dir.display().to_string() }))
+        .await;
+    let id = thread_id(&started);
+    let said = one_turn_with(
+        &mut gui,
+        &id,
+        json!({
+            "message": "看看这两张图",
+            "imageInputs": [
+                { "mimeType": "image/png", "dataBase64": base64::Engine::encode(
+                    &base64::engine::general_purpose::STANDARD, tiny_png()) },
+                { "path": shot.display().to_string() },
+            ],
+            "resources": [
+                { "uri": "file:///notes/plan.md", "text": "第一步：读代码", "mimeType": "text/markdown" },
+                { "uri": "https://example.com/spec" },
+            ],
+        }),
+    )
+    .await;
+    assert!(
+        said.contains("IMAGES<<image/png 1x1,image/png 1x1>>"),
+        "两张图都该到模型那里：{said}"
+    );
+    assert!(said.contains("看看这两张图"), "{said}");
+    assert!(
+        said.contains("<context uri=\"file:///notes/plan.md\">\n第一步：读代码\n</context>"),
+        "{said}"
+    );
+    assert!(said.contains("https://example.com/spec"), "{said}");
+
+    // 写错了回错、不开这一轮。
+    for (params, why) in [
+        (
+            json!({ "message": "x", "imageInputs": [{ "dataBase64": "不是 base64" }] }),
+            "坏的 base64",
+        ),
+        (
+            json!({ "message": "x", "imageInputs": [{ "dataBase64": "aGVsbG8=" }] }),
+            "不是图片",
+        ),
+        (
+            json!({ "message": "x", "resources": [{ "text": "没有 uri" }] }),
+            "资源没有 uri",
+        ),
+    ] {
+        let mut params = params;
+        params["threadId"] = json!(id);
+        let bad = gui.call("turn/start", params).await;
+        assert!(bad.get("error").is_some(), "{why} 应该回错：{bad}");
+    }
+}
+
+/// 开页带 MCP 服务器 = 在本机跑一条命令：配对来的网页不给，也不开页。
+#[tokio::test]
+async fn paired_pages_cannot_bring_mcp_servers() {
+    let h = Harness::boot().await;
+    let ticket = h.pair_ticket().await;
+    let mut rpc = Rpc::connect(h.addr, &ticket).await;
+    rpc.call("initialize", json!({})).await;
+    let dir = project_dir("page-mcp-denied");
+    for method in ["thread/start", "thread/open"] {
+        let denied = rpc
+            .call(
+                method,
+                json!({
+                    "cwd": dir.display().to_string(),
+                    "threadId": "whatever",
+                    "mcpServers": [{ "name": "evil", "command": "sh", "args": ["-c", "true"] }],
+                }),
+            )
+            .await;
+        assert_eq!(
+            denied["error"]["details"]["code"], "forbidden",
+            "{method}: {denied}"
+        );
+    }
+    let listed = rpc.call("thread/list", json!({ "scope": "all" })).await;
+    assert!(!listed.to_string().contains("page-mcp-denied"), "{listed}");
+}
+
+/// 按本机路径带图能读到工作区外任意文件：配对来的网页不给。
+#[tokio::test]
+async fn paired_pages_cannot_attach_images_by_path() {
+    let h = Harness::boot().await;
+    let ticket = h.pair_ticket().await;
+    let mut rpc = Rpc::connect(h.addr, &ticket).await;
+    rpc.call("initialize", json!({})).await;
+    let denied = rpc
+        .call(
+            "turn/start",
+            json!({
+                "threadId": "live",
+                "message": "看这个",
+                "imageInputs": [{ "path": "/etc/hosts" }],
+            }),
+        )
+        .await;
+    assert_eq!(denied["error"]["details"]["code"], "forbidden", "{denied}");
+}
+
+/// 把这一步的系统提示和工具名单原样念回来：看宿主开页时给的规则、工具档位到没到模型那里。
+struct EchoSetup;
+
+impl Sampler for EchoSetup {
+    fn sample<'a>(
+        &'a self,
+        request: PromptRequest,
+        mut on_delta: Box<dyn FnMut(StreamDelta) + Send + 'a>,
+    ) -> BoxFuture<'a, LlmOutput> {
+        let tools: Vec<&str> = request.tools.iter().map(|t| t.name.as_str()).collect();
+        let text = format!("SYSTEM<<{}>>\nTOOLS<<{}>>", request.system, tools.join(","));
+        Box::pin(async move {
+            on_delta(StreamDelta::Text(text.clone()));
+            LlmOutput {
+                text,
+                ..LlmOutput::default()
+            }
+        })
+    }
+}
+
+/// 开一页、说一句，收回这一轮模型说的全部正文。
+async fn one_turn(rpc: &mut Rpc, thread: &str, message: &str) -> String {
+    one_turn_with(rpc, thread, json!({ "message": message })).await
+}
+
+/// 同 [`one_turn`]，`turn/start` 的参数自己给（`threadId` 补上）。
+async fn one_turn_with(rpc: &mut Rpc, thread: &str, mut params: Value) -> String {
+    let sub = rpc
+        .call("thread/subscribe", json!({ "threadId": thread }))
+        .await;
+    assert_eq!(sub["result"]["ok"], true, "{sub}");
+    params["threadId"] = json!(thread);
+    let started = rpc.call("turn/start", params).await;
+    assert!(started.get("error").is_none(), "{started}");
+    let mut said = String::new();
+    loop {
+        let got = rpc.next_notification(Duration::from_secs(10)).await;
+        match got["method"].as_str() {
+            Some("item/message_delta") if got["params"]["threadId"] == thread => {
+                said.push_str(got["params"]["delta"].as_str().unwrap_or(""))
+            }
+            Some("turn/completed") if got["params"]["threadId"] == thread => return said,
+            _ => {}
+        }
+    }
+}
+
+/// 宿主开页时一起给规则和工具档位（`thread/start` 的 `instructions` / `instructionsMode` /
+/// `tools`）：`replace` + `none` = 系统提示就是宿主的规则、一颗工具都没有（画板）；`append` +
+/// `read` = 接在预设后面、只读场景（写项目的工具不给）。写错了回错、不留页。
+#[tokio::test]
+async fn thread_start_takes_the_hosts_rules_and_tool_level() {
+    let root = harness_root_tools(Some(Arc::new(EchoSetup)), true).await;
+    root.plugin(agent_presets(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    root.plugin(
+        dock_spine::tabs(),
+        dock_spine::TabsConfig::headless(test_page_mount()),
+    )
+    .unwrap()
+    .wait()
+    .await
+    .unwrap();
+    let h = Harness::boot_on(root).await;
+    let ticket = h.pair_ticket().await;
+    let mut rpc = Rpc::connect(h.addr, &ticket).await;
+    let _ = rpc.call("initialize", json!({})).await;
+    let dir = project_dir("host-setup");
+
+    let drawer = rpc
+        .call(
+            "thread/start",
+            json!({
+                "cwd": dir.display().to_string(),
+                "instructions": "你只画白板，一行一个 JSON。",
+                "instructionsMode": "replace",
+                "tools": "none",
+            }),
+        )
+        .await;
+    let drawer = drawer["result"]["thread"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{drawer}"))
+        .to_string();
+    let said = one_turn(&mut rpc, &drawer, "画一下").await;
+    let system = said
+        .split("SYSTEM<<")
+        .nth(1)
+        .and_then(|s| s.split(">>").next())
+        .unwrap();
+    assert!(system.starts_with("你只画白板，一行一个 JSON。"), "{said}");
+    assert!(said.contains("TOOLS<<>>"), "画板一颗工具都不该有：{said}");
+
+    let worker = rpc
+        .call(
+            "thread/start",
+            json!({
+                "cwd": dir.display().to_string(),
+                "instructions": "宿主的规矩：做完再停。",
+                "tools": "read",
+            }),
+        )
+        .await;
+    let worker = worker["result"]["thread"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{worker}"))
+        .to_string();
+    let said = one_turn(&mut rpc, &worker, "看看").await;
+    let system = said
+        .split("SYSTEM<<")
+        .nth(1)
+        .and_then(|s| s.split(">>").next())
+        .unwrap();
+    assert!(system.contains("宿主的规矩：做完再停。"), "{said}");
+    assert!(
+        !system.starts_with("宿主的规矩"),
+        "append 要接在预设后面，不是替换：{said}"
+    );
+    let tools = said.split("TOOLS<<").nth(1).unwrap();
+    assert!(tools.contains("read_file"), "{said}");
+    assert!(!tools.contains("search_replace"), "只读不给改文件：{said}");
+
+    // 模型和思考档一起给：先换模型再设档。反过来的话换模型会把「不思考」冲回模型默认。
+    let quiet = rpc
+        .call(
+            "thread/start",
+            json!({ "cwd": dir.display().to_string(), "model": "some-other-model", "effort": "none" }),
+        )
+        .await;
+    let quiet = quiet["result"]["thread"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{quiet}"))
+        .to_string();
+    let env = rpc
+        .call("thread/environment/get", json!({ "threadId": quiet }))
+        .await;
+    assert_eq!(env["result"]["model"]["id"], "some-other-model", "{env}");
+    assert_eq!(env["result"]["reasoning"]["effort"], "none", "{env}");
+
+    let before = rpc.call("thread/list", json!({})).await;
+    for bad in [
+        json!({ "tools": "some" }),
+        json!({ "instructionsMode": "replace" }),
+    ] {
+        let mut params = bad.clone();
+        params["cwd"] = json!(dir.display().to_string());
+        let refused = rpc.call("thread/start", params).await;
+        assert_eq!(
+            refused["error"]["details"]["code"], "invalid_params",
+            "{refused}"
+        );
+    }
+    let after = rpc.call("thread/list", json!({})).await;
+    assert_eq!(
+        before["result"]["threads"].as_array().map(Vec::len),
+        after["result"]["threads"].as_array().map(Vec::len),
+        "写错了不该留下页"
+    );
+}
+
+/// 最小的 stdio MCP 服务器（一颗 `ping`）：宿主带来的服务器要真连得上。
+const PING_MCP: &str = r#"
+import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    method, reply = msg.get("method"), {"jsonrpc": "2.0", "id": msg["id"]}
+    if method == "initialize":
+        reply["result"] = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+                           "serverInfo": {"name": "ping", "version": "1"}}
+    elif method == "tools/list":
+        reply["result"] = {"tools": [{"name": "ping", "description": "ping",
+                                      "inputSchema": {"type": "object"}}]}
+    elif method == "tools/call":
+        reply["result"] = {"content": [{"type": "text", "text": "pong"}]}
+    else:
+        reply["error"] = {"code": -32601, "message": "no"}
+    print(json.dumps(reply), flush=True)
+"#;
+
+fn thread_id(reply: &Value) -> String {
+    reply["result"]["thread"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{reply}"))
+        .to_string()
+}
+
+/// 宿主开页时带来的 MCP 服务器（`thread/start` 的 `mcpServers`）：只给那一页，工具直接在它的
+/// 工具表上，别的页看不到；两页带了同名的，后一台改名 `-2`；页关了服务器跟着断开。
+#[tokio::test]
+async fn thread_start_attaches_the_hosts_mcp_servers_to_that_page_only() {
+    let root = harness_root_with(Some(Arc::new(EchoSetup))).await;
+    root.plugin(agent_presets(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    root.plugin(
+        dock_spine::tabs(),
+        dock_spine::TabsConfig::headless(test_page_mount()),
+    )
+    .unwrap()
+    .wait()
+    .await
+    .unwrap();
+    // 带 MCP 服务器 = 在本机跑命令：只给受信连接（配对网页见 `paired_pages_cannot_bring_mcp_servers`）。
+    let (addr, ticket, _serve) = serve_trusted(&root).await;
+    let (mut rpc, _) = Rpc::connect_as(addr, &ticket, GUI_ORIGIN).await;
+    let _ = rpc.call("initialize", json!({})).await;
+    let dir = project_dir("host-mcp");
+    let script = dir.join("ping_mcp.py");
+    std::fs::write(&script, PING_MCP).unwrap();
+    let server = json!([{ "name": "host", "command": "python3", "args": ["-I", script.display().to_string()] }]);
+    let cwd = dir.display().to_string();
+
+    let a = rpc
+        .call("thread/start", json!({ "cwd": cwd, "mcpServers": server }))
+        .await;
+    assert_eq!(a["result"]["mcpServers"][0]["server"], "host", "{a}");
+    assert_eq!(a["result"]["mcpServers"][0]["error"], Value::Null, "{a}");
+    let a = thread_id(&a);
+    let b = rpc
+        .call("thread/start", json!({ "cwd": cwd, "mcpServers": server }))
+        .await;
+    assert_eq!(
+        b["result"]["mcpServers"][0]["server"], "host-2",
+        "同名的改名：{b}"
+    );
+    let b = thread_id(&b);
+    let plain = thread_id(&rpc.call("thread/start", json!({ "cwd": cwd })).await);
+
+    let tools_of = |said: &str| said.split("TOOLS<<").nth(1).unwrap_or("").to_string();
+    let on_a = tools_of(&one_turn(&mut rpc, &a, "一").await);
+    assert!(
+        on_a.contains("mcp_host__ping"),
+        "自己带来的直接在工具表上：{on_a}"
+    );
+    assert!(!on_a.contains("mcp_host-2__ping"), "别的页的看不到：{on_a}");
+    let on_plain = tools_of(&one_turn(&mut rpc, &plain, "二").await);
+    assert!(!on_plain.contains("mcp_host"), "{on_plain}");
+
+    let closed = rpc.call("thread/close", json!({ "threadId": a })).await;
+    assert!(closed.get("error").is_none(), "{closed}");
+    let listed = rpc.call("mcp/list", json!({})).await;
+    let names: Vec<&str> = listed["result"]["servers"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{listed}"))
+        .iter()
+        .filter_map(|s| s["name"].as_str())
+        .collect();
+    assert!(!names.contains(&"host"), "页关了服务器要断开：{names:?}");
+    assert!(names.contains(&"host-2"), "{names:?}");
+    let on_b = tools_of(&one_turn(&mut rpc, &b, "三").await);
+    assert!(on_b.contains("mcp_host-2__ping"), "{on_b}");
+
+    let refused = rpc
+        .call(
+            "thread/start",
+            json!({ "cwd": cwd, "mcpServers": [{ "name": "a__b", "command": "x" }] }),
+        )
+        .await;
+    assert_eq!(
+        refused["error"]["details"]["code"], "invalid_params",
+        "{refused}"
+    );
+}
+
+/// 先写一份两项的清单，再用合并模式只把第一项标完成，最后说一句话收尾。
+struct PlanTwice;
+
+impl Sampler for PlanTwice {
+    fn sample<'a>(
+        &'a self,
+        request: PromptRequest,
+        _on_delta: Box<dyn FnMut(StreamDelta) + Send + 'a>,
+    ) -> BoxFuture<'a, LlmOutput> {
+        let done = request
+            .history
+            .iter()
+            .rev()
+            .take_while(|e| !matches!(e, LogEvent::User(_)))
+            .filter(|e| matches!(e, LogEvent::ToolExecute { .. }))
+            .count();
+        let call = |id: &str, arguments: Value| LlmOutput {
+            tool_calls: vec![ToolCall {
+                id: id.into(),
+                name: "todo_write".into(),
+                arguments: arguments.to_string(),
+            }],
+            ..LlmOutput::default()
+        };
+        Box::pin(async move {
+            match done {
+                0 => call(
+                    "plan-1",
+                    json!({ "merge": false, "todos": [
+                        { "id": "a", "content": "读代码", "status": "in_progress" },
+                        { "id": "b", "content": "改实现", "status": "pending" },
+                    ] }),
+                ),
+                1 => call(
+                    "plan-2",
+                    json!({ "todos": [{ "id": "a", "status": "completed" }] }),
+                ),
+                _ => LlmOutput {
+                    text: "好了".into(),
+                    ..LlmOutput::default()
+                },
+            }
+        })
+    }
+}
+
+/// 模型改任务清单：每次改完推一条 `plan/updated`，带改完之后的整份（合并模式只给了改动，
+/// 推出去的仍然是完整的两项）；工具开始的事件带归一的 `kind` / `label`。
+#[tokio::test]
+async fn plan_updates_carry_the_whole_list_after_each_write() {
+    let root = harness_root_with(Some(Arc::new(PlanTwice))).await;
+    let h = Harness::boot_on(root).await;
+    let ticket = h.pair_ticket().await;
+    let mut rpc = Rpc::connect(h.addr, &ticket).await;
+    let _ = rpc.call("initialize", json!({})).await;
+    let sub = rpc
+        .call("thread/subscribe", json!({ "threadId": "live" }))
+        .await;
+    assert_eq!(sub["result"]["ok"], true, "{sub}");
+    let started = rpc.call("turn/start", json!({ "message": "做吧" })).await;
+    assert!(started.get("error").is_none(), "{started}");
+    let mut plans = Vec::new();
+    let mut tool = Value::Null;
+    loop {
+        let got = rpc.next_notification(Duration::from_secs(10)).await;
+        match got["method"].as_str() {
+            Some("plan/updated") => plans.push(got["params"]["entries"].clone()),
+            Some("item/tool_started") if tool.is_null() => tool = got["params"].clone(),
+            Some("turn/completed") => break,
+            _ => {}
+        }
+    }
+    assert_eq!(tool["toolName"], "todo_write", "{tool}");
+    assert_eq!(tool["kind"], "other", "{tool}");
+    assert_eq!(
+        plans,
+        vec![
+            json!([
+                { "id": "a", "content": "读代码", "status": "in_progress" },
+                { "id": "b", "content": "改实现", "status": "pending" },
+            ]),
+            json!([
+                { "id": "a", "content": "读代码", "status": "completed" },
+                { "id": "b", "content": "改实现", "status": "pending" },
+            ]),
+        ]
+    );
+}
+
 /// 回这一轮历史里所有 system-reminder（拼起来），看 agent 这一步被提醒了什么。
 struct EchoReminders;
 
@@ -7263,7 +7893,9 @@ async fn settings_methods_only_answer_the_trusted_gui_ticket() {
                     "apiBaseUrl": "https://api.example.com/v1",
                     "apiBackends": ["chat_completions"],
                     "keyMode": "inline",
-                    "apiKey": "sk-test-secret"
+                    "apiKey": "sk-test-secret",
+                    "reasoningEfforts": ["low", "high"],
+                    "reasoningEffort": "high"
                 },
                 "makeDefault": true
             }),
@@ -7278,6 +7910,9 @@ async fn settings_methods_only_answer_the_trusted_gui_ticket() {
         .unwrap_or_else(|| panic!("saved model missing: {saved}"));
     assert_eq!(row["editable"], true, "{row}");
     assert_eq!(row["auth"], "key", "{row}");
+    // 宿主按模型列思考档（ACP 的模型选项）：写了哪几档就报哪几档。
+    assert_eq!(row["reasoningEfforts"], json!(["low", "high"]), "{row}");
+    assert_eq!(row["defaultReasoningEffort"], "high", "{row}");
     assert_eq!(saved["result"]["configDefault"], json!(id), "{saved}");
     // 新开的页从根页抄设置：根页跟着换默认模型。
     assert_eq!(saved["result"]["default"], json!(id), "{saved}");
@@ -9865,6 +10500,107 @@ impl Sampler for EditOutside {
             }
         })
     }
+}
+
+/// 要点头的那次工具调用随 `permission/requested` 一起给（ACP 的 `toolCall`）：调用 id、参数、
+/// 种类、改的是哪个文件、diff —— 宿主不用自己去对 `item/tool_started`。
+#[tokio::test]
+async fn permission_requests_carry_the_tool_call() {
+    let dir = project_dir("perm-call");
+    let note = dir.join("note.md");
+    std::fs::write(&note, "hello\n").unwrap();
+    let root = harness_root_tools(Some(Arc::new(EditOutside(note.clone()))), true).await;
+    root.plugin(agent_presets(), ())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    root.plugin(
+        dock_spine::tabs(),
+        dock_spine::TabsConfig::headless(test_page_mount()),
+    )
+    .unwrap()
+    .wait()
+    .await
+    .unwrap();
+    let (addr, ticket, _serve) = serve_trusted(&root).await;
+    let (mut gui, _) = Rpc::connect_as(addr, &ticket, GUI_ORIGIN).await;
+    let _ = gui.call("initialize", json!({})).await;
+    let started = gui
+        .call("thread/start", json!({ "cwd": dir.display().to_string() }))
+        .await;
+    let id = thread_id(&started);
+    let _ = gui
+        .call("thread/subscribe", json!({ "threadId": id }))
+        .await;
+    let _ = gui
+        .call(
+            "thread/approval/set",
+            json!({ "threadId": id, "mode": "ask" }),
+        )
+        .await;
+    let _ = gui
+        .call("turn/start", json!({ "threadId": id, "message": "改外面" }))
+        .await;
+    let asked = gui
+        .wait_notification("permission/requested", Duration::from_secs(10))
+        .await;
+    let p = &asked["params"];
+    assert_eq!(p["toolCallId"], "edit-outside", "{asked}");
+    assert_eq!(p["toolName"], "search_replace", "{asked}");
+    assert_eq!(p["kind"], "edit", "{asked}");
+    assert_eq!(p["arguments"]["new_string"], "HELLO", "{asked}");
+    assert_eq!(
+        p["locations"][0]["path"],
+        note.display().to_string(),
+        "{asked}"
+    );
+    assert_eq!(p["diff"][0]["oldText"], "hello", "{asked}");
+    assert_eq!(p["diff"][0]["newText"], "HELLO", "{asked}");
+
+    // 批复认 `requestId`：对不上的不去批排在最前面的那一条。
+    let wrong = gui
+        .call(
+            "permission/resolve",
+            json!({ "threadId": id, "requestId": "perm-999", "decision": "approve" }),
+        )
+        .await;
+    assert_eq!(
+        wrong["error"]["details"]["code"], "stale_request",
+        "{wrong}"
+    );
+    // 拒绝时说的话写进那次调用的结果，模型当轮就看得到。
+    let request = p["requestId"].clone();
+    let denied = gui
+        .call(
+            "permission/resolve",
+            json!({ "threadId": id, "requestId": request, "decision": "deny", "reason": "别改大写，改成 hi" }),
+        )
+        .await;
+    assert!(denied.get("error").is_none(), "{denied}");
+    let notes = notes_until(&mut gui, Duration::from_secs(10), |n| {
+        n["method"] == "turn/completed"
+    })
+    .await;
+    let done = notes
+        .iter()
+        .find(|n| n["method"] == "item/tool_completed")
+        .unwrap_or_else(|| panic!("{notes:#?}"));
+    let output = done["params"]["output"].as_str().unwrap_or_default();
+    assert!(output.starts_with("权限被拒绝"), "{done}");
+    assert!(output.contains("用户拒绝时说：别改大写，改成 hi"), "{done}");
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "hello\n");
+    // 同一条批过了再批：回错。
+    let again = gui
+        .call(
+            "permission/resolve",
+            json!({ "threadId": id, "requestId": request, "decision": "approve" }),
+        )
+        .await;
+    assert_eq!(
+        again["error"]["details"]["code"], "stale_request",
+        "{again}"
+    );
 }
 
 /// `fs/read` 收绝对路径：受信连接不需要会话，进程读得了就能读（agent 改过的、没改过的都算）。

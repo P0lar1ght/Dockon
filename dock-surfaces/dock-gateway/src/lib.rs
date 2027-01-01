@@ -22,6 +22,7 @@ mod rpc;
 mod serve;
 mod subagents;
 mod threads;
+mod tool_kind;
 mod transcript;
 mod workflows;
 mod ws;

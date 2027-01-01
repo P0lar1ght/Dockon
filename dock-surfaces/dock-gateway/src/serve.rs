@@ -10,6 +10,10 @@
 //! - stdin 关闭（父进程退出）→ 控制循环返回，`dock serve` 随之退出，不留孤儿
 //!
 //! 所以 serve 模式下 stdout 只能写这些行；其它诊断一律走 stderr。
+//!
+//! `dock serve --stdio`：stdin / stdout 不再是控制通道，直接就是一条 dock.1 连接（一行一个
+//! JSON-RPC，[`ServeControl::run_stdio`]）。父进程自己的管道就是鉴权：不发 ticket、不看 Origin，
+//! 上来直接 `initialize`。别的宿主（Apellea、编辑器）拉起 `dock` 就能说话，不用 WebSocket。
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -89,6 +93,21 @@ impl ServeControl {
             write_line(&mut writer, &reply).await?;
         }
         Ok(())
+    }
+
+    /// `--stdio`：在 `reader` / `writer` 上跑一条受信的 dock.1 连接，`reader` 读到 EOF 才返回。
+    pub async fn run_stdio<R, W>(&self, reader: R, writer: W)
+    where
+        R: AsyncBufRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        crate::ws::serve_lines(
+            self.inner.handle.clone(),
+            self.inner.config.application.clone(),
+            reader,
+            writer,
+        )
+        .await
     }
 
     fn handle_command(&self, line: &str) -> Value {

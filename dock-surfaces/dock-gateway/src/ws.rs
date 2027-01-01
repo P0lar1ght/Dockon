@@ -8,8 +8,11 @@ use axum::extract::{State, WebSocketUpgrade};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use dock_spine::{McpAppViews, MCP_APP_VIEWS};
-use futures_util::{SinkExt, StreamExt};
+use std::pin::Pin;
+
+use futures_util::{SinkExt, Stream, StreamExt};
 use serde_json::{json, Value};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot, watch, Mutex};
 
 use crate::devices::{self, Device};
@@ -64,6 +67,8 @@ enum Auth {
     Ticket(IssuedTicket),
     /// 设备令牌（远程客户端），不绑 Origin。
     Device(Device),
+    /// 拉起 `dock serve --stdio` 的父进程：连接就是它自己的管道，传输层已经认过。值是应用名。
+    Parent(String),
 }
 
 impl Auth {
@@ -71,13 +76,14 @@ impl Auth {
         match self {
             Self::Ticket(t) => t.application.clone(),
             Self::Device(d) => format!("device:{}", d.name),
+            Self::Parent(application) => application.clone(),
         }
     }
 
     fn origin(&self, connection_origin: &str) -> String {
         match self {
             Self::Ticket(t) => t.origin.clone(),
-            Self::Device(_) => connection_origin.to_string(),
+            Self::Device(_) | Self::Parent(_) => connection_origin.to_string(),
         }
     }
 
@@ -87,7 +93,7 @@ impl Auth {
     fn trusted(&self) -> bool {
         match self {
             Self::Ticket(t) => t.trusted,
-            Self::Device(_) => true,
+            Self::Device(_) | Self::Parent(_) => true,
         }
     }
 }
@@ -115,6 +121,17 @@ fn settings_gate(
             let p = p.trim();
             p.starts_with('~') || std::path::Path::new(p).is_absolute()
         });
+    // 开一轮时按本机路径带图：能读到任意进程打得开的图片文件，同上只给受信连接。
+    let image_from_path = matches!(
+        method,
+        protocol::TURN_START | protocol::TURN_ENQUEUE | protocol::TURN_STEER
+    ) && params
+        .get("imageInputs")
+        .and_then(Value::as_array)
+        .is_some_and(|list| list.iter().any(|i| i.get("path").is_some()));
+    // 开页时带 MCP 服务器：stdio 那种就是在本机跑一条命令（同 `mcp/save`），配对来的网页不给。
+    let page_servers = matches!(method, protocol::THREAD_START | protocol::THREAD_OPEN)
+        && params.get("mcpServers").is_some_and(|v| !v.is_null());
     // 定时任务设成「始终允许」：落盘、跨重启，之后每一轮都在没人看着时放宽权限门
     // （同 `subagent/approval/set` 的 `auto`）。配对来的网页只能选询问 / 智能授权。
     let unattended_allow = matches!(
@@ -124,6 +141,8 @@ fn settings_gate(
     if (desktop_control
         || workflow_catalog
         || outside_read
+        || image_from_path
+        || page_servers
         || unattended_allow
         || crate::methods::policy_of(gateway, method).trusted_only)
         && !auth.is_some_and(Auth::trusted)
@@ -171,22 +190,8 @@ impl Drop for Conn {
 }
 
 async fn handle_socket(socket: WebSocket, gateway: GatewayHandle, origin: String) {
-    let (mut sink, mut stream) = socket.split();
+    let (mut sink, stream) = socket.split();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Outgoing>();
-    // 连接级：断开时随它一起丢掉，推送任务全部中止。
-    let views = Arc::new(BrowserViews::default());
-    let desktops = Arc::new(DesktopViews::default());
-    let (kick, mut kicked) = watch::channel(None);
-    let conn = Arc::new(Mutex::new(Conn {
-        gateway: gateway.clone(),
-        origin,
-        auth: None,
-        failed_auth: 0,
-        kick,
-        initialized: false,
-        connection_lease_id: None,
-        subscribed: Default::default(),
-    }));
 
     let writer = tokio::spawn(async move {
         while let Some(msg) = out_rx.recv().await {
@@ -210,6 +215,93 @@ async fn handle_socket(socket: WebSocket, gateway: GatewayHandle, origin: String
             }
         }
     });
+
+    // 只认文本帧；读出错就当断开。
+    let incoming = stream
+        .take_while(|msg| std::future::ready(msg.is_ok()))
+        .filter_map(|msg| {
+            std::future::ready(match msg {
+                Ok(Message::Text(text)) => Some(text.to_string()),
+                _ => None,
+            })
+        });
+    run_connection(gateway, origin, None, Box::pin(incoming), out_tx).await;
+    let _ = writer.await;
+}
+
+/// `dock serve --stdio`：一行一个 JSON-RPC，从 `reader` 进、往 `writer` 出，读到 EOF 结束。
+/// 连接一开始就是受信的（[`Auth::Parent`]），不用 `connection/authenticate`，直接 `initialize`。
+pub(crate) async fn serve_lines<R, W>(
+    gateway: GatewayHandle,
+    application: String,
+    reader: R,
+    mut writer: W,
+) where
+    R: AsyncBufRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Outgoing>();
+    let writer = tokio::spawn(async move {
+        while let Some(msg) = out_rx.recv().await {
+            let (mut text, written) = match msg {
+                Outgoing::Text(text) => (text, None),
+                Outgoing::Frame { text, written } => (text, Some(written)),
+                Outgoing::Close { .. } => break,
+            };
+            text.push('\n');
+            if writer.write_all(text.as_bytes()).await.is_err() || writer.flush().await.is_err() {
+                break;
+            }
+            if let Some(written) = written {
+                let _ = written.send(());
+            }
+        }
+    });
+    let incoming = futures_util::stream::unfold(reader.lines(), |mut lines| async move {
+        match lines.next_line().await {
+            Ok(Some(line)) => Some((line, lines)),
+            _ => None,
+        }
+    })
+    .filter(|line| std::future::ready(!line.trim().is_empty()));
+    run_connection(
+        gateway,
+        STDIO_ORIGIN.to_string(),
+        Some(Auth::Parent(application)),
+        Box::pin(incoming),
+        out_tx,
+    )
+    .await;
+    let _ = writer.await;
+}
+
+/// stdio 连接报给客户端的 Origin：管道没有 Origin，这个只是个名字。
+pub(crate) const STDIO_ORIGIN: &str = "stdio://local";
+
+type Incoming = Pin<Box<dyn Stream<Item = String> + Send>>;
+
+/// 一条 dock.1 连接，和传输无关：`incoming` 一条一个 JSON-RPC 文本，要发的写进 `out_tx`。
+/// `auth` 给了就是传输层已经认过的。
+async fn run_connection(
+    gateway: GatewayHandle,
+    origin: String,
+    auth: Option<Auth>,
+    mut incoming: Incoming,
+    out_tx: OutTx,
+) {
+    let views = Arc::new(BrowserViews::default());
+    let desktops = Arc::new(DesktopViews::default());
+    let (kick, mut kicked) = watch::channel(None);
+    let conn = Arc::new(Mutex::new(Conn {
+        gateway: gateway.clone(),
+        origin,
+        auth,
+        failed_auth: 0,
+        kick,
+        initialized: false,
+        connection_lease_id: None,
+        subscribed: Default::default(),
+    }));
 
     let mut events_rx = gateway.subscribe_transcript();
     let mut notices_rx = gateway.subscribe_notices();
@@ -270,8 +362,8 @@ async fn handle_socket(socket: WebSocket, gateway: GatewayHandle, origin: String
     };
 
     loop {
-        let msg = tokio::select! {
-            msg = stream.next() => msg,
+        let text = tokio::select! {
+            text = incoming.next() => text,
             _ = kicked.changed() => {
                 if let Some((code, reason)) = *kicked.borrow() {
                     let _ = out_tx.send(Outgoing::Close { code, reason });
@@ -279,11 +371,8 @@ async fn handle_socket(socket: WebSocket, gateway: GatewayHandle, origin: String
                 break;
             }
         };
-        let Some(Ok(msg)) = msg else {
+        let Some(text) = text else {
             break;
-        };
-        let Message::Text(text) = msg else {
-            continue;
         };
         // 要调模型的方法、挂浏览器画面另起任务：不能占着连接锁等好几秒。
         if let Some(job) = detached(&conn, &gateway, &views, &desktops, &out_tx, &text).await {
@@ -313,7 +402,6 @@ async fn handle_socket(socket: WebSocket, gateway: GatewayHandle, origin: String
     drop(views);
     drop(desktops);
     drop(out_tx);
-    let _ = writer.await;
 }
 
 /// [`rpc::is_detached`] 与 `browser/view/*` 的请求：锁里只查鉴权、拿网关句柄，放锁后
@@ -481,6 +569,10 @@ async fn dispatch_locked(
 /// `connection/authenticate { token }`（设备令牌）或 `{ ticket }`（本机配对 / `dock serve`）。
 /// 远程网关只认前者。失败太多次断开连接。
 fn authenticate(conn: &mut Conn, params: &Value) -> Result<Value, RpcError> {
+    // 管道那头就是父进程：已经认过，老客户端照旧发一次也不换身份。
+    if matches!(conn.auth, Some(Auth::Parent(_))) {
+        return Ok(json!({ "ok": true }));
+    }
     let token = params.get("token").and_then(Value::as_str);
     let result = match token {
         Some(token) => devices::verify(token)

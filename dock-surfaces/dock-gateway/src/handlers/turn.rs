@@ -1,3 +1,4 @@
+use base64::Engine;
 use serde_json::{json, Value};
 
 use dock_spine::{SessionRef, SESSION_PORT};
@@ -32,6 +33,7 @@ pub fn steer(gateway: &GatewayHandle, params: Value) -> Result<Value, RpcError> 
     if !images.is_empty() {
         message = with_image_chips(&message, images.len());
     }
+    message = with_resources(message, &params)?;
     if message.trim().is_empty() {
         return Err(RpcError::invalid_params("message is required"));
     }
@@ -188,6 +190,7 @@ fn submit(gateway: &GatewayHandle, params: Value, send_now: bool) -> Result<Valu
     if !images.is_empty() {
         message = with_image_chips(&message, images.len());
     }
+    message = with_resources(message, &params)?;
     if message.trim().is_empty() {
         return Err(RpcError::invalid_params("message is required"));
     }
@@ -279,6 +282,12 @@ fn resolve_turn_images(
             out.extend(reuse_turn_images(page, reuse)?);
             continue;
         }
+        // 直接给像素，或给本机路径（只认受信连接，见 `ws::settings_gate`）：不用先
+        // `image_input/put`，宽高和摘要网关自己算。
+        if let Some(inline) = inline_image(item)? {
+            out.push(inline);
+            continue;
+        }
         let id = item
             .get("id")
             .and_then(Value::as_str)
@@ -290,6 +299,84 @@ fn resolve_turn_images(
         out.push(gateway.take_image(id, digest)?.into());
     }
     Ok(out)
+}
+
+/// `imageInputs` 里的 `{ dataBase64, mimeType? }` 或 `{ path }`。都不是回 `None`（走上传过的 id）。
+fn inline_image(item: &Value) -> Result<Option<UserImage>, RpcError> {
+    let data = if let Some(b64) = item.get("dataBase64").and_then(Value::as_str) {
+        base64::engine::general_purpose::STANDARD
+            .decode(b64.as_bytes())
+            .map_err(|_| RpcError::invalid_params("imageInputs.dataBase64 不是合法的 base64"))?
+    } else if let Some(path) = item.get("path").and_then(Value::as_str) {
+        std::fs::read(path)
+            .map_err(|e| RpcError::invalid_params(format!("读不了图片 {path}：{e}")))?
+    } else {
+        return Ok(None);
+    };
+    if data.len() > crate::image_store::MAX_BYTES {
+        return Err(RpcError::app("image_input_too_large", "图片太大了"));
+    }
+    let mime = item
+        .get("mimeType")
+        .and_then(Value::as_str)
+        .filter(|m| m.starts_with("image/"))
+        .unwrap_or_else(|| dock_base::tool_images::sniff_mime(&data))
+        .to_string();
+    let (width, height) = dock_base::tool_images::dimensions(&data, &mime);
+    if width == 0 || height == 0 {
+        return Err(RpcError::invalid_params(
+            "认不出这张图片（支持 PNG / JPEG / GIF / WebP）",
+        ));
+    }
+    Ok(Some(UserImage {
+        mime,
+        data: data.into(),
+        width,
+        height,
+        digest: None,
+    }))
+}
+
+/// 单条上下文资源的正文上限（字符）：超出的截掉，注明截了。
+const RESOURCE_TEXT_MAX: usize = 200_000;
+
+/// `resources: [{ uri, text?, mimeType? }]`：随消息一起给的上下文。带正文的接在消息后面，
+/// 用 `<context uri="…">` 框起来；只给 `uri` 的是链接，列在一行里，要看让模型自己去读。
+fn with_resources(mut message: String, params: &Value) -> Result<String, RpcError> {
+    let Some(list) = params.get("resources") else {
+        return Ok(message);
+    };
+    let list = list
+        .as_array()
+        .ok_or_else(|| RpcError::invalid_params("resources 要是数组"))?;
+    let mut links = Vec::new();
+    for item in list {
+        let uri = item
+            .get("uri")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .ok_or_else(|| RpcError::invalid_params("resources 每一条都要有 uri"))?;
+        let uri_attr = uri.replace('"', "%22");
+        match item.get("text").and_then(Value::as_str) {
+            Some(text) => {
+                let (body, cut) = match text.char_indices().nth(RESOURCE_TEXT_MAX) {
+                    Some((at, _)) => (&text[..at], true),
+                    None => (text, false),
+                };
+                message.push_str(&format!("\n\n<context uri=\"{uri_attr}\">\n{body}"));
+                if cut {
+                    message.push_str("\n…（太长，后面截掉了）");
+                }
+                message.push_str("\n</context>");
+            }
+            None => links.push(uri.to_string()),
+        }
+    }
+    if !links.is_empty() {
+        message.push_str(&format!("\n\n（附带的链接：{}）", links.join("、")));
+    }
+    Ok(message)
 }
 
 fn reuse_turn_images(page: &Page, turn_id: &str) -> Result<Vec<UserImage>, RpcError> {

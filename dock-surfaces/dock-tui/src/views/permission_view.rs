@@ -527,6 +527,7 @@ mod tests {
             tool: "search_replace".into(),
             summary: "old_string / new_string".into(),
             agent_id: None,
+            call: None,
         };
         render(&mut buf, area, &prompt, None, 0, 0);
         let mut painted = String::new();
@@ -562,6 +563,7 @@ mod tests {
             tool: "project /x/.dock/config.toml".into(),
             summary,
             agent_id: None,
+            call: None,
         };
         let area = Rect::new(0, 0, 60, 14);
         let paint = |scroll: usize| {
@@ -594,6 +596,7 @@ mod tests {
             tool: "bash".into(),
             summary: "cargo test".into(),
             agent_id: Some("kid-1".into()),
+            call: None,
         };
         let source = "来自子代理 · 探索 · 跑测试";
         let width = 50;

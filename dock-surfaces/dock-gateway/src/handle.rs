@@ -501,6 +501,11 @@ impl GatewayHandle {
         self.with_transcript(page, |t| t.turn_id_at(ordinal))
     }
 
+    /// `page` 上报出去的审批 `request_id` 在权限队列里的入队序号（`permission/resolve` 对号用）。
+    pub fn permission_seq(&self, page: &str, request_id: &str) -> Option<u64> {
+        self.with_transcript(page, |t| t.permission_seq(request_id))
+    }
+
     fn with_transcript<R>(&self, page: &str, f: impl FnOnce(&mut Transcript) -> R) -> R {
         with_transcript(&self.inner, page, None, f)
     }

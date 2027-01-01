@@ -21,7 +21,8 @@ pub use agent::collab::{SharedState, TeamDef};
 pub use agent::loop_plugin::agent_loop;
 pub use agent::presets::{
     agent_presets, blocked_tool_message, is_shipped, lint_preset, AgentPreset, AgentPresets,
-    PresetEdit, PresetLint, PresetOrigin, DEFAULT_PRESET_ID, MASTER_PRESET_ID, MINIMAL_PRESET_ID,
+    HostOverride, HostTools, PresetEdit, PresetLint, PresetOrigin, DEFAULT_PRESET_ID,
+    MASTER_PRESET_ID, MINIMAL_PRESET_ID,
 };
 pub use agent::runtime::{
     preview_first_request, BoxFuture, Driver, FirstRequest, GrokStep, LoopHandle,
@@ -90,7 +91,8 @@ pub use host::mcp_app_views::{
     VIEW_CALL_TIMEOUT,
 };
 pub use host::permissions::{
-    permissions, permissions_on, Decision, GateHost, PermissionPrompt, Permissions, RunApproval,
+    permissions, permissions_on, Decision, GateHost, PermissionPrompt, Permissions, PromptCall,
+    RunApproval,
 };
 pub use host::plugin_bag::PluginBag;
 pub use host::plugin_settings::{plugin_settings, FieldErrors, PluginSettings};

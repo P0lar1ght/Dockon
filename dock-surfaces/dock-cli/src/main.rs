@@ -46,6 +46,8 @@ enum DeviceCmd {
 struct ServeArgs {
     config: ServeConfig,
     bind: String,
+    /// `--stdio`：stdin / stdout 直接是一条 dock.1 连接，不是控制通道。
+    stdio: bool,
 }
 
 /// `dock serve` 默认让 OS 分配端口：GUI 从 ready 行里读实际地址，不和 TUI
@@ -155,6 +157,7 @@ fn parse_args() -> (Mode, ResumeArg) {
         args.next();
     }
     let mut remote = false;
+    let mut stdio = false;
     let mut bind_given = false;
     let mut origin: Option<String> = None;
     let mut application = SERVE_DEFAULT_APPLICATION.to_string();
@@ -177,6 +180,7 @@ fn parse_args() -> (Mode, ResumeArg) {
                 };
             }
             "--remote" if serve => remote = true,
+            "--stdio" if serve => stdio = true,
             "--origin" | "--application" | "--bind" if serve => {
                 let Some(value) = args.next() else {
                     usage_error(&format!("{arg} 需要一个值"));
@@ -197,6 +201,9 @@ fn parse_args() -> (Mode, ResumeArg) {
     if !serve {
         return (Mode::Tui, resume);
     }
+    if remote && stdio {
+        usage_error("--remote 和 --stdio 只能选一个");
+    }
     if remote {
         if origin.is_some() {
             usage_error("dock serve --remote 不用 --origin：远程客户端用设备令牌鉴权");
@@ -208,8 +215,13 @@ fn parse_args() -> (Mode, ResumeArg) {
         };
         return (Mode::Remote { bind }, resume);
     }
-    let Some(origin) = origin else {
-        usage_error("dock serve 需要 --origin（桌面 GUI webview 的 Origin，如 tauri://localhost）");
+    // stdio 连接不经 WebSocket，Origin 用不上：不给就用个占位的名字。
+    let origin = match origin {
+        Some(origin) => origin,
+        None if stdio => "stdio://local".to_string(),
+        None => usage_error(
+            "dock serve 需要 --origin（桌面 GUI webview 的 Origin，如 tauri://localhost）",
+        ),
     };
     let mode = Mode::Serve(ServeArgs {
         config: ServeConfig {
@@ -217,6 +229,7 @@ fn parse_args() -> (Mode, ResumeArg) {
             origin,
         },
         bind,
+        stdio,
     });
     (mode, resume)
 }
@@ -243,6 +256,7 @@ Usage:
   dock update --check
   dock serve --origin <origin> [--application <id>] [--bind <addr>] [options]
   dock serve --remote [--bind <addr>] [options]
+  dock serve --stdio [--application <id>] [options]
   dock device add <name> | list | revoke <name|id>
   dock schedule list | run <id> [--input <text>] | pause <id> | resume <id>
   dock check plugin <dir> [--call <tool> [<json>]] | workflow <file.js> [--args <json>] | preset <agent.yml>
@@ -283,6 +297,11 @@ on loopback right away; stdout carries one JSON line per event: first
   --origin <origin>     Origin the tickets are bound to (e.g. tauri://localhost)
   --application <id>    Application id (default dock-gui)
   --bind <addr>         Loopback address (default 127.0.0.1:0, OS-assigned port)
+
+serve --stdio: stdin / stdout are one dock.1 connection (one JSON-RPC message per
+line) for a host that starts Dock itself (Apellea, an editor). The pipe is the
+authentication: no ticket, no Origin; send initialize first. Dock exits when
+stdin closes. Diagnostics go to stderr.
 
 serve --remote: long-running gateway for remote clients (desktop GUI or web UI
 on another machine). Still binds loopback only (default 127.0.0.1:18990, never
@@ -461,7 +480,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let control: Arc<ServeControl> = root.require::<ServeControl>(GATEWAY_SERVE)?;
             let stdin = tokio::io::BufReader::new(tokio::io::stdin());
             // 父进程关了 stdin（退出或崩了）就收尾：会话是逐条实时落盘的，不用额外保存。
-            control.run(stdin, tokio::io::stdout()).await?;
+            if args.stdio {
+                control.run_stdio(stdin, tokio::io::stdout()).await;
+            } else {
+                control.run(stdin, tokio::io::stdout()).await?;
+            }
         }
         Mode::Remote { bind } => {
             root.plugin(gateway_remote(bind), ())?.wait().await?;

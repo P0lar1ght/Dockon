@@ -10,7 +10,7 @@ use crate::agent::presets::{blocked_tool_message, AgentPresets, MINIMAL_PRESET_I
 use crate::agent::runtime::BoxFuture;
 use crate::agent::turn::TurnControl;
 use crate::host::approval;
-use crate::host::permissions::{Decision, Permissions};
+use crate::host::permissions::{Decision, Permissions, PromptCall};
 use crate::host::sandbox::Gate as SandboxGate;
 use crate::host::settings::PermissionMode;
 use crate::names::{
@@ -198,6 +198,9 @@ struct Entry {
     owner: Option<String>,
     /// 这颗工具自己定的权限键 / 摘要（[`Tools::register_with_permission`]）。
     permission: Option<PermissionFn>,
+    /// 只属于哪一页（页身份，[`Sessions::identity`]）：宿主开页时带来的 MCP 服务器
+    /// （[`Tools::register_mcp_on_page`]）。别的页当它不存在。
+    page: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -330,6 +333,21 @@ impl Tools {
         self.register_inner(spec, body, ExtraKind::Mcp)
     }
 
+    /// 同 [`Self::register_mcp`]，但只有页身份是 `page` 的那一页看得到、叫得动。
+    pub fn register_mcp_on_page(
+        &self,
+        spec: ToolSpec,
+        body: ToolBody,
+        page: String,
+    ) -> cordis::Result<Disposable> {
+        let name = spec.name.clone();
+        let d = self.register_inner(spec, body, ExtraKind::Mcp)?;
+        if let Some(entry) = self.extra.lock().unwrap().get_mut(&name) {
+            entry.page = Some(page);
+        }
+        Ok(d)
+    }
+
     fn register_inner(
         &self,
         spec: ToolSpec,
@@ -355,6 +373,7 @@ impl Tools {
                     kind,
                     owner: None,
                     permission: None,
+                    page: None,
                 },
             );
         }
@@ -477,14 +496,24 @@ impl Tools {
     /// 绕过允许名单的那两类（MCP、动态包）也有边界：预设的 `mcp_servers` 名单外的
     /// 服务、`plugins` 名单外的插件，它们的工具在这一页一律当不存在。MCP App 的界面
     /// 工具是动态包，但名字是 MCP 公名，按服务算。
-    fn outside_scope(&self, presets: &AgentPresets, name: &str) -> bool {
-        let owner = {
+    ///
+    /// 只属于另一页的（宿主给那一页带来的 MCP 服务器）也当不存在。
+    fn outside_scope(&self, exec: &Context, presets: &AgentPresets, name: &str) -> bool {
+        let (owner, page) = {
             let extra = self.extra.lock().unwrap();
             match extra.get(name) {
-                Some(e) if matches!(e.kind, ExtraKind::Mcp | ExtraKind::Dynamic) => e.owner.clone(),
+                Some(e) if matches!(e.kind, ExtraKind::Mcp | ExtraKind::Dynamic) => {
+                    (e.owner.clone(), e.page.clone())
+                }
                 _ => return false,
             }
         };
+        if let Some(page) = page {
+            let here = exec.get::<Sessions>(SESSIONS);
+            if here.as_deref().is_none_or(|s| s.identity() != page) {
+                return true;
+            }
+        }
         if let Some((server, _)) = crate::tools::mcp::split_mcp_public_name(name) {
             if !presets.allows_mcp_server(server) {
                 return true;
@@ -495,13 +524,14 @@ impl Tools {
 
     /// `search_tool` / `use_tool` stay on the sampler like Grok builtins.
     /// Overlay YAML that predates them must not hide the discovery surface.
-    /// `minimal` stays workspace-only.
+    /// `minimal` stays workspace-only; an explicit `tools: []` means no tools at all
+    /// (讲解员、宿主开的只说话的页), the discovery pair included.
     fn mcp_meta_visible(&self, exec: &Context, name: &str) -> bool {
         if !is_mcp_meta_tool(name) {
             return false;
         }
         match exec.get::<AgentPresets>(AGENT_PRESETS) {
-            Some(presets) => presets.current_id() != MINIMAL_PRESET_ID,
+            Some(presets) => presets.current_id() != MINIMAL_PRESET_ID && !presets.has_no_tools(),
             None => true,
         }
     }
@@ -523,7 +553,7 @@ impl Tools {
         let Some(presets) = exec.get::<AgentPresets>(AGENT_PRESETS) else {
             return false;
         };
-        if self.outside_scope(&presets, name) || presets.is_for_main_only(name) {
+        if self.outside_scope(exec, &presets, name) || presets.is_for_main_only(name) {
             return true;
         }
         !self.bypasses_allowlist(name)
@@ -589,7 +619,7 @@ impl Tools {
                     .into_iter()
                     // MCP / 动态包本来就绕过允许名单：常驻了就上表。按需本地工具仍要在名单里。
                     .filter(|s| {
-                        !self.outside_scope(&presets, &s.name)
+                        !self.outside_scope(exec, &presets, &s.name)
                             && (self.mcp_meta_visible(exec, &s.name)
                                 || presets.offers(&s.name)
                                 || (self.bypasses_allowlist(&s.name)
@@ -749,6 +779,7 @@ impl Tools {
                         let decision = ask_person(
                             exec,
                             &perms,
+                            &call.id,
                             pre.name(),
                             pre.arguments(),
                             &key,
@@ -764,9 +795,13 @@ impl Tools {
                 };
                 let refused = match decision {
                     Ok(Decision::Allowed) => None,
-                    Ok(Decision::Denied) => Some(format!(
-                        "{}（{reason}）",
-                        dock_base::types::PERMISSION_DENIED_TOOL_RESULT
+                    Ok(Decision::Denied) => Some(with_denial_note(
+                        exec,
+                        &call.id,
+                        format!(
+                            "{}（{reason}）",
+                            dock_base::types::PERMISSION_DENIED_TOOL_RESULT
+                        ),
                     )),
                     Ok(Decision::TimedOut(waited)) => {
                         Some(approval_timed_out(exec, &call.id, waited))
@@ -845,6 +880,7 @@ impl Tools {
                             let decision = ask_person(
                                 exec,
                                 &perms,
+                                &call.id,
                                 &call.name,
                                 &call.arguments,
                                 &call.name,
@@ -868,7 +904,11 @@ impl Tools {
                 };
                 let refused = match decision {
                     Ok(Decision::Allowed) => None,
-                    Ok(Decision::Denied) => Some(crate::tools::read_only::DENIED.to_string()),
+                    Ok(Decision::Denied) => Some(with_denial_note(
+                        exec,
+                        &call.id,
+                        crate::tools::read_only::DENIED.to_string(),
+                    )),
                     Ok(Decision::TimedOut(waited)) => {
                         Some(approval_timed_out(exec, &call.id, waited))
                     }
@@ -906,9 +946,11 @@ impl Tools {
                     report_denied(exec, &perms, &call.name, &call.arguments, &key, &decision);
                     let refused = match decision {
                         Ok(Decision::Allowed) => None,
-                        Ok(Decision::Denied) => {
-                            Some(dock_base::types::PERMISSION_DENIED_TOOL_RESULT.to_string())
-                        }
+                        Ok(Decision::Denied) => Some(with_denial_note(
+                            exec,
+                            &call.id,
+                            dock_base::types::PERMISSION_DENIED_TOOL_RESULT.to_string(),
+                        )),
                         Ok(Decision::TimedOut(waited)) => {
                             Some(approval_timed_out(exec, &call.id, waited))
                         }
@@ -1092,7 +1134,12 @@ async fn gate(
     // 同一个插件（挂的钩子、要联的网没变）照旧免问，改它的代码不用每次点。这条不过
     // `permission/request`：别的插件不该替用户决定装不装插件。
     if installs_plugin(&call.name, &call.arguments) && !perms.is_always(key) {
-        return Ok(perms.decide_strict(key, summary, agent).await);
+        let asked = PromptCall {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            arguments: call.arguments.clone(),
+        };
+        return Ok(perms.decide_call(key, summary, agent, asked, true).await);
     }
     if mode == PermissionMode::Allow || perms.is_never(key) {
         return Ok(perms.decide(key, summary, agent).await);
@@ -1110,6 +1157,7 @@ async fn gate(
                 return ask_person(
                     exec,
                     perms,
+                    &call.id,
                     &call.name,
                     &call.arguments,
                     key,
@@ -1126,6 +1174,7 @@ async fn gate(
         return ask_person(
             exec,
             perms,
+            &call.id,
             &call.name,
             &call.arguments,
             key,
@@ -1147,6 +1196,7 @@ async fn gate(
             ask_person(
                 exec,
                 perms,
+                &call.id,
                 &call.name,
                 &call.arguments,
                 key,
@@ -1159,12 +1209,25 @@ async fn gate(
     }
 }
 
+/// 拒绝的结果后面接上这个人拒绝时说的话（[`Permissions::take_note`]）：模型当轮就知道
+/// 该改成怎么做。开头不变，客户端照样认成「被拒绝」。
+fn with_denial_note(exec: &Context, call_id: &str, refused: String) -> String {
+    match exec
+        .get::<Permissions>(PERMISSIONS)
+        .and_then(|perms| perms.take_note(call_id))
+    {
+        Some(note) => format!("{refused}。用户拒绝时说：{note}"),
+        None => refused,
+    }
+}
+
 /// 权限门要问人了：先过 `permission/request`（插件替用户拒、或在审批框里补一句），再问。
 /// 插件拒了回 `Err(理由)`，不弹框。`strict` = 自动批准、「始终允许」都不算数的那种问法。
 #[allow(clippy::too_many_arguments)]
 async fn ask_person(
     exec: &Context,
     perms: &Permissions,
+    call_id: &str,
     name: &str,
     arguments: &str,
     key: &str,
@@ -1200,11 +1263,12 @@ async fn ask_person(
         return Err(reason.to_string());
     }
     let summary = ask.shown_summary();
-    Ok(if strict {
-        perms.decide_strict(key, &summary, agent).await
-    } else {
-        perms.decide(key, &summary, agent).await
-    })
+    let call = PromptCall {
+        id: call_id.to_string(),
+        name: name.to_string(),
+        arguments: arguments.to_string(),
+    };
+    Ok(perms.decide_call(key, &summary, agent, call, strict).await)
 }
 
 /// 权限门拒了（用户点了拒绝、「始终拒绝」、等审批超时、插件替用户拒）：报
