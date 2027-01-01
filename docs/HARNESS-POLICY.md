@@ -78,7 +78,7 @@ let s = host.view("session");    // #{ identity, main, cwd, root, preset, model,
 | 视图 | 给谁用 |
 |---|---|
 | `session`、`todos`、`goal` | 任何插件看状态 |
-| `preset` | `system-prompt`：人设、协作方式、`replace_prompt` |
+| `preset` | `system-prompt`：人设、协作方式、`replace_prompt`；`host`：开页宿主交来的设置 `{ replace, tools }`（dock.1 hostSetup），没有是 `null` |
 | `instructions`、`memory`、`chat` | 同名的部分：渲染好的正文 + 认副本的标记（规约还给各层原文） |
 | `environment` | `environment`：工作目录、在不在 git 仓库里、系统、shell、今天的日期 |
 | `skills`、`workflows` | `listings`：目录、能不能用、撤回那句；目录冻结之后才可用的条目（`added`） |
@@ -157,9 +157,9 @@ Rust 写的 handler 用的也是同一组类型（`ContextItem`、`PromptAssembl
 | 部分（开关的 key） | 钩子 | 做什么 | 条目 / 段 / 票 |
 |---|---|---|---|
 | `system-prompt` | `system-prompt/assemble` | 基座正文（写在脚本里）+ 预设人设 + 协作方式；`replace_prompt` 整份替换 | `base`、`persona` 20、`collab` 22、`persona-replace` |
-| `instructions` | `agent/step-start` | `AGENTS.md` / `USER.md` 进对话 | `instructions` 前导 5 changed |
+| `instructions` | `agent/step-start` | `AGENTS.md` / `USER.md` 进对话；宿主整份替换了提示（视图 `preset.host.replace`）时不发 | `instructions` 前导 5 changed |
 | `memory` | `system-prompt/assemble`、`agent/step-start` | 怎么读写记忆（固定，视图的 `rules`）进系统提示，`replace_prompt` 的预设也带；各范围的目录和 `MEMORY.md` 索引进对话；之后只发变了的条目（从历史还原模型眼里的索引来比） | 段 `memory` 10；`memory` 前导 7 changed（完整的一份）+ 尾部 every（增量） |
-| `environment` | `agent/step-start` | 在哪个目录、什么系统、今天几号。每个会话、每棵工作树都不一样，所以排在用户的话后面，前面相同的背景才共用得了前缀缓存 | `environment`、`environment.date` 尾部 6 changed |
+| `environment` | `agent/step-start` | 在哪个目录、什么系统、今天几号。每个会话、每棵工作树都不一样，所以排在用户的话后面，前面相同的背景才共用得了前缀缓存宿主整份替换了提示时不发。 | `environment`、`environment.date` 尾部 6 changed |
 | `listings` | `agent/step-start` | 技能 / 工作流目录，叫不动时撤回；目录冻结之后才可用的（中途发现、按 `paths` 激活）另发增量，只发历史里还没列过的 | `skills.listing` 11、`workflows.listing` 12（changed / replace）；`skills.added` 11、`workflows.added` 12（尾部 every） |
 | `roster` | `system-prompt/assemble`、`agent/step-start` | agent 的文件怎么建、怎么挑模型（固定，视图的 `rules`）进系统提示；子代理名册、同组成员进对话 | 段 `agents` 12；`subagents.roster` 前导 13、`subagents.team` 尾部 13 |
 | `mcp` | `agent/step-start` | 主会话的 MCP 工具清单；之后只发增减（从历史还原模型眼里的清单来比）：新连上的列全部工具、工具增删只列那几颗、不在了的标 `(unavailable)`，全部断开也说；增量不比完整的一份短就换一份完整的 | `mcp.catalog` 前导 15 every（第一份完整的）+ 尾部 every（增量 / 换一份完整的） |

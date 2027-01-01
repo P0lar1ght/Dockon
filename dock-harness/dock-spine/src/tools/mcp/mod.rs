@@ -335,6 +335,8 @@ struct Slot {
     /// 宿主开页时带来的（[`Mcp::add_page_servers`]）：只属于这一页（页身份），不在配置文件里，
     /// 重载不碰它，页关了就断开。配置里的是 `None`。
     page: Option<String>,
+    /// 这一页开页时要的名字（`page` 那台可能因重名改成了 `名字-2`）：同一页再给同名的认它，换掉旧的。
+    page_name: Option<String>,
 }
 
 struct Inner {
@@ -604,6 +606,7 @@ impl Mcp {
                     profile: protocol::ServerProfile::default(),
                     attempt: 0,
                     page: None,
+                    page_name: None,
                 });
                 report.added.push(server.name.clone());
                 if server.enabled {
@@ -662,11 +665,9 @@ impl Mcp {
             for mut server in servers {
                 let asked = server.name.clone();
                 // 同一页再给一次同名的：换成新的配置，不另起一台。
-                if let Some(at) = inner
-                    .slots
-                    .iter()
-                    .position(|s| s.page.as_deref() == Some(page) && s.config.name == asked)
-                {
+                if let Some(at) = inner.slots.iter().position(|s| {
+                    s.page.as_deref() == Some(page) && s.page_name.as_deref() == Some(&asked)
+                }) {
                     let slot = &mut inner.slots[at];
                     drop_registered(slot);
                     stop_slot(slot);
@@ -694,6 +695,7 @@ impl Mcp {
                     profile: protocol::ServerProfile::default(),
                     attempt: 0,
                     page: Some(page.to_string()),
+                    page_name: Some(asked.clone()),
                 });
                 planned.push((asked, server));
             }
@@ -1178,6 +1180,7 @@ pub fn mcp_client() -> Plugin {
                         profile: protocol::ServerProfile::default(),
                         attempt: 0,
                         page: None,
+                        page_name: None,
                     });
                 }
             }
@@ -1770,6 +1773,7 @@ startup_timeout_sec = 1
             profile: protocol::ServerProfile::default(),
             attempt: 0,
             page: None,
+            page_name: None,
         });
 
         let err = mcp.authenticate("login-rejected").await.unwrap_err();

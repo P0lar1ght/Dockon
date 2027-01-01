@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use dock_cli::{cron_driver, session_actor, tab_mount, tab_mount_headless};
 use dock_gateway::{
-    devices, gateway, gateway_remote, gateway_serve, ServeConfig, ServeControl, GATEWAY_SERVE,
+    devices, gateway, gateway_remote, gateway_serve, gateway_stdio, ServeConfig, ServeControl,
+    GATEWAY_SERVE,
 };
 use dock_plugins::install_app;
 use dock_spine::{
@@ -471,9 +472,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Mode::Serve(args) => {
             // 无头：不挂 TUI。分页服务照挂（不带视图），网关按线程开页；
             // 网关挂载即监听，stdout 只写控制行。
-            root.plugin(gateway_serve(args.bind), args.config)?
-                .wait()
-                .await?;
+            // `--stdio` 的连接走管道，不绑端口。
+            let mount = if args.stdio {
+                gateway_stdio()
+            } else {
+                gateway_serve(args.bind)
+            };
+            root.plugin(mount, args.config)?.wait().await?;
             mount_gateway_features(&root).await?;
             root.plugin(cron_driver(), ())?.wait().await?;
             root.plugin(tabs(), tab_mount_headless())?.wait().await?;

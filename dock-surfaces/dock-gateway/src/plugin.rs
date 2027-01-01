@@ -30,13 +30,22 @@ pub fn gateway_bind(bind_addr: impl Into<String>) -> Plugin {
 /// （[`ServeControl`]），由组合根拿它跑 stdin / stdout 控制通道。仍只绑回环。
 /// `"gateway"`（`GatewayRef`）照常 provide，别的插件看到的是同一个网关。
 pub fn gateway_serve(bind_addr: impl Into<String>) -> Plugin {
-    let bind_addr = bind_addr.into();
+    serve_mount(bind_addr.into(), true)
+}
+
+/// 管道网关（`dock serve --stdio`）：连接走 stdin / stdout（[`ServeControl::run_stdio`]），
+/// 不绑端口（沙箱里、端口冲突时不会白白失败）。别的同 [`gateway_serve`]。
+pub fn gateway_stdio() -> Plugin {
+    serve_mount(DEFAULT_BIND.into(), false)
+}
+
+fn serve_mount(bind_addr: String, listen: bool) -> Plugin {
     plugin("gateway", inject(), move |ctx, config: &ServeConfig| {
         // 配置错了在启动时就报，别等父进程拿着一张签不出来的 ticket 干等。
         normalize_application(&config.application)
             .map_err(|e| cordis::Error::message(e.to_string()))?;
         require_origin(&config.origin).map_err(|e| cordis::Error::message(e.to_string()))?;
-        let (handle, provided) = mount_handle(ctx, &bind_addr, true)?;
+        let (handle, provided) = mount_handle(ctx, &bind_addr, listen)?;
         let control = ServeControl::new(handle.clone(), config.clone(), handle.listen_addr());
         let serve = ctx.provide(GATEWAY_SERVE, control)?;
         ctx.effect("gateway-serve", move |scope| {

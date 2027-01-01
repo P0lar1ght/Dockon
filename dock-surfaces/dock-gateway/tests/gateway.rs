@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use cordis::Context;
 use dock_gateway::{
-    devices, gateway_bind, gateway_idle, gateway_remote, gateway_serve, ServeConfig, ServeControl,
-    GATEWAY, GATEWAY_SERVE, PROTOCOL_VERSION,
+    devices, gateway_bind, gateway_idle, gateway_remote, gateway_serve, gateway_stdio, ServeConfig,
+    ServeControl, GATEWAY, GATEWAY_SERVE, PROTOCOL_VERSION,
 };
 use dock_spine::{
     agent_loop, agent_presets, compact, install_fakes, install_without_llm, mcp_client,
@@ -2667,7 +2667,7 @@ async fn serve_stdio_is_a_trusted_dock1_connection() {
 
     let root = harness_root().await;
     root.plugin(
-        gateway_serve("127.0.0.1:0"),
+        gateway_stdio(),
         ServeConfig {
             application: "apellea".into(),
             origin: "stdio://local".into(),
@@ -2681,6 +2681,14 @@ async fn serve_stdio_is_a_trusted_dock1_connection() {
         root.plugin(feature, ()).unwrap().wait().await.unwrap();
     }
     let control = (*root.require::<ServeControl>(GATEWAY_SERVE).unwrap()).clone();
+    // 连接走管道：不绑端口。
+    assert!(
+        !root
+            .require::<dock_spine::GatewayRef>(GATEWAY)
+            .unwrap()
+            .is_listening(),
+        "--stdio 不该监听"
+    );
     let (mut to_dock, dock_in) = tokio::io::duplex(64 * 1024);
     let (dock_out, from_dock) = tokio::io::duplex(1024 * 1024);
     let task =
@@ -5506,6 +5514,28 @@ async fn turn_start_takes_inline_images_and_resources() {
     );
     assert!(said.contains("https://example.com/spec"), "{said}");
 
+    // 按路径给了个大文件：只读到上限多一点就停，回「太大」。
+    let big = dir.join("big.png");
+    std::fs::write(&big, vec![0u8; 3 * 1024 * 1024]).unwrap();
+    let too_big = gui
+        .call(
+            "turn/start",
+            json!({ "threadId": id, "message": "x", "imageInputs": [{ "path": big.display().to_string() }] }),
+        )
+        .await;
+    assert_eq!(
+        too_big["error"]["details"]["code"], "image_input_too_large",
+        "{too_big}"
+    );
+    // `resources: null` 和不给一样。
+    let said = one_turn_with(
+        &mut gui,
+        &id,
+        json!({ "message": "没有附件", "resources": null }),
+    )
+    .await;
+    assert!(said.contains("USER<<没有附件>>"), "{said}");
+
     // 写错了回错、不开这一轮。
     for (params, why) in [
         (
@@ -5810,6 +5840,17 @@ async fn thread_start_attaches_the_hosts_mcp_servers_to_that_page_only() {
         "同名的改名：{b}"
     );
     let b = thread_id(&b);
+    // 同一页再给一次同名的：换掉它自己那台（还是 host-2），不另起 host-3。
+    let again = rpc
+        .call(
+            "thread/open",
+            json!({ "threadId": b, "mcpServers": server }),
+        )
+        .await;
+    assert_eq!(
+        again["result"]["mcpServers"][0]["server"], "host-2",
+        "{again}"
+    );
     let plain = thread_id(&rpc.call("thread/start", json!({ "cwd": cwd })).await);
 
     let tools_of = |said: &str| said.split("TOOLS<<").nth(1).unwrap_or("").to_string();
@@ -5833,6 +5874,7 @@ async fn thread_start_attaches_the_hosts_mcp_servers_to_that_page_only() {
         .collect();
     assert!(!names.contains(&"host"), "页关了服务器要断开：{names:?}");
     assert!(names.contains(&"host-2"), "{names:?}");
+    assert!(!names.contains(&"host-3"), "{names:?}");
     let on_b = tools_of(&one_turn(&mut rpc, &b, "三").await);
     assert!(on_b.contains("mcp_host-2__ping"), "{on_b}");
 

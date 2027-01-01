@@ -308,8 +308,7 @@ fn inline_image(item: &Value) -> Result<Option<UserImage>, RpcError> {
             .decode(b64.as_bytes())
             .map_err(|_| RpcError::invalid_params("imageInputs.dataBase64 不是合法的 base64"))?
     } else if let Some(path) = item.get("path").and_then(Value::as_str) {
-        std::fs::read(path)
-            .map_err(|e| RpcError::invalid_params(format!("读不了图片 {path}：{e}")))?
+        read_capped(path)?
     } else {
         return Ok(None);
     };
@@ -337,13 +336,26 @@ fn inline_image(item: &Value) -> Result<Option<UserImage>, RpcError> {
     }))
 }
 
+/// 按路径读图：最多读到上限多一个字节就停，传错成大文件也不会整个读进内存。
+fn read_capped(path: &str) -> Result<Vec<u8>, RpcError> {
+    use std::io::Read;
+    let file = std::fs::File::open(path)
+        .map_err(|e| RpcError::invalid_params(format!("读不了图片 {path}：{e}")))?;
+    let mut data = Vec::new();
+    file.take(crate::image_store::MAX_BYTES as u64 + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| RpcError::invalid_params(format!("读不了图片 {path}：{e}")))?;
+    Ok(data)
+}
+
 /// 单条上下文资源的正文上限（字符）：超出的截掉，注明截了。
 const RESOURCE_TEXT_MAX: usize = 200_000;
 
 /// `resources: [{ uri, text?, mimeType? }]`：随消息一起给的上下文。带正文的接在消息后面，
 /// 用 `<context uri="…">` 框起来；只给 `uri` 的是链接，列在一行里，要看让模型自己去读。
 fn with_resources(mut message: String, params: &Value) -> Result<String, RpcError> {
-    let Some(list) = params.get("resources") else {
+    // 不给和给 `null` 一样（同 `thread/start` 的 `mcpServers`）。
+    let Some(list) = params.get("resources").filter(|v| !v.is_null()) else {
         return Ok(message);
     };
     let list = list

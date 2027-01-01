@@ -359,6 +359,9 @@ struct Inner {
     /// 宿主开页时给的改法（[`AgentPresets::set_host`]）。重读盘会换掉整张表，所以单独存着，
     /// 每次读完再叠到当前预设上。
     host: Option<HostOverride>,
+    /// 不从盘上重读的那种（`persist: false`）：第一次叠宿主设置之前当前预设的原样，再叠时从它起步，
+    /// 规则不会接两遍。从盘上读的用不着（`resync` 重读一份干净的）。
+    host_base: Option<AgentPreset>,
 }
 
 /// 宿主开页时对这一页预设的改法：网关 `thread/start` / `thread/open` 的 `instructions`、
@@ -480,6 +483,7 @@ impl AgentPresets {
                 presets,
                 persist: false,
                 host: None,
+                host_base: None,
             })),
             order,
             depth: 0,
@@ -614,9 +618,24 @@ impl AgentPresets {
     /// `thread/open`）。只在内存里，不写盘、不改 `roster.yml`，别的页看不到；重读盘之后照样
     /// 叠着，续上这个会话时宿主再给一次。回叠完的当前预设。
     pub fn set_host(&self, host: HostOverride) -> AgentPreset {
-        self.inner.lock().unwrap().host = Some(host);
-        // 从盘上重读一份干净的再叠：同一页再给一次不会把规则接两遍。
-        self.resync();
+        let mut inner = self.inner.lock().unwrap();
+        inner.host = Some(host);
+        if inner.persist {
+            drop(inner);
+            // 从盘上重读一份干净的再叠：同一页再给一次不会把规则接两遍。
+            self.resync();
+        } else {
+            // 不重读盘的：从第一次叠之前的原样起步再叠。
+            let id = inner.current.clone();
+            if inner.host_base.is_none() {
+                inner.host_base = inner.presets.get(&id).cloned();
+            }
+            if let Some(base) = inner.host_base.clone() {
+                inner.presets.insert(id, base);
+            }
+            apply_host(&mut inner);
+            drop(inner);
+        }
         self.current()
     }
 
@@ -1143,6 +1162,7 @@ impl AgentPresets {
     /// `host.view("preset")`：当前预设对系统提示的贡献（docs/HARNESS-POLICY.md 第 4 节）。
     /// `persona` 是要放进系统提示的那份：不替换时是 `<persona>…</persona>` 段，
     /// `replace_prompt` 时是替换整份系统提示的正文；没有人设是 `null`。`collab` 是协作方式段。
+    /// `host` 是开页的宿主交过来的设置（[`Self::set_host`]）：`{ replace, tools }`，没有是 `null`。
     pub fn view(&self) -> serde_json::Value {
         let mut merged = String::new();
         self.merge_persona(&mut merged);
@@ -1159,6 +1179,14 @@ impl AgentPresets {
             "replace_prompt": replace,
             "persona": (!persona.trim().is_empty()).then_some(persona),
             "collab": self.collab_section(),
+            "host": self.inner.lock().unwrap().host.as_ref().map(|h| serde_json::json!({
+                "replace": h.replace,
+                "tools": match h.tools {
+                    HostTools::All => "all",
+                    HostTools::Read => "read",
+                    HostTools::None => "none",
+                },
+            })),
         })
     }
 
@@ -2471,6 +2499,7 @@ fn load_inner(user_dir: PathBuf, project_dir: Option<PathBuf>) -> Inner {
         presets,
         persist: true,
         host: None,
+        host_base: None,
     };
     if migrated {
         let _ = persist_roster(&inner);
@@ -4465,6 +4494,29 @@ mod tests {
         assert!(presets.apply("leaky").is_err());
         presets.delete("leaky").unwrap();
         assert!(presets.get("leaky").is_none());
+    }
+
+    #[test]
+    fn set_host_applies_once_on_an_in_memory_copy() {
+        let mut preset = AgentPreset::new("overlay".to_string());
+        preset.persona = "原来的人设".into();
+        let presets = AgentPresets::overlay(preset);
+        let host = || HostOverride {
+            instructions: Some("宿主的规矩".into()),
+            replace: false,
+            tools: HostTools::Read,
+            resident: Vec::new(),
+        };
+        presets.set_host(host());
+        let got = presets.set_host(host());
+        assert!(got.read_only, "不重读盘的也要叠上：{got:?}");
+        assert_eq!(
+            got.persona.matches("宿主的规矩").count(),
+            1,
+            "{}",
+            got.persona
+        );
+        assert!(got.persona.starts_with("原来的人设"), "{}", got.persona);
     }
 
     #[test]
