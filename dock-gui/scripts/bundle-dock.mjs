@@ -79,7 +79,12 @@ copyFileSync(join(icons, "Assets.car"), join(gui, "src-tauri", "binaries", "Asse
 // ---- 自动升级的签名 ----
 // debug 自测包不出更新包；release 没私钥也只打 App / dmg（说一声）。
 const buildEnv = { ...process.env };
-let updater = !debug;
+const version = JSON.parse(readFileSync(join(gui, "src-tauri", "tauri.conf.json"), "utf8")).version;
+const tag = `v${version}`;
+// 预发布（带 `-`）不出更新包：latest.json 一传上去，装了正式版的 App 就会被升成 rc。
+const prerelease = version.includes("-");
+if (prerelease && !debug) console.log(`${tag} 是预发布：不出自动升级的包和 latest.json。`);
+let updater = !debug && !prerelease;
 if (updater && !buildEnv.TAURI_SIGNING_PRIVATE_KEY) {
   const keyPath = process.env.DOCK_UPDATER_KEY ?? join(homedir(), ".tauri", "dock-updater.key");
   if (existsSync(keyPath)) {
@@ -95,8 +100,6 @@ if (!updater) tauriArgs.push("--config", JSON.stringify({ bundle: { createUpdate
 run("npx", [...tauriArgs, ...args], gui, buildEnv);
 
 const bundleDir = join(gui, "src-tauri", "target", ...(targetIdx >= 0 ? [target] : []), debug ? "debug" : "release", "bundle");
-const version = JSON.parse(readFileSync(join(gui, "src-tauri", "tauri.conf.json"), "utf8")).version;
-const tag = `v${version}`;
 const updaterFiles = updater ? writeUpdaterManifest() : [];
 
 // ---- dmg 补文件 ----

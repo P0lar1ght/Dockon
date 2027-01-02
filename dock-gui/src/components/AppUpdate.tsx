@@ -2,11 +2,12 @@
 // - 侧栏左下的「更新」小药丸：新版下好了才出现，点了重启装上；有会话在跑先要再点一次确认。
 // - 设置 → 关于里的「App 更新」一行：当前状态 + 「检查更新」。
 // - 空闲提示（IdleUpdatePrompt，只挂在主窗口）：新版下好后没会话在跑、10 分钟没人动，弹「退出并安装」。
+//   按钮不带默认焦点：正在打字时弹出来，一个回车不该把 App 关掉。
 
 import { useEffect, useRef, useState } from "react";
 import { ArrowUpCircle, LoaderCircle } from "lucide-react";
 import { checkAppUpdate, quitToUpdate, restartToUpdate, useAppUpdate, type AppUpdateStatus } from "../dock/appUpdate";
-import { shouldPromptIdle, SNOOZE_MS } from "../dock/idleUpdate";
+import { IdleTracker } from "../dock/idleUpdate";
 import { useGateways } from "../dock/store";
 import { Modal } from "./settings/ui";
 
@@ -123,29 +124,29 @@ export function IdleUpdatePrompt() {
   const status = useAppUpdate();
   const busy = useLocalBusy();
   const ready = status.state === "ready";
-  const lastInput = useRef(Date.now());
-  const [snoozedUntil, setSnoozedUntil] = useState(0);
+  const tracker = useRef<IdleTracker | null>(null);
+  tracker.current ??= new IdleTracker(Date.now());
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!ready) return;
-    const touch = () => {
-      lastInput.current = Date.now();
-    };
+    const touch = () => tracker.current!.input(Date.now());
     INPUT_EVENTS.forEach((e) => window.addEventListener(e, touch, { passive: true, capture: true }));
     return () => INPUT_EVENTS.forEach((e) => window.removeEventListener(e, touch, { capture: true }));
   }, [ready]);
 
   useEffect(() => {
-    if (!ready || open) return;
+    if (open) return;
+    // ready 刚变真的那一刻也要过一遍：tracker 从这时起算空闲。
     const tick = () => {
-      if (shouldPromptIdle({ now: Date.now(), lastInput: lastInput.current, ready, busy, snoozedUntil })) setOpen(true);
+      if (tracker.current!.shouldPrompt(Date.now(), ready, busy)) setOpen(true);
     };
     tick();
+    if (!ready) return;
     const t = setInterval(tick, IDLE_POLL_MS);
     return () => clearInterval(t);
-  }, [ready, busy, snoozedUntil, open]);
+  }, [ready, busy, open]);
 
   // 开着的时候又有会话跑起来了（定时任务、远端派的活）：就不算空闲了，收起来。
   useEffect(() => {
@@ -156,8 +157,7 @@ export function IdleUpdatePrompt() {
   const later = () => {
     setOpen(false);
     setError(null);
-    lastInput.current = Date.now();
-    setSnoozedUntil(Date.now() + SNOOZE_MS);
+    tracker.current!.snooze(Date.now());
   };
   return (
     <Modal onClose={later} width={380}>
@@ -179,7 +179,6 @@ export function IdleUpdatePrompt() {
         </button>
         <button
           type="button"
-          autoFocus
           onClick={() => quitToUpdate().catch((e) => setError(String(e)))}
           className="motion-colors rounded-lg bg-accent px-3 py-1.5 text-[13px] font-medium text-white hover:opacity-90"
         >

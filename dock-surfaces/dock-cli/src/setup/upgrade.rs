@@ -248,11 +248,25 @@ fn releases_list_body() -> Result<String, UpgradeError> {
     ))
 }
 
+/// curl 的兜底：连不上、或下着下着卡住（一分钟一个字节都没来）就放弃。后台自动升级拿着
+/// `update.lock` 在跑，网络挂死不能一直占着锁和线程；慢但在动的下载不掐。
+const CURL_LIMITS: [&str; 6] = [
+    "--connect-timeout",
+    "20",
+    "--speed-limit",
+    "1",
+    "--speed-time",
+    "60",
+];
+
 fn http_get(url: &str) -> Result<String, UpgradeError> {
     // 与 install.sh 一致：走 curl，不给 dock-cli 再挂一套 HTTP 客户端。
     let output = Command::new("curl")
+        .args(["-fsSL"])
+        .args(CURL_LIMITS)
+        // 只是一小段 JSON：一分钟还没拿到就算失败。
+        .args(["--max-time", "60"])
         .args([
-            "-fsSL",
             "-H",
             "Accept: application/vnd.github+json",
             "-H",
@@ -420,7 +434,9 @@ fn download(url: &str, dest: &Path) -> Result<(), UpgradeError> {
     }
     // 收下 curl 的输出，不直接继承：后台自动升级时终端正被 TUI 占着，一行报错就会把画面弄花。
     let output = Command::new("curl")
-        .args(["-fsSL", url, "-o"])
+        .args(["-fsSL"])
+        .args(CURL_LIMITS)
+        .args([url, "-o"])
         .arg(dest)
         .output()
         .map_err(|e| UpgradeError::Message(format!("需要 curl：{e}")))?;

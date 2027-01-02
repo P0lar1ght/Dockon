@@ -171,10 +171,27 @@ fn disabled_reason() -> Option<String> {
     if cfg!(debug_assertions) {
         return Some("开发构建不自动升级".into());
     }
-    let off = std::env::var("DOCK_DISABLE_AUTOUPDATE")
-        .map(|v| !matches!(v.trim(), "" | "0" | "false"))
-        .unwrap_or(false);
+    let off = std::env::var("DOCK_DISABLE_AUTOUPDATE").is_ok_and(|v| env_on(&v));
     off.then(|| "DOCK_DISABLE_AUTOUPDATE 关掉了自动升级".into())
+}
+
+/// 环境变量算不算「开」：和 dock-cli 一样，空、`0`、`false`（不分大小写）算关。
+fn env_on(v: &str) -> bool {
+    let v = v.trim();
+    !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false")
+}
+
+fn ready_status(update: &Update) -> UpdateStatus {
+    UpdateStatus::Ready {
+        version: update.version.clone(),
+        notes: update.body.clone().filter(|b| !b.trim().is_empty()),
+    }
+}
+
+/// 查失败之后显示什么。已经备好一版（盘上的包还在、退出照样装）就还是「下好了」：
+/// 不能让一次断网把「重启更新」和空闲提示收掉，等到下一轮查成功才回来。
+fn status_after_failure(staged: Option<UpdateStatus>, message: String) -> UpdateStatus {
+    staged.unwrap_or(UpdateStatus::Failed { message })
 }
 
 impl AppUpdater {
@@ -209,7 +226,10 @@ impl AppUpdater {
         }
         match app.path().app_cache_dir() {
             Ok(cache) => self.inner.lock().unwrap().stage = Some(Stage::new(cache.join("updates"))),
-            Err(e) => eprintln!("dock-gui: 找不到缓存目录，自动升级不跑：{e}"),
+            Err(e) => {
+                eprintln!("dock-gui: 找不到缓存目录，自动升级不跑：{e}");
+                return;
+            }
         }
         self.restore(&app);
         let this = self.clone();
@@ -258,9 +278,16 @@ impl AppUpdater {
             inner.busy = true;
         }
         let result = self.check_inner(app).await;
-        self.inner.lock().unwrap().busy = false;
+        let staged = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.busy = false;
+            inner.staged.as_ref().map(|s| ready_status(&s.update))
+        };
         if let Err(message) = result {
-            self.set(app, UpdateStatus::Failed { message });
+            if staged.is_some() {
+                eprintln!("dock-gui: {message}（已下好的新版还在，照样能装）");
+            }
+            self.set(app, status_after_failure(staged, message));
         }
     }
 
@@ -271,7 +298,10 @@ impl AppUpdater {
             (staged, inner.stage.clone())
         };
         let stage = stage.ok_or("找不到缓存目录，没处放下载的新版")?;
-        self.set(app, UpdateStatus::Checking);
+        // 已经备好一版时不闪「检查中」：侧栏的「重启更新」一直留着。
+        if staged.is_none() {
+            self.set(app, UpdateStatus::Checking);
+        }
         let updater = app.updater().map_err(|e| format!("更新器没配好：{e}"))?;
         let update = updater
             .check()
@@ -336,13 +366,7 @@ impl AppUpdater {
     }
 
     fn set_ready<R: Runtime>(&self, app: &AppHandle<R>, update: &Update) {
-        self.set(
-            app,
-            UpdateStatus::Ready {
-                version: update.version.clone(),
-                notes: update.body.clone().filter(|b| !b.trim().is_empty()),
-            },
-        );
+        self.set(app, ready_status(update));
     }
 
     /// 有备好的就装（`RunEvent::Exit` 里调：这时 Dock 进程已经收掉了）。装完不管成败都清掉：
@@ -441,6 +465,34 @@ mod tests {
             AppUpdater::default().status(),
             UpdateStatus::Disabled { .. }
         ));
+    }
+
+    #[test]
+    fn a_failed_check_keeps_the_staged_update_ready() {
+        let ready = UpdateStatus::Ready {
+            version: "0.4.2".into(),
+            notes: None,
+        };
+        assert_eq!(
+            status_after_failure(Some(ready.clone()), "检查更新失败：离线".into()),
+            ready
+        );
+        assert_eq!(
+            status_after_failure(None, "检查更新失败：离线".into()),
+            UpdateStatus::Failed {
+                message: "检查更新失败：离线".into()
+            }
+        );
+    }
+
+    #[test]
+    fn disable_switch_reads_like_the_cli() {
+        for off in ["", " ", "0", "false", "FALSE", "False"] {
+            assert!(!env_on(off), "{off:?}");
+        }
+        for on in ["1", "true", "yes"] {
+            assert!(env_on(on), "{on:?}");
+        }
     }
 
     #[test]
