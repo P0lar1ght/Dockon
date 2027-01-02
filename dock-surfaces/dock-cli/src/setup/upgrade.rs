@@ -614,7 +614,7 @@ fn warn_if_not_running_binary(installed: &Path) {
     };
     if current != installed {
         eprintln!(
-            "注意：当前运行的是 {}，新版装到了 {}。用 DOCK_INSTALL_DIR 指向前者所在目录，或调整 PATH 让后者先命中。",
+            "注意：当前运行的是 {}，这次换的是 {}。用 DOCK_INSTALL_DIR 指向前者所在目录，或调整 PATH 让后者先命中。",
             current.display(),
             installed.display()
         );
