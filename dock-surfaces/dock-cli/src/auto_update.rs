@@ -2,7 +2,7 @@
 //!
 //! 做法对齐 Claude Code 的原生安装：后台查到新版就下载、校验、原子替换
 //! `~/.local/bin/dock`（与 `dock upgrade` 同一条路径），正在跑的进程拿的还是旧文件，
-//! **下次启动生效**；底栏挂一个状态项说「新版 vX · 重启生效」。
+//! **下次启动生效**；底栏挂一个状态项说「vX 待重启」。
 //!
 //! - 多久查一次：[`CHECK_EVERY`]；结果缓存在 `$DOCK_HOME/update.json`，同一台机器上
 //!   多个 dock 进程共用，没到点不上网（和 Codex 的 `version.json` 一样）。
@@ -83,7 +83,7 @@ impl UpdateNotice {
                 tooltip: Some(format!(
                     "已在后台装好 dock v{version}（当前 v{current}），重启 dock 生效"
                 )),
-                ..StatusItem::new(UPDATE_STATUS_ID, format!("新版 v{version} · 重启生效"))
+                ..StatusItem::new(UPDATE_STATUS_ID, format!("v{version} 待重启"))
             },
             Self::Available { version, error } => {
                 let mut tip =
@@ -419,6 +419,30 @@ mod tests {
         }
     }
 
+    /// 终端底栏每个状态项最多 20 列（dock-tui `status_items::MAX_ITEM`），超了被截成「重启…」。
+    #[test]
+    fn status_text_fits_the_terminal_status_bar() {
+        let width = |s: &str| {
+            s.chars()
+                .map(|c| if c > '\u{2e80}' { 2 } else { 1 })
+                .sum::<usize>()
+        };
+        for version in ["0.4.2", "0.10.12", "1.2.3-rc.1"] {
+            for notice in [
+                UpdateNotice::Installed {
+                    version: version.into(),
+                },
+                UpdateNotice::Available {
+                    version: version.into(),
+                    error: None,
+                },
+            ] {
+                let text = notice.item().text;
+                assert!(width(&text) <= 20, "{text} 占 {} 列", width(&text));
+            }
+        }
+    }
+
     #[test]
     fn installs_a_newer_release_and_says_restart() {
         let rig = rig("0.4.0");
@@ -581,7 +605,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         let item = found.expect("装好后底栏应有更新提示");
-        assert_eq!(item.text, "新版 v0.4.1 · 重启生效");
+        assert_eq!(item.text, "v0.4.1 待重启");
         assert_eq!(item.tone, Tone::Success);
         fiber.dispose().await.unwrap();
         assert!(items.list().iter().all(|i| i.id != UPDATE_STATUS_ID));

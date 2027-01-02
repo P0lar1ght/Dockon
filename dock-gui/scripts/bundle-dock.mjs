@@ -95,11 +95,13 @@ if (updater && !buildEnv.TAURI_SIGNING_PRIVATE_KEY) {
     updater = false;
   }
 }
+const bundleDir = join(gui, "src-tauri", "target", ...(targetIdx >= 0 ? [target] : []), debug ? "debug" : "release", "bundle");
+// 上一次打的 dmg 会一直留在 bundle/dmg：这次没打 dmg（--bundles app）或打失败时，下面的补文件、上传会拿到旧版本的包。
+rmSync(join(bundleDir, "dmg"), { recursive: true, force: true });
 const tauriArgs = ["tauri", "build", "--config", "src-tauri/tauri.bundle.conf.json"];
 if (!updater) tauriArgs.push("--config", JSON.stringify({ bundle: { createUpdaterArtifacts: false } }));
 run("npx", [...tauriArgs, ...args], gui, buildEnv);
 
-const bundleDir = join(gui, "src-tauri", "target", ...(targetIdx >= 0 ? [target] : []), debug ? "debug" : "release", "bundle");
 const updaterFiles = updater ? writeUpdaterManifest() : [];
 
 // ---- dmg 补文件 ----
@@ -110,7 +112,10 @@ if (existsSync(dmgDir)) {
 }
 
 // ---- 上传 ----
-const dmgs = existsSync(dmgDir) ? readdirSync(dmgDir).filter((n) => n.endsWith(".dmg")).map((n) => join(dmgDir, n)) : [];
+// 只认这一版的 dmg（Dock_<版本>_<架构>.dmg）。
+const dmgs = existsSync(dmgDir)
+  ? readdirSync(dmgDir).filter((n) => n.endsWith(".dmg") && n.includes(`_${version}_`)).map((n) => join(dmgDir, n))
+  : [];
 // latest.json 最后传：它一出现，装了的 App 就会去下它指的包，包得先在。
 const [manifest, ...packages] = updaterFiles;
 const first = [...dmgs, ...packages];
