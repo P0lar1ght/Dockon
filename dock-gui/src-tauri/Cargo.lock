@@ -838,6 +838,7 @@ dependencies = [
  "portable-pty",
  "security-framework 3.7.0",
  "security-framework-sys",
+ "semver",
  "serde",
  "serde_json",
  "tauri",

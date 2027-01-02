@@ -1302,6 +1302,7 @@ dependencies = [
 name = "dock-cli"
 version = "0.4.1"
 dependencies = [
+ "base64 0.22.1",
  "cordis",
  "dock-base",
  "dock-browser",
@@ -1311,6 +1312,7 @@ dependencies = [
  "dock-plugins",
  "dock-spine",
  "dock-tui",
+ "minisign-verify",
  "semver",
  "serde",
  "serde_json",
@@ -3204,6 +3206,12 @@ name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
+
+[[package]]
+name = "minisign-verify"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "beec7eed7f5c4e28fcd0d431e33deda1cc005573e05cf652d00039e7a8877075"
 
 [[package]]
 name = "miniz_oxide"

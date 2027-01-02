@@ -34,6 +34,8 @@ tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# 比较版本（撤回时退回上一版）；tauri-plugin-updater 已经带着，不新增依赖。
+semver = "1"
 portable-pty = "0.9.0"
 keyring = { version = "3", features = ["apple-native"] }
 # 自动升级（src/updater.rs）：查 GitHub Release 的 latest.json、校验签名、换掉整个 .app。

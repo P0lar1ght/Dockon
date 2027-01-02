@@ -6,7 +6,7 @@
 
 进程入口（`cargo run -p dock-cli -- …`）：`--resume` 恢复本 cwd 最近一次落盘会话，`--resume <id>` 指定 id，`--help` 看用法。`dock serve --origin <origin> [--application <id>] [--bind <addr>]` 是给父进程（桌面 GUI）用的**无头**入口：不挂 TUI，网关挂载即在回环上监听（默认 `127.0.0.1:0` 由 OS 分配端口）；stdout 一行一个 JSON——先 `{"event":"ready","ws":…,"ticket":…}`，之后 stdin 每写一行 `{"cmd":"ticket"}` 回一张新 ticket；stdin 关闭即退出。ticket 只经这条管道交给父进程，不开放 HTTP 领取，也不留下 Origin 绑定。`dock serve --stdio [--application <id>]` 给自己拉起 Dock 的宿主（Apellea、编辑器）：stdin / stdout 就是一条受信的 dock.1 连接（一行一个 JSON-RPC），不要 ticket；和 `--remote` 互斥，见 `dock-surfaces/dock-gateway/README.md`「管道模式」。`dock serve` 还认一组只管这个进程、不落盘的开页设置（`--system-prompt` / `--append-system-prompt`、`--model`、`--effort`、`--preset`、`--tools a,b`、`--skills a,b`、`--mcp-config`、`--strict-mcp-config`、`--set 插件.设置=值`、`--no-session-persistence`），宿主给专用角色（画板）单起一个 Dock 用，见同一份 README「启动参数定的开页设置」。对话在 `$DOCK_HOME/sessions/<cwd-key>/<id>/`（`meta.json` + `chat_history.jsonl`），不是项目 `.dock/`。
 
-装机与维护子命令（不起 TUI）：`dock init`、`dock doctor`、`dock upgrade` / `dock update --check`、`dock check`，见下节。
+装机与维护子命令（不起 TUI）：`dock init`、`dock doctor`、`dock upgrade` / `dock update --check`、`dock uninstall`、`dock check`，见下节。
 
 ---
 
@@ -15,13 +15,17 @@
 | 命令 | 行为 |
 |---|---|
 | `dock init` | 幂等创建 `$DOCK_HOME`（默认 `~/.dock`，尊重 `DOCK_HOME`）。**仅当** `config.toml` 不存在时写入最小骨架；已存在则跳过、绝不覆盖。骨架只用 `env_key` 占位，不写明文 `api_key`。模型未配齐时打印下一步（编辑 config、设环境变量、参考 `config.toml.example`、再跑 `dock doctor`） |
-| `dock doctor` | 中文汇报：PATH / 当前二进制、`$DOCK_HOME/config.toml` 是否存在、模型目录是否可用、macOS quarantine、Linux glibc 提示、`--version` 自检。全部通过 exit 0，有问题非 0 |
-| `dock upgrade` | 从 GitHub Release 拉预编译包：下载 → sha256 → 同目录随机名 `.dock.new.*` → `rename` → `--version`（与 `install.sh` 同原子路径）。若检测到其它 `dock` 进程或 `$DOCK_HOME` 下**正被持有**的锁（如 `schedules.json.lock`、sessions 下 `*.lock`；锁文件用完不删，只看锁不看文件在不在），拒绝升级并要求 `--force` |
+| `dock doctor` | 中文汇报：PATH / 当前二进制、`$DOCK_HOME/config.toml` 是否存在、模型目录是否可用、macOS quarantine、自动升级（开没开、为什么没开、上次查到什么、装失败的原因、跳过 / 撤回的版本、上一版还在不在）、Linux glibc 提示、`--version` 自检。全部通过 exit 0，有问题非 0 |
+| `dock upgrade` | 从 GitHub Release 拉预编译包：下载 → sha256 → 同目录随机名 `.dock.new.*` → `rename` → `--version`（与 `install.sh` 同原子路径）。若检测到其它 `dock` 进程或 `$DOCK_HOME` 下**正被持有**的锁（如 `schedules.json.lock`、sessions 下 `*.lock`；锁文件用完不删，只看锁不看文件在不在），拒绝升级并要求 `--force`。从 0.4.2 起的版本还要验 `dock-<target>.tar.gz.sha256.sig`（和桌面 App 更新包同一把 minisign 钥匙，公钥编在二进制里，签名绑定版本号），没签名、签错、签的是别的版本都不装；更早的版本发布时还没签名，照旧只比 sha256。换下来的旧版留成同目录的 `.dock.previous`（硬链接） |
+| `dock upgrade --rollback [--force]` | 换回上一次升级前那份（`dock` 和 `.dock.previous` 对调，全程 `dock` 都在；再跑一次换回来）。往回退时把退掉的版本记进 `update.json` 的 `skipped`：自动升级不再装回它，出了比它新的才升；手动 `dock upgrade` 清掉这条。有进行中会话同样要 `--force` |
+| `dock uninstall [--all] [--yes] [--force]` | 拿掉 install.sh / `dock upgrade` 装的东西：安装目录里的 `dock`（`--version` 回的是 `dock …` 才删，别人叫 dock 的程序不动）、`.dock.previous`、半截的临时文件，以及 install.sh 写进 shell 配置的两行（认标记，别的内容原样留；fish 的 `conf.d/dock.fish` 只剩这几行就整个删）。`$DOCK_HOME` 默认留着；`--all` 连它一起删，要在终端里输入 `yes` 确认（不在终端里要 `--yes`），有进行中会话要 `--force`。桌面 App 不管，结尾提示拖进废纸篓和它的数据目录 |
 | `dock schedule list` / `run <id> [--input <文本>]` / `pause <id>` / `resume <id>` | 从命令行（脚本、git hook、本机 CI、快捷指令）看 / 跑 / 暂停定时任务。直接读写 `$DOCK_HOME/schedules.json`（同一把 `flock`），不经网关：持有任务的 Dock 一秒内照办；没有 Dock 在运行时 `run` 记下来，下次打开 Dock 接管时马上跑（`list` 里标「没有 Dock 在跑」）。`run` 不占次数、不动排期，`--input` 附在这次的提问上给模型看。id 可以只写不重的开头几位；找不到 / 有歧义时报错并 exit 1 |
 | `dock check plugin <目录> [--set <设置>=<值>]… [--pre-execute <工具名> <JSON>]… [--call <工具名> [<JSON>]]… [--api <函数> [<JSON>]]… [--tick] [--action <卡片> <按钮>]…` / `workflow <脚本.js> [--args <JSON>] [--budget <N>]` / `preset <预设目录>` | 不开会话、用 Dock 自己的规则检查扩展，跑在一棵离线树上（`install_offline`：真实工具表与插件宿主，不连 MCP、不装磁盘插件、不起定时任务）。`plugin` 和 `cordis_plugin reload` 同一条路编译、跑 `apply`、列出登记了什么（不写信任记录、不改 `enabled`），`--call` 再真调一颗工具、`--api` 真调一个网页用的函数（30 秒超时；停在要用户点头的命令上马上报是哪一条），`--tick` 不等时间让定时器各跑一次，`--action` 点前面挂出来的卡片上的按钮（这几样按写的顺序跑，前一步没成就停；里面有一个假会话接着，跑完列出卡片、要送给 AI 的话、状态项和日志），`--set` 当用户填了设置（密钥字段也行）来跑；插件存过的数据（`host.save`）读得到，这次写的和 `--set` 一样不落盘，`--pre-execute` 只跑一次 `tools/pre-execute` 看钩子的裁决（放行 / 要确认 / 拒绝 / 改写，工具不执行）；`workflow` 即 `workflow` 工具的 `validate_only`（不给 `--args` 时引擎用占位参数，测缺参数分支传 `null`），另外列出流程图、运行卡缺的展示说明在哪一行（`title`、阶段的 `detail` 等，不影响通过）；`preset` 按加载规则查 `agent.yml` + `agents/*.yml`，另报拼错的键、不存在的工具名、按需工具不在允许名单里、写坏被当成空角色的子代理文件等。通过 exit 0，有问题 1，用法错 2。内置技能 `dock-harness` 的 `scripts/check.sh` 经 `$DOCK_BIN` 调它 |
 | `dock upgrade --check` / `dock update --check` | 只对比当前与远端版本，**不改二进制**。`dock update`（无参或带 `--check`）**只检查、不安装**；真正升级只用 `dock upgrade` |
 
 **自动升级**（`auto-update` 插件，TUI 与 `dock serve --remote` 挂；做法对齐 Claude Code 原生安装）：后台每 4 小时查一次远端（结果缓存在 `$DOCK_HOME/update.json`，多个 dock 进程共用，没到点不上网；`$DOCK_HOME/update.lock` 拿到锁的那个进程才查 / 装），查到新版就走和 `dock upgrade` 同一条原子替换路径装好，正在跑的进程不受影响、**下次启动生效**，底栏挂状态项 `vX 待重启`（底栏一项最多 20 列）（`dock.update`，经网关也推给 GUI）。装失败时状态项变成 `新版 vX`，说明里带原因，同一版本 4 小时内不重下。不跑的情况：`[update] mode = "off"`、`DOCK_DISABLE_AUTOUPDATE=1`、设了 `DOCK_VERSION`、debug 构建、当前跑的不是 `$DOCK_INSTALL_DIR/dock`（cargo 编的、桌面 App 内置的 `dock-cli`、宿主拷走的各有各的升级路径）。`[update] mode = "notify"` 只查只提示，装仍用 `dock upgrade`。自动升级不看「进行中」：换的是目录项，跑着的进程拿的还是旧文件。`dock serve`（GUI / 宿主拉起的）不挂，桌面 App 自己换整个 `.app`（见 `dock-gui/README.md`「自动升级」）。
+
+**撤回（止损）**：发布后发现某一版有问题，维护者把它的 Release 改成预发布（`gh release edit vX.Y.Z --prerelease`，步骤见 `docs/DEVELOPMENT.md`「撤回一个版本」）。GitHub 的「最新版」随之退回上一版，`install.sh`、自动升级、桌面 App 都不再拿到它。已经装上它的：远端最新版反而比自己旧时，问一句 GitHub 自己那版是不是预发布（稳定通道的正式版才问；本机编的、没发布的查不到 Release，不算撤回），是就换回远端那版，底栏 `已退回 vX`（`notify` 模式只提示 `vX 已撤回`，手动 `dock upgrade` 照样能换回）。这是自动升级唯一会装旧版的情况。
 
 环境变量（与 `install.sh` 对齐）：
 

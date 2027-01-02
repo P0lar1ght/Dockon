@@ -21,6 +21,9 @@ dock-gateway = { path = "../dock-gateway" }
 dock-browser = { path = "../../dock-integrations/dock-browser" }
 dock-mcp-apps = { path = "../../dock-integrations/dock-mcp-apps" }
 dock-base = { path = "../../dock-bus/dock-base" }
+# 终端版安装包验签（和桌面 App 的更新器同一把 minisign 钥匙）。
+base64 = "0.22"
+minisign-verify = "0.3"
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

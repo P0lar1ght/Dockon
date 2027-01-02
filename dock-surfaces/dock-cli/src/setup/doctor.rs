@@ -50,6 +50,7 @@ pub fn run_doctor() -> DoctorReport {
     report.items.push(check_config());
     report.items.push(check_catalog());
     report.items.push(check_quarantine());
+    report.items.push(check_update());
     if cfg!(target_os = "linux") {
         report.items.push(check_glibc_hint());
     }
@@ -106,6 +107,24 @@ fn check_version() -> CheckItem {
             status: CheckStatus::Fail,
             detail: format!("无法执行自身 --version：{e}"),
         },
+    }
+}
+
+fn check_update() -> CheckItem {
+    let plan = crate::auto_update::update_plan_or_reason();
+    let (ok, detail) = crate::auto_update::doctor_line(
+        plan.as_ref().map_err(String::as_str),
+        &dock_home(),
+        crate::auto_update::now_ms(),
+    );
+    CheckItem {
+        name: "自动升级".into(),
+        status: if ok {
+            CheckStatus::Pass
+        } else {
+            CheckStatus::Warn
+        },
+        detail,
     }
 }
 

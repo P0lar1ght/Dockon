@@ -13,6 +13,9 @@
 //!   （前端 `IdleUpdatePrompt` 判断空闲）。两条都走正常退出，[`AppUpdater::install_staged`] 在
 //!   `RunEvent::Exit` 里读盘上的包装上。没点、直接退出 App 也一样装，下次打开就是新版。
 //! - 整个 `.app` 一起换，里面内置的 `dock-cli` 也就跟着新了。
+//! - 撤回（止损）：发布后发现有问题，维护者把那一版的 Release 改成预发布，GitHub 的「最新版」
+//!   连同 `latest.json` 退回上一版。正在跑被撤回那版的 App 查到远端比自己旧，问一句 GitHub
+//!   （[`is_withdrawn`]），确实撤回了就下载远端那版、照常重启装上——这是唯一会装旧版的情况。
 //! - debug 构建、`DOCK_DISABLE_AUTOUPDATE=1` 不跑。
 //!
 //! 状态变了发 `app-update` 事件（载荷 [`UpdateStatus`]），前端也能 `app_update_status` 现取。
@@ -59,6 +62,8 @@ pub enum UpdateStatus {
     Ready {
         version: String,
         notes: Option<String>,
+        /// 正在跑的这版被撤回了，这次是退回 `version`：这里是被撤回的版本。
+        withdrawn: Option<String>,
     },
     Failed {
         message: String,
@@ -80,6 +85,9 @@ pub struct Pending {
     pub raw_json: serde_json::Value,
     /// 包的文件名（在同一目录）。
     pub file: String,
+    /// 这是退回旧版（当前版本被撤回了）：重开时要放行比当前旧的版本。
+    #[serde(default)]
+    pub downgrade: bool,
 }
 
 const PENDING: &str = "pending.json";
@@ -95,6 +103,7 @@ impl Stage {
         version: &str,
         raw_json: &serde_json::Value,
         bytes: &[u8],
+        downgrade: bool,
     ) -> io::Result<PathBuf> {
         self.clear();
         fs::create_dir_all(&self.dir)?;
@@ -105,6 +114,7 @@ impl Stage {
             version: version.to_string(),
             raw_json: raw_json.clone(),
             file,
+            downgrade,
         };
         let body = serde_json::to_vec_pretty(&pending).map_err(io::Error::other)?;
         write_atomic(&self.dir, &self.dir.join(PENDING), &body)?;
@@ -142,6 +152,7 @@ fn write_atomic(dir: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
 struct Staged {
     update: Update,
     path: PathBuf,
+    downgrade: bool,
 }
 
 #[derive(Default)]
@@ -181,12 +192,61 @@ fn env_on(v: &str) -> bool {
     !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false")
 }
 
-fn ready_status(update: &Update) -> UpdateStatus {
+fn ready_status(update: &Update, downgrade: bool) -> UpdateStatus {
     UpdateStatus::Ready {
         version: update.version.clone(),
         notes: update.body.clone().filter(|b| !b.trim().is_empty()),
+        withdrawn: downgrade.then(|| update.current_version.clone()),
     }
 }
+
+/// 远端最新版比正在跑的旧，而正在跑的是正式版：可能是被撤回了，值得问一句。
+fn may_be_withdrawn(current: &semver::Version, remote: Option<&semver::Version>) -> bool {
+    current.pre.is_empty() && remote.is_some_and(|r| r < current)
+}
+
+/// GitHub `releases/tags/v<版本>` 的回应 → 这一版是不是被撤回了（Release 被改成了预发布）。
+/// 404（没发过的版本）、别的状态码、解析不了都按没撤回：宁可不退。
+fn withdrawn_from_response(code: &str, body: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Release {
+        #[serde(default)]
+        prerelease: bool,
+        #[serde(default)]
+        draft: bool,
+    }
+    code.trim() == "200"
+        && serde_json::from_str::<Release>(body).is_ok_and(|r| r.prerelease && !r.draft)
+}
+
+/// 这一版是不是被撤回了（同 dock-cli 的 `is_yanked`，测试同样认 `DOCK_UPGRADE_YANKED`）。
+/// 走系统自带的 curl：只是一小段 JSON，不为它再挂一套 HTTP 客户端。
+async fn is_withdrawn(version: String) -> bool {
+    if let Ok(list) = std::env::var("DOCK_UPGRADE_YANKED") {
+        return list
+            .split(',')
+            .any(|v| v.trim().trim_start_matches('v') == version);
+    }
+    let url = format!("https://api.github.com/repos/{REPO}/releases/tags/v{version}");
+    tauri::async_runtime::spawn_blocking(move || {
+        let out = std::process::Command::new("curl")
+            .args(["-sSL", "--connect-timeout", "20", "--max-time", "60"])
+            .args(["-w", "\n%{http_code}"])
+            .args(["-H", "Accept: application/vnd.github+json"])
+            .args(["-H", "User-Agent: dock-gui-updater", &url])
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let (body, code) = text.rsplit_once('\n')?;
+        Some(withdrawn_from_response(code, body))
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or(false)
+}
+
+const REPO: &str = "P0lar1ght/Dockon";
 
 /// 查失败之后显示什么。已经备好一版（盘上的包还在、退出照样装）就还是「下好了」：
 /// 不能让一次断网把「重启更新」和空闲提示收掉，等到下一轮查成功才回来。
@@ -251,8 +311,15 @@ impl AppUpdater {
             stage.clear();
             return;
         };
-        let restored = app
-            .updater()
+        let downgrade = pending.downgrade;
+        let updater = if downgrade {
+            app.updater_builder()
+                .version_comparator(|current, remote| remote.version < current)
+                .build()
+        } else {
+            app.updater()
+        };
+        let restored = updater
             .ok()
             .and_then(|u| u.restore_update(pending.raw_json).ok().flatten())
             .filter(|u| u.version == pending.version);
@@ -260,8 +327,12 @@ impl AppUpdater {
             stage.clear();
             return;
         };
-        self.set_ready(app, &update);
-        self.inner.lock().unwrap().staged = Some(Staged { update, path });
+        self.set(app, ready_status(&update, downgrade));
+        self.inner.lock().unwrap().staged = Some(Staged {
+            update,
+            path,
+            downgrade,
+        });
     }
 
     /// 查一次；有新版就下好放着。已经备好一版、或正在查时不重复。
@@ -281,7 +352,10 @@ impl AppUpdater {
         let staged = {
             let mut inner = self.inner.lock().unwrap();
             inner.busy = false;
-            inner.staged.as_ref().map(|s| ready_status(&s.update))
+            inner
+                .staged
+                .as_ref()
+                .map(|s| ready_status(&s.update, s.downgrade))
         };
         if let Err(message) = result {
             if staged.is_some() {
@@ -302,11 +376,40 @@ impl AppUpdater {
         if staged.is_none() {
             self.set(app, UpdateStatus::Checking);
         }
-        let updater = app.updater().map_err(|e| format!("更新器没配好：{e}"))?;
-        let update = updater
+        // 照常只认比当前新的，顺手记下远端是哪一版。
+        let seen = Arc::new(Mutex::new(None::<semver::Version>));
+        let saw = seen.clone();
+        let updater = app
+            .updater_builder()
+            .version_comparator(move |current, remote| {
+                let newer = remote.version > current;
+                *saw.lock().unwrap() = Some(remote.version);
+                newer
+            })
+            .build()
+            .map_err(|e| format!("更新器没配好：{e}"))?;
+        let mut update = updater
             .check()
             .await
             .map_err(|e| format!("检查更新失败：{e}"))?;
+        let mut downgrade = false;
+        let current = app.package_info().version.clone();
+        let remote = seen.lock().unwrap().clone();
+        if update.is_none()
+            && may_be_withdrawn(&current, remote.as_ref())
+            && is_withdrawn(current.to_string()).await
+        {
+            let back = app
+                .updater_builder()
+                .version_comparator(|current, remote| remote.version < current)
+                .build()
+                .map_err(|e| format!("更新器没配好：{e}"))?;
+            update = back
+                .check()
+                .await
+                .map_err(|e| format!("检查更新失败：{e}"))?;
+            downgrade = update.is_some();
+        }
         let Some(update) = update else {
             // 远端没有比当前新的（或远端撤回了）：丢掉备着的那版。
             self.inner.lock().unwrap().staged = None;
@@ -320,7 +423,7 @@ impl AppUpdater {
             return Ok(());
         };
         if staged.as_deref() == Some(update.version.as_str()) {
-            self.set_ready(app, &update);
+            self.set(app, ready_status(&update, downgrade));
             return Ok(());
         }
         let version = update.version.clone();
@@ -357,16 +460,16 @@ impl AppUpdater {
             .map_err(|e| format!("下载 v{version} 失败：{e}"))?;
         // 写盘、放掉内存里那份；旧的备份一起换掉。
         let path = stage
-            .save(&version, &update.raw_json, &bytes)
+            .save(&version, &update.raw_json, &bytes, downgrade)
             .map_err(|e| format!("保存 v{version} 失败：{e}"))?;
         drop(bytes);
-        self.set_ready(app, &update);
-        self.inner.lock().unwrap().staged = Some(Staged { update, path });
+        self.set(app, ready_status(&update, downgrade));
+        self.inner.lock().unwrap().staged = Some(Staged {
+            update,
+            path,
+            downgrade,
+        });
         Ok(())
-    }
-
-    fn set_ready<R: Runtime>(&self, app: &AppHandle<R>, update: &Update) {
-        self.set(app, ready_status(update));
     }
 
     /// 有备好的就装（`RunEvent::Exit` 里调：这时 Dock 进程已经收掉了）。装完不管成败都清掉：
@@ -376,7 +479,7 @@ impl AppUpdater {
             let mut inner = self.inner.lock().unwrap();
             (inner.staged.take(), inner.stage.clone())
         };
-        let Some(Staged { update, path }) = staged else {
+        let Some(Staged { update, path, .. }) = staged else {
             return;
         };
         let result = fs::read(&path)
@@ -445,10 +548,11 @@ mod tests {
         let ready = UpdateStatus::Ready {
             version: "0.4.1".into(),
             notes: None,
+            withdrawn: Some("0.4.2".into()),
         };
         assert_eq!(
             serde_json::to_value(&ready).unwrap(),
-            serde_json::json!({ "state": "ready", "version": "0.4.1", "notes": null })
+            serde_json::json!({ "state": "ready", "version": "0.4.1", "notes": null, "withdrawn": "0.4.2" })
         );
         let done = UpdateStatus::UpToDate { checked_ms: 5 };
         assert_eq!(
@@ -472,6 +576,7 @@ mod tests {
         let ready = UpdateStatus::Ready {
             version: "0.4.2".into(),
             notes: None,
+            withdrawn: None,
         };
         assert_eq!(
             status_after_failure(Some(ready.clone()), "检查更新失败：离线".into()),
@@ -486,6 +591,38 @@ mod tests {
     }
 
     #[test]
+    fn only_a_released_version_newer_than_the_remote_may_be_withdrawn() {
+        let v = |s: &str| semver::Version::parse(s).unwrap();
+        assert!(may_be_withdrawn(&v("0.4.2"), Some(&v("0.4.1"))));
+        assert!(!may_be_withdrawn(&v("0.4.1"), Some(&v("0.4.1"))));
+        assert!(!may_be_withdrawn(&v("0.4.1"), Some(&v("0.4.2"))));
+        assert!(!may_be_withdrawn(&v("0.5.0-rc.1"), Some(&v("0.4.1"))));
+        assert!(!may_be_withdrawn(&v("0.4.2"), None));
+    }
+
+    #[test]
+    fn a_release_turned_into_a_prerelease_counts_as_withdrawn() {
+        let body =
+            r#"{ "tag_name": "v0.4.2", "author": { "prerelease": false }, "prerelease": true }"#;
+        assert!(withdrawn_from_response("200", body));
+        assert!(!withdrawn_from_response(
+            "200",
+            r#"{ "prerelease": false }"#
+        ));
+        assert!(!withdrawn_from_response(
+            "200",
+            r#"{ "prerelease": true, "draft": true }"#
+        ));
+        // 没发过的版本（本机编的）、出错、乱码：都不退。
+        assert!(!withdrawn_from_response(
+            "404",
+            r#"{ "message": "Not Found" }"#
+        ));
+        assert!(!withdrawn_from_response("403", body));
+        assert!(!withdrawn_from_response("200", "<html>"));
+    }
+
+    #[test]
     fn disable_switch_reads_like_the_cli() {
         for off in ["", " ", "0", "false", "FALSE", "False"] {
             assert!(!env_on(off), "{off:?}");
@@ -496,20 +633,52 @@ mod tests {
     }
 
     #[test]
+    fn a_staged_rollback_is_remembered_across_a_restart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stage = Stage::new(tmp.path().join("updates"));
+        stage
+            .save(
+                "0.4.1",
+                &serde_json::json!({ "version": "0.4.1" }),
+                b"x",
+                true,
+            )
+            .unwrap();
+        assert!(
+            Stage::new(tmp.path().join("updates"))
+                .load()
+                .unwrap()
+                .0
+                .downgrade
+        );
+        // 0.4.1 写的 pending.json 没有这个字段：照旧当成升级。
+        let dir = tmp.path().join("old");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Dock-0.4.2.app.tar.gz"), b"x").unwrap();
+        fs::write(
+            dir.join(PENDING),
+            r#"{ "version": "0.4.2", "raw_json": {}, "file": "Dock-0.4.2.app.tar.gz" }"#,
+        )
+        .unwrap();
+        assert!(!Stage::new(dir).load().unwrap().0.downgrade);
+    }
+
+    #[test]
     fn staged_package_lives_on_disk_and_survives_a_restart() {
         let tmp = tempfile::tempdir().unwrap();
         let stage = Stage::new(tmp.path().join("updates"));
         assert!(stage.load().is_none());
         let manifest = serde_json::json!({ "version": "0.4.1" });
-        let path = stage.save("0.4.1", &manifest, b"package").unwrap();
+        let path = stage.save("0.4.1", &manifest, b"package", false).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"package");
         // 「重开 App」：另起一个 Stage 也认得出来。
         let (pending, again) = Stage::new(tmp.path().join("updates")).load().unwrap();
         assert_eq!(pending.version, "0.4.1");
         assert_eq!(pending.raw_json, manifest);
+        assert!(!pending.downgrade);
         assert_eq!(again, path);
         // 换成更新的一版：旧包不留。
-        let newer = stage.save("0.4.2", &manifest, b"newer").unwrap();
+        let newer = stage.save("0.4.2", &manifest, b"newer", false).unwrap();
         assert!(!path.exists());
         assert_eq!(stage.load().unwrap().1, newer);
         let leftovers: Vec<_> = fs::read_dir(tmp.path().join("updates"))
@@ -526,7 +695,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("updates");
         let stage = Stage::new(dir.clone());
-        let path = stage.save("0.4.1", &serde_json::json!({}), b"x").unwrap();
+        let path = stage
+            .save("0.4.1", &serde_json::json!({}), b"x", false)
+            .unwrap();
         fs::remove_file(&path).unwrap();
         assert!(stage.load().is_none(), "包没了不算备好");
         fs::write(tmp.path().join("outside"), b"x").unwrap();
@@ -534,6 +705,7 @@ mod tests {
             version: "0.4.1".into(),
             raw_json: serde_json::json!({}),
             file: "../outside".into(),
+            downgrade: false,
         };
         fs::write(dir.join(PENDING), serde_json::to_vec(&pending).unwrap()).unwrap();
         assert!(stage.load().is_none(), "清单里的路径不能指到目录外");
