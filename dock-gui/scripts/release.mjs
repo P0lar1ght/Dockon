@@ -3,6 +3,7 @@
 //
 //   cd dock-gui && npm run release            # 发 tauri.conf.json 里那个版本
 //   cd dock-gui && npm run release -- --yes   # 打 tag 前不再问
+//   cd dock-gui && npm run release -- --rebuild   # Release 上已经有 App 也重打、重传
 //
 // 按顺序做完，哪一步失败就停在哪（修好重跑，做过的步骤会跳过）：
 //   1. 版本号三处一致（根 Cargo.toml、dock-gui/package.json、tauri.conf.json）；正式版要有 CHANGELOG 那一节。
@@ -26,6 +27,7 @@ const TARGETS = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-un
 const gui = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repo = resolve(gui, "..");
 const yes = process.argv.includes("--yes");
+const rebuild = process.argv.includes("--rebuild");
 
 const out = (cmd, args, opts = {}) => execFileSync(cmd, args, { cwd: repo, encoding: "utf8", ...opts }).trim();
 const step = (n, text) => console.log(`\n== ${n}/6 ${text}`);
@@ -115,8 +117,17 @@ if (missing.length) fail(`Release 上缺终端版的包：${missing.join("、")}
 
 // ---- 4. 桌面 App + 终端版签名 ----
 step(4, "打桌面 App、上传、给终端版签名");
-const bundle = spawnSync("node", [join(gui, "scripts", "bundle-dock.mjs"), "--upload"], { cwd: gui, stdio: "inherit" });
-if (bundle.status !== 0) fail("打包 / 上传失败（dmg 报 -1743 是没有控制 Finder 的权限：在自己的终端里跑）");
+/** Release 上这一版的 App 和终端版签名是不是都齐了（重跑时跳过打包）。 */
+const uploaded = (names) =>
+  names.some((n) => n.endsWith(".dmg") && n.includes(`_${version}_`)) &&
+  (prerelease || names.includes("latest.json")) &&
+  TARGETS.every((t) => names.includes(`dock-${t}.tar.gz.sha256.sig`));
+if (!rebuild && uploaded(assets())) {
+  console.log("Release 上已经有这一版的 App 和签名，跳过（--rebuild 重打）");
+} else {
+  const bundle = spawnSync("node", [join(gui, "scripts", "bundle-dock.mjs"), "--upload"], { cwd: gui, stdio: "inherit" });
+  if (bundle.status !== 0) fail("打包 / 上传失败（dmg 报 -1743 是没有控制 Finder 的权限：在自己的终端里跑）");
+}
 
 // ---- 5. 发布说明 ----
 step(5, "发布说明");
@@ -141,7 +152,8 @@ for (const t of TARGETS) {
 }
 if (!names.some((n) => n.endsWith(".dmg") && n.includes(`_${version}_`))) problems.push("没有这一版的 dmg");
 if (!prerelease) {
-  const latest = JSON.parse(gh(["api", `repos/${REPO}/releases/latest`])).tag_name;
+  // gh api 不认 --repo：仓库写在路径里。
+  const latest = JSON.parse(out("gh", ["api", `repos/${REPO}/releases/latest`])).tag_name;
   if (latest !== tag) problems.push(`releases/latest 是 ${latest}，不是 ${tag}`);
   try {
     const res = await fetch(`https://github.com/${REPO}/releases/latest/download/latest.json`);
