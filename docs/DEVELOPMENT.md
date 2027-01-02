@@ -265,8 +265,27 @@ TLS 全走 rustls（`dock-base` 的 `tls.rs`，证书交给系统判断），产
    `latest.json` 传到 `v<版本>`；装了的 App 从 `releases/latest/download/latest.json` 发现新版。
    **私钥丢了已装的 App 就再也收不到更新**（公钥编在 App 里），要备份；它不进仓库、不进 CI。
    预发布不传 `latest.json`（`latest` 指不到预发布，App 只跟正式版）。
+   传完 App 它接着给终端版签名（`dock-gui/scripts/sign-cli.mjs`）：下载 workflow 传的
+   `dock-<target>.tar.gz.sha256`，用同一把私钥签好（绑定版本号）传成 `.sha256.sig`。
+   **0.4.2 起的 dock 装之前验这个签名**，没签好之前 `dock upgrade` 和自动升级都装不上新版，
+   所以 workflow 一跑完就做这一步；只签终端版：`cd dock-gui && node scripts/sign-cli.mjs v0.x.y`。
 
-终端版 dock 的自动升级（`auto-update` 插件，见 `CLI.md`）直接读同一批 `dock-<target>.tar.gz`，发版不用多做。
+终端版 dock 的自动升级（`auto-update` 插件，见 `CLI.md`）直接读同一批 `dock-<target>.tar.gz` 和签名。
+
+### 撤回一个版本
+
+发出去才发现有问题（装上就坏、会丢数据）：
+
+```bash
+gh release edit v0.x.y --prerelease --repo P0lar1ght/Dockon
+```
+
+- GitHub 的「最新版」马上退回上一个正式版：`install.sh`、自动升级、桌面 App（`releases/latest/download/latest.json`
+  也跟着退回）都不再拿到它。
+- 已经装上的，下一次检查（最长 4 小时，App 重开 15 秒后）发现远端比自己旧、自己那版是预发布，就自动换回上一版
+  （终端版底栏「已退回 vX」，App 侧栏「重启换回」）。只认「被改成预发布」这一个信号：删掉 Release 不行
+  （查不到 Release 会当成本机编的版本，不退）。
+- 修好了发新的补丁版（`v0.x.(y+1)`），不要把撤回的那个改回正式版。
 
 本地校验与干跑：
 

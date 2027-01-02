@@ -5331,6 +5331,18 @@ async fn open_pages(root: &Context, dirs: &[&std::path::Path]) -> Vec<Context> {
         page.require::<Sessions>(SESSIONS)
             .unwrap()
             .pin_workspace_cwd(*dir);
+        // `permissions()` 是页里再挂的子插件：`open()` 只等页本身，不等它。CI 忙的时候
+        // 紧接着的 `approve_on` 会取不到这一页的队列（CannotGet "permissions"）。
+        for _ in 0..400 {
+            if page.get::<Permissions>(PERMISSIONS).is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(
+            page.get::<Permissions>(PERMISSIONS).is_some(),
+            "这一页的权限队列没挂上"
+        );
         pages.push(page);
     }
     pages

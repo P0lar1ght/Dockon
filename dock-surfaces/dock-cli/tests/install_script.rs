@@ -284,3 +284,60 @@ fn path_is_left_alone_when_asked_or_already_there() {
     run_install(home.path(), &install, "/bin/zsh", &[("PATH", &path)]);
     assert!(!home.path().join(".zshrc").exists());
 }
+
+/// 装完再用真的 `dock uninstall` 卸掉：装上的、写进配置的都拿走，用户自己的内容留着。
+#[cfg(unix)]
+#[test]
+fn uninstall_takes_back_what_install_put_down() {
+    let home = tempfile::tempdir().unwrap();
+    let install = install_dir(&home);
+    fs::write(home.path().join(".bash_profile"), "# mine\nexport A=1\n").unwrap();
+    run_install(home.path(), &install, "/bin/bash", &[]);
+    run_install(home.path(), &install, "/opt/homebrew/bin/fish", &[]);
+    let bashrc = home.path().join(".bashrc");
+    assert!(fs::read_to_string(&bashrc)
+        .unwrap()
+        .contains("由 Dock 的 install.sh 添加"));
+    let dock_home = home.path().join(".dock");
+    fs::create_dir_all(dock_home.join("sessions")).unwrap();
+
+    let uninstall = |extra: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_dock"))
+            .arg("uninstall")
+            .args(extra)
+            .env("HOME", home.path())
+            .env("DOCK_INSTALL_DIR", &install)
+            .env("DOCK_HOME", &dock_home)
+            .env("SHELL", "/bin/bash")
+            .env_remove("ZDOTDIR")
+            .env_remove("XDG_CONFIG_HOME")
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (out.status.success(), text)
+    };
+
+    let (ok, log) = uninstall(&[]);
+    assert!(ok, "{log}");
+    assert!(!install.join("dock").exists(), "{log}");
+    assert_eq!(
+        fs::read_to_string(home.path().join(".bash_profile")).unwrap(),
+        "# mine\nexport A=1\n"
+    );
+    assert!(!fs::read_to_string(&bashrc).unwrap().contains("PATH"));
+    assert!(!home.path().join(".config/fish/conf.d/dock.fish").exists());
+    assert!(dock_home.join("sessions").is_dir(), "{log}");
+    assert!(log.contains("dock uninstall --all"), "{log}");
+
+    // --all 不在终端里、没 --yes：不删。--force：本机可能正开着别的 dock（比如宿主拉起的）。
+    let (ok, log) = uninstall(&["--all", "--force"]);
+    assert!(!ok && log.contains("--yes"), "{log}");
+    assert!(dock_home.is_dir());
+    let (ok, log) = uninstall(&["--all", "--yes", "--force"]);
+    assert!(ok, "{log}");
+    assert!(!dock_home.exists());
+}

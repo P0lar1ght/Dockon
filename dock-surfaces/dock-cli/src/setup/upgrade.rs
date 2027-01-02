@@ -47,6 +47,8 @@ pub enum UpgradeMode {
     Check,
     /// 下载并原子替换。
     Install,
+    /// 换回上一次升级前的那份（`.dock.previous`），两份对调。
+    Rollback,
 }
 
 #[derive(Debug, Clone)]
@@ -77,6 +79,9 @@ impl std::fmt::Display for UpgradeError {
 }
 
 pub fn run_upgrade(args: &UpgradeArgs) -> Result<(), UpgradeError> {
+    if args.mode == UpgradeMode::Rollback {
+        return run_rollback(args.force);
+    }
     let channel = Channel::from_env();
     let current = env!("CARGO_PKG_VERSION");
     let remote = resolve_remote_version(channel)?;
@@ -87,52 +92,179 @@ pub fn run_upgrade(args: &UpgradeArgs) -> Result<(), UpgradeError> {
     println!("远端版本：{remote_pretty}");
 
     let newer = is_remote_newer(current, remote_pretty)?;
+    // 远端比自己旧：可能是这一版被撤回了，要换回远端那版。
+    let yanked = !newer
+        && is_remote_newer(remote_pretty, current)?
+        && yank_applies(channel, current)
+        && is_yanked(current).unwrap_or_else(|e| {
+            eprintln!("没查到当前版本有没有被撤回：{e}");
+            false
+        });
+    if yanked {
+        println!("当前版本 v{current} 已被撤回（发布后发现了问题），要换回 v{remote_pretty}。");
+    }
     if args.mode == UpgradeMode::Check {
         if newer {
             println!("有新版本可用。运行 dock upgrade 安装（有进行中会话时需 --force）。");
+        } else if yanked {
+            println!("运行 dock upgrade 换回（有进行中会话时需 --force）。");
         } else {
             println!("已是最新（或远端不高于当前）。");
         }
         return Ok(());
     }
 
-    if !newer {
+    if !newer && !yanked {
         println!("无需升级。");
         return Ok(());
     }
 
-    if !args.force {
-        let busy = busy_reasons();
-        if !busy.is_empty() {
-            eprintln!("检测到可能进行中的 Dock 会话或进程，拒绝静默升级：");
-            for r in &busy {
-                eprintln!("  - {}", r.message());
-            }
-            eprintln!("请先结束相关会话 / 进程，或显式传入 --force 强制升级。");
-            return Err(UpgradeError::Message(
-                "有进行中会话或进程，未加 --force".into(),
-            ));
-        }
-    } else {
-        let busy = busy_reasons();
-        if !busy.is_empty() {
-            eprintln!("警告：--force 下仍检测到：");
-            for r in &busy {
-                eprintln!("  - {}", r.message());
-            }
-            eprintln!("继续强制升级……");
-        }
-    }
+    let what = if yanked { "换回" } else { "升级" };
+    refuse_if_busy(args.force, what)?;
 
     let install_dir = install_dir()?;
     println!("下载 {}", asset_name(&detect_target()?));
     // 在终端里手动跑才画进度条；管道、脚本里照旧安静。
     let progress = std::io::stderr().is_terminal();
     let (final_path, text) = install_release(&normalize_tag(&remote), &install_dir, progress)?;
+    // 手动升级 = 用户明确要新版：之前 --rollback 记下的「别再自动装 vX」作废。
+    crate::auto_update::clear_skip(&dock_base::config::dock_home());
     println!("已安装 {text} → {}", final_path.display());
     warn_if_not_running_binary(&final_path);
-    println!("升级完成。");
+    if yanked {
+        println!("已换回 v{remote_pretty}。正在跑的 dock 重启后生效。");
+    } else {
+        println!("升级完成。上一版留着，出问题可以 dock upgrade --rollback 换回。");
+    }
     Ok(())
+}
+
+/// 有进行中的会话 / 进程就不动二进制，除非 `--force`。
+pub(crate) fn refuse_if_busy(force: bool, what: &str) -> Result<(), UpgradeError> {
+    let busy = busy_reasons();
+    if busy.is_empty() {
+        return Ok(());
+    }
+    if force {
+        eprintln!("警告：--force 下仍检测到：");
+        for r in &busy {
+            eprintln!("  - {}", r.message());
+        }
+        eprintln!("继续强制{what}……");
+        return Ok(());
+    }
+    eprintln!("检测到可能进行中的 Dock 会话或进程，拒绝静默{what}：");
+    for r in &busy {
+        eprintln!("  - {}", r.message());
+    }
+    eprintln!("请先结束相关会话 / 进程，或显式传入 --force 强制{what}。");
+    Err(UpgradeError::Message(
+        "有进行中会话或进程，未加 --force".into(),
+    ))
+}
+
+/// 上一次升级前的那份 dock，留在安装目录里（同一个文件系统，换回去只要 rename）。
+pub(crate) const PREVIOUS: &str = ".dock.previous";
+
+/// `dock upgrade --rollback`：换回上一版，并记下「别再自动装回刚退掉的那版」。
+fn run_rollback(force: bool) -> Result<(), UpgradeError> {
+    let dir = install_dir()?;
+    if !dir.join(PREVIOUS).is_file() {
+        return Err(UpgradeError::Message(format!(
+            "没有可以退回的版本：{} 下没有上一版（升级过一次之后才有）",
+            dir.display()
+        )));
+    }
+    refuse_if_busy(force, "回退")?;
+    let (from, to) = rollback_in(&dir)?;
+    let home = dock_base::config::dock_home();
+    let skipped = crate::auto_update::record_rollback(&home, from.as_deref(), &to);
+    match &from {
+        Some(from) => println!(
+            "已换回 v{to}（原来是 v{from}）→ {}",
+            dir.join(ASSET).display()
+        ),
+        None => println!("已换回 v{to} → {}", dir.join(ASSET).display()),
+    }
+    warn_if_not_running_binary(&dir.join(ASSET));
+    if let Some(v) = skipped {
+        println!("自动升级不会再装 v{v}，出了比它新的版本才会升级。");
+    }
+    println!("再运行一次 dock upgrade --rollback 可以换回来。正在跑的 dock 重启后生效。");
+    Ok(())
+}
+
+/// 把 `dir/dock` 和 `dir/.dock.previous` 对调，回（原来的版本，换上的版本）。
+/// 全程 `dir/dock` 都在：先给现在这份多建一个硬链接，再用 rename 盖过去。
+pub(crate) fn rollback_in(dir: &Path) -> Result<(Option<String>, String), UpgradeError> {
+    let current = dir.join(ASSET);
+    let prev = dir.join(PREVIOUS);
+    let to = binary_version(&prev).ok_or_else(|| {
+        UpgradeError::Message(format!("上一版 {} 跑不起来，没有换", prev.display()))
+    })?;
+    let from = binary_version(&current);
+    let swap = dir.join(format!(".dock.swap.{}", std::process::id()));
+    let _ = fs::remove_file(&swap);
+    if current.is_file() && fs::hard_link(&current, &swap).is_err() {
+        fs::copy(&current, &swap)?;
+    }
+    fs::rename(&prev, &current)?;
+    if swap.is_file() {
+        fs::rename(&swap, &prev)?;
+    }
+    Ok((from, to))
+}
+
+/// 一份 dock 的版本（`dock --version` → `dock 0.4.1` → `0.4.1`）；跑不起来回 `None`。
+pub(crate) fn binary_version(path: &Path) -> Option<String> {
+    let out = Command::new(path).arg("--version").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .last()
+        .map(|v| v.trim_start_matches('v').to_string())
+}
+
+/// 换之前把现在这份留成 [`PREVIOUS`]（硬链接，不占空间）；留不下不挡升级。
+fn keep_previous(current: &Path, install_dir: &Path) {
+    if !current.is_file() {
+        return;
+    }
+    let prev = install_dir.join(PREVIOUS);
+    let _ = fs::remove_file(&prev);
+    if fs::hard_link(current, &prev).is_err() {
+        let _ = fs::copy(current, &prev);
+    }
+}
+
+/// 撤回只对稳定通道上的正式版有意义：预发布本来就不是「最新版」。
+pub(crate) fn yank_applies(channel: Channel, current: &str) -> bool {
+    channel == Channel::Stable
+        && Version::parse(current.trim_start_matches('v')).is_ok_and(|v| v.pre.is_empty())
+}
+
+/// 这个正式版是不是被撤回了。发布后发现有问题，维护者把它的 Release 改成预发布
+/// （`gh release edit vX --prerelease`）：GitHub 的「最新版」随之退回上一版，装机脚本、
+/// 自动升级、桌面 App 都不再拿到它；已经装上的据此换回去。
+/// 查不到这个版本的 Release（本机编的、还没发的）不算撤回。
+///
+/// 测试可设 `DOCK_UPGRADE_YANKED`（逗号分隔的版本）代替查 GitHub。
+pub(crate) fn is_yanked(version: &str) -> Result<bool, UpgradeError> {
+    let version = version.trim_start_matches('v');
+    if let Ok(list) = std::env::var("DOCK_UPGRADE_YANKED") {
+        return Ok(list
+            .split(',')
+            .any(|v| v.trim().trim_start_matches('v') == version));
+    }
+    let url = format!("https://api.github.com/repos/{REPO}/releases/tags/v{version}");
+    let Some(body) = http_get_found(&url)? else {
+        return Ok(false);
+    };
+    let release: Release = serde_json::from_str(&body)
+        .map_err(|e| UpgradeError::Message(format!("无法解析 GitHub release：{e}")))?;
+    Ok(release.prerelease && !release.draft)
 }
 
 /// 下载、校验、原子替换 `install_dir/dock`，回装好的路径和它 `--version` 的输出。
@@ -287,6 +419,36 @@ fn http_get(url: &str) -> Result<String, UpgradeError> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// 同 [`http_get`]，但 404 回 `None`（这个 Release 不存在）。
+fn http_get_found(url: &str) -> Result<Option<String>, UpgradeError> {
+    let output = Command::new("curl")
+        .args(["-sSL"])
+        .args(CURL_LIMITS)
+        .args(["--max-time", "60", "-w", "\n%{http_code}"])
+        .args([
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-H",
+            "User-Agent: dock-upgrade",
+            url,
+        ])
+        .output()
+        .map_err(|e| UpgradeError::Message(format!("需要 curl 访问 GitHub：{e}")))?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let (body, code) = text.rsplit_once('\n').unwrap_or(("", text.as_ref()));
+    match (output.status.success(), code.trim()) {
+        (true, "200") => Ok(Some(body.to_string())),
+        (true, "404") => Ok(None),
+        (true, code) => Err(UpgradeError::Message(format!(
+            "请求失败：{url}：HTTP {code}"
+        ))),
+        (false, _) => Err(UpgradeError::Message(format!(
+            "请求失败：{url}：{}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))),
+    }
+}
+
 fn detect_target() -> Result<String, UpgradeError> {
     let out = Command::new("uname")
         .arg("-s")
@@ -359,6 +521,7 @@ fn atomic_install(
         download(&url, &archive)?;
     }
     download(&format!("{base}/{file}.sha256"), &checksum)?;
+    verify_checksum_signature(tag, &base, &file, &checksum, tmp)?;
 
     let expected = fs::read_to_string(&checksum)
         .map_err(|e| UpgradeError::Message(format!("读 sha256 失败：{e}")))?
@@ -399,6 +562,7 @@ fn atomic_install(
             .set_permissions(fs::Permissions::from_mode(0o755))?;
     }
     let final_path = install_dir.join(ASSET);
+    keep_previous(&final_path, install_dir);
     staged.persist(&final_path).map_err(|e| {
         UpgradeError::Message(format!("无法替换 {}：{}", final_path.display(), e.error))
     })?;
@@ -418,6 +582,32 @@ fn atomic_install(
     Ok((final_path, text))
 }
 
+/// sha256 文件的签名（见 `signature.rs`）：从 [`signature::FIRST_SIGNED`] 起的版本必须有、必须对。
+fn verify_checksum_signature(
+    tag: &str,
+    base: &str,
+    file: &str,
+    checksum: &Path,
+    tmp: &Path,
+) -> Result<(), UpgradeError> {
+    let Some(pubkey) = super::signature::release_pubkey() else {
+        return Ok(());
+    };
+    if !super::signature::requires_signature(tag) {
+        return Ok(());
+    }
+    let sig_path = tmp.join(format!("{file}.sha256.sig"));
+    download(&format!("{base}/{file}.sha256.sig"), &sig_path).map_err(|e| {
+        UpgradeError::Message(format!(
+            "{tag} 的安装包没有签名，拒绝安装（刚发布的版本可能还没签好，过一会儿再试）：{e}"
+        ))
+    })?;
+    let sig = fs::read_to_string(&sig_path)?;
+    let data = fs::read(checksum)?;
+    super::signature::verify(&data, &sig, tag, &pubkey)
+        .map_err(|e| UpgradeError::Message(format!("{tag} 验签失败：{e}")))
+}
+
 /// 装到的不是当前在跑的这份（比如 cargo install 到 ~/.cargo/bin）：「升级完成」之后
 /// 用户敲 dock 仍是旧版，必须说清楚。
 fn warn_if_not_running_binary(installed: &Path) {
@@ -429,7 +619,7 @@ fn warn_if_not_running_binary(installed: &Path) {
     };
     if current != installed {
         eprintln!(
-            "注意：当前运行的是 {}，新版装到了 {}。用 DOCK_INSTALL_DIR 指向前者所在目录，或调整 PATH 让后者先命中。",
+            "注意：当前运行的是 {}，这次换的是 {}。用 DOCK_INSTALL_DIR 指向前者所在目录，或调整 PATH 让后者先命中。",
             current.display(),
             installed.display()
         );
@@ -584,11 +774,105 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "dock 9.9.9");
-        let names: Vec<_> = fs::read_dir(install.path())
+        let mut names: Vec<_> = fs::read_dir(install.path())
             .unwrap()
-            .map(|e| e.unwrap().file_name())
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
-        assert_eq!(names, vec![std::ffi::OsString::from(ASSET)]);
+        names.sort();
+        // 换下来的旧版留作 --rollback 用，别的临时文件一个不剩。
+        assert_eq!(names, vec![PREVIOUS, ASSET]);
+        assert_eq!(
+            fs::read_to_string(install.path().join(PREVIOUS)).unwrap(),
+            "old"
+        );
+    }
+
+    fn signed_fixture() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/signed-release")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn signed_release_installs_and_unsigned_or_mismatched_ones_do_not() {
+        let fixture = signed_fixture();
+        let key = fs::read_to_string(fixture.join("test.pub")).unwrap();
+        let install = tempfile::tempdir().unwrap();
+        let _env = dock_base::test_env::scoped()
+            .set("DOCK_BASE_URL", format!("file://{}", fixture.display()))
+            .set("DOCK_UPGRADE_PUBKEY", key.trim());
+        let (_, text) = atomic_install("v0.5.0", "t", install.path(), false).unwrap();
+        assert_eq!(text, "dock 0.5.0");
+
+        // 同一份合法签名拿来冒充 0.6.0：拒。
+        fs::remove_file(install.path().join(ASSET)).unwrap();
+        let err = atomic_install("v0.6.0", "t", install.path(), false).unwrap_err();
+        assert!(err.to_string().contains("签名是给 v0.5.0 的"), "{err}");
+        assert!(!install.path().join(ASSET).exists());
+
+        // 没有 .sig：拒。
+        let bare = tempfile::tempdir().unwrap();
+        for f in ["dock-t.tar.gz", "dock-t.tar.gz.sha256"] {
+            fs::copy(fixture.join(f), bare.path().join(f)).unwrap();
+        }
+        std::env::set_var("DOCK_BASE_URL", format!("file://{}", bare.path().display()));
+        let err = atomic_install("v0.5.0", "t", install.path(), false).unwrap_err();
+        assert!(err.to_string().contains("没有签名"), "{err}");
+        // 签名开始之前的版本：没有 .sig 照旧能装（撤回时可能退回到它们）。
+        atomic_install("v0.4.1", "t", install.path(), false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rollback_swaps_the_two_binaries_and_can_be_undone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, v: &str| {
+            let p = dir.path().join(name);
+            fs::write(&p, format!("#!/bin/sh\necho 'dock {v}'\n")).unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        write(ASSET, "0.4.2");
+        write(PREVIOUS, "0.4.1");
+
+        let (from, to) = rollback_in(dir.path()).unwrap();
+        assert_eq!((from.as_deref(), to.as_str()), (Some("0.4.2"), "0.4.1"));
+        assert_eq!(
+            binary_version(&dir.path().join(ASSET)).as_deref(),
+            Some("0.4.1")
+        );
+        assert_eq!(
+            binary_version(&dir.path().join(PREVIOUS)).as_deref(),
+            Some("0.4.2")
+        );
+
+        let (from, to) = rollback_in(dir.path()).unwrap();
+        assert_eq!((from.as_deref(), to.as_str()), (Some("0.4.1"), "0.4.2"));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rollback_refuses_a_previous_binary_that_does_not_run() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(ASSET), "current").unwrap();
+        fs::write(dir.path().join(PREVIOUS), "broken").unwrap();
+        let err = rollback_in(dir.path()).unwrap_err();
+        assert!(err.to_string().contains("跑不起来"), "{err}");
+        assert_eq!(
+            fs::read_to_string(dir.path().join(ASSET)).unwrap(),
+            "current"
+        );
+    }
+
+    #[test]
+    fn withdrawal_only_applies_to_stable_releases() {
+        assert!(yank_applies(Channel::Stable, "0.4.2"));
+        assert!(!yank_applies(Channel::Stable, "0.5.0-rc.1"));
+        assert!(!yank_applies(Channel::Pre, "0.4.2"));
+        let _env = dock_base::test_env::scoped().set("DOCK_UPGRADE_YANKED", "v0.4.2, 0.4.3");
+        assert!(is_yanked("0.4.2").unwrap());
+        assert!(is_yanked("v0.4.3").unwrap());
+        assert!(!is_yanked("0.4.1").unwrap());
     }
 
     #[cfg(unix)]

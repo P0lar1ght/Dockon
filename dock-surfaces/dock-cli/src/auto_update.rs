@@ -15,6 +15,9 @@
 //!   （cargo 编的、桌面 App 里内置的 `dock-cli`、别的宿主拷走的）——那些有各自的升级路径，
 //!   替换 `~/.local/bin/dock` 对它们没用还会误导。
 //! - `mode = "notify"`：只查、只提示，和 Codex 一样让用户自己跑 `dock upgrade`。
+//! - 撤回（止损）：正在跑的正式版在 GitHub 上被改成了预发布（[`is_yanked`]），远端最新版
+//!   反而比它旧——后台换回远端那版，状态项「已退回 vX」。
+//! - 用户 `dock upgrade --rollback` 退掉的版本记在 `skipped`：不再自动装回，出了比它新的才装。
 //!
 //! 全程不往终端写字：TUI 占着整个屏幕，一行 stderr 就会把画面弄花。
 
@@ -32,7 +35,8 @@ use dock_spine::{StatusItem, StatusItems, STATUS_ITEMS};
 use serde::{Deserialize, Serialize};
 
 use crate::setup::upgrade::{
-    install_dir, install_release, is_remote_newer, normalize_tag, resolve_remote_version, Channel,
+    binary_version, install_dir, install_release, is_remote_newer, is_yanked, normalize_tag,
+    resolve_remote_version, yank_applies, Channel,
 };
 
 /// 多久查一次远端（也是装失败后同一版本的重试间隔）。
@@ -60,6 +64,12 @@ pub struct UpdateState {
     pub failed_version: Option<String>,
     #[serde(default)]
     pub failed_ms: u64,
+    /// `dock upgrade --rollback` 退掉的版本：不再自动装回，出了比它新的才装。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<String>,
+    /// 查到被撤回的版本（只记正在跑的那版）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yanked: Option<String>,
 }
 
 /// 要给用户看的。
@@ -69,6 +79,13 @@ pub enum UpdateNotice {
     Installed { version: String },
     /// 有新版但没装（`notify`，或装失败了）。
     Available {
+        version: String,
+        error: Option<String>,
+    },
+    /// 正在跑的版本被撤回了，已在后台换回 `version`，重启生效。
+    RolledBack { version: String },
+    /// 正在跑的版本被撤回了，还没换回 `version`（`notify`，或装失败了）。
+    Yanked {
         version: String,
         error: Option<String>,
     },
@@ -97,6 +114,26 @@ impl UpdateNotice {
                     ..StatusItem::new(UPDATE_STATUS_ID, format!("新版 v{version}"))
                 }
             }
+            Self::RolledBack { version } => StatusItem {
+                tone: Tone::Warning,
+                tooltip: Some(format!(
+                    "dock v{current} 发布后发现了问题、已被撤回，已在后台换回 v{version}，重启 dock 生效"
+                )),
+                ..StatusItem::new(UPDATE_STATUS_ID, format!("已退回 v{version}"))
+            },
+            Self::Yanked { version, error } => {
+                let mut tip = format!(
+                    "dock v{current} 发布后发现了问题、已被撤回：运行 dock upgrade 换回 v{version}"
+                );
+                if let Some(e) = error {
+                    tip.push_str(&format!("。自动换回没成功：{e}"));
+                }
+                StatusItem {
+                    tone: Tone::Warning,
+                    tooltip: Some(tip),
+                    ..StatusItem::new(UPDATE_STATUS_ID, format!("v{current} 已撤回"))
+                }
+            }
         }
     }
 }
@@ -113,23 +150,86 @@ pub struct UpdatePlan {
 
 /// 这个进程要不要自动升级；`None` = 整个不跑（条件见模块文档）。
 pub fn update_plan() -> Option<UpdatePlan> {
-    if cfg!(debug_assertions) || env_set("DOCK_DISABLE_AUTOUPDATE") || env_set("DOCK_VERSION") {
-        return None;
+    update_plan_or_reason().ok()
+}
+
+/// 同 [`update_plan`]，不跑时回原因（`dock doctor` 用）。
+pub(crate) fn update_plan_or_reason() -> Result<UpdatePlan, String> {
+    if cfg!(debug_assertions) {
+        return Err("debug 构建不自动升级".into());
+    }
+    if env_set("DOCK_DISABLE_AUTOUPDATE") {
+        return Err("DOCK_DISABLE_AUTOUPDATE 关掉了".into());
+    }
+    if env_set("DOCK_VERSION") {
+        return Err("设了 DOCK_VERSION（钉了版本）".into());
     }
     let (mode, _) = load_update_mode();
     if mode == UpdateMode::Off {
-        return None;
+        return Err("[update] mode = \"off\"".into());
     }
-    let dir = install_dir().ok()?;
-    let exe = std::env::current_exe().ok()?;
+    let dir = install_dir().map_err(|e| e.to_string())?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     if !same_file(&exe, &dir.join("dock")) {
-        return None;
+        return Err(format!(
+            "当前跑的不是 {}（cargo 编的、桌面 App 内置的各有各的升级路径）",
+            dir.join("dock").display()
+        ));
     }
-    Some(UpdatePlan {
+    Ok(UpdatePlan {
         mode,
         install_dir: dir,
         current: env!("CARGO_PKG_VERSION").to_string(),
     })
+}
+
+/// `dock doctor` 的一行：（有没有问题，说明）。
+pub(crate) fn doctor_line(
+    plan: Result<&UpdatePlan, &str>,
+    home: &Path,
+    now: u64,
+) -> (bool, String) {
+    let plan = match plan {
+        Ok(p) => p,
+        Err(reason) => return (true, format!("不跑：{reason}")),
+    };
+    let state = read_state(home);
+    let mut parts = vec![match plan.mode {
+        UpdateMode::Notify => "只提示（notify）".to_string(),
+        _ => "自动安装".to_string(),
+    }];
+    if state.checked_ms == 0 {
+        parts.push("还没查过".into());
+    } else {
+        let mins = now.saturating_sub(state.checked_ms) / 60_000;
+        let ago = match mins {
+            0 => "刚刚".to_string(),
+            m if m < 60 => format!("{m} 分钟前"),
+            m => format!("{} 小时前", m / 60),
+        };
+        parts.push(format!(
+            "{ago}查过，远端最新 v{}",
+            state.latest.as_deref().unwrap_or("?")
+        ));
+    }
+    if let Some(v) = &state.skipped {
+        parts.push(format!("跳过 v{v}（--rollback 退掉的）"));
+    }
+    if state.yanked.as_deref() == Some(plan.current.as_str()) {
+        parts.push(format!("当前 v{} 已被撤回", plan.current));
+    }
+    if let Some(prev) = binary_version(&plan.install_dir.join(crate::setup::upgrade::PREVIOUS)) {
+        parts.push(format!("上一版 v{prev} 还在，可 dock upgrade --rollback"));
+    }
+    let mut ok = true;
+    if let Some(e) = &state.error {
+        ok = false;
+        match &state.failed_version {
+            Some(v) => parts.push(format!("装 v{v} 失败：{e}")),
+            None => parts.push(format!("上次没查成：{e}")),
+        }
+    }
+    (ok, parts.join("；"))
 }
 
 fn env_set(key: &str) -> bool {
@@ -162,6 +262,26 @@ pub fn read_state(home: &Path) -> UpdateState {
         .unwrap_or_default()
 }
 
+/// 手动 `dock upgrade` 装好了：之前 `--rollback` 记下的跳过作废。
+pub(crate) fn clear_skip(home: &Path) {
+    let mut state = read_state(home);
+    if state.skipped.take().is_some() {
+        let _ = write_state(home, &state);
+    }
+}
+
+/// `dock upgrade --rollback` 从 `from` 换到了 `to`：往回退就记下 `from` 不再自动装，
+/// 往前换（再跑一次 --rollback）就清掉。回记下的版本。
+pub(crate) fn record_rollback(home: &Path, from: Option<&str>, to: &str) -> Option<String> {
+    let mut state = read_state(home);
+    state.skipped = from.filter(|f| newer(f, to)).map(str::to_string);
+    state.failed_version = None;
+    state.failed_ms = 0;
+    let _ = fs::create_dir_all(home);
+    let _ = write_state(home, &state);
+    state.skipped
+}
+
 fn write_state(home: &Path, state: &UpdateState) -> io::Result<()> {
     let body = serde_json::to_string_pretty(state).map_err(io::Error::other)?;
     let mut tmp = tempfile::NamedTempFile::new_in(home)?;
@@ -176,19 +296,9 @@ fn newer(a: &str, b: &str) -> bool {
     is_remote_newer(b, a).unwrap_or(false)
 }
 
-/// 安装目录里那份 dock 的版本（`dock --version` → `dock 0.4.1`）。
+/// 安装目录里那份 dock 的版本。
 fn disk_version(install_dir: &Path) -> Option<String> {
-    let out = std::process::Command::new(install_dir.join("dock"))
-        .arg("--version")
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    String::from_utf8_lossy(&out.stdout)
-        .split_whitespace()
-        .last()
-        .map(|v| v.trim_start_matches('v').to_string())
+    binary_version(&install_dir.join("dock"))
 }
 
 /// 跑一轮（阻塞：上网、下载、换文件）：到点就查，有新版且该装就装，回要给用户看的。
@@ -209,10 +319,23 @@ pub fn run_once(plan: &UpdatePlan, home: &Path, now: u64) -> Option<UpdateNotice
         let due =
             state.checked_ms == 0 || state.checked_ms > now || now - state.checked_ms >= every;
         if due {
-            match resolve_remote_version(Channel::from_env()) {
+            let channel = Channel::from_env();
+            match resolve_remote_version(channel) {
                 Ok(tag) => {
+                    let latest = tag.trim_start_matches('v').to_string();
+                    // 远端最新比自己还旧：问一句自己是不是被撤回了。查不到就沿用上次的结论。
+                    state.yanked =
+                        if newer(&plan.current, &latest) && yank_applies(channel, &plan.current) {
+                            match is_yanked(&plan.current) {
+                                Ok(true) => Some(plan.current.clone()),
+                                Ok(false) => None,
+                                Err(_) => state.yanked.take(),
+                            }
+                        } else {
+                            None
+                        };
                     state.checked_ms = now;
-                    state.latest = Some(tag.trim_start_matches('v').to_string());
+                    state.latest = Some(latest);
                     state.error = None;
                 }
                 // 上不了网：留着上次的结果，下一轮再问。
@@ -222,12 +345,24 @@ pub fn run_once(plan: &UpdatePlan, home: &Path, now: u64) -> Option<UpdateNotice
         }
     }
     let latest = state.latest.clone()?;
-    if !newer(&latest, &plan.current) {
-        return None;
-    }
-    let on_disk = |dir: &Path| disk_version(dir).is_some_and(|v| !newer(&latest, &v));
-    if on_disk(&plan.install_dir) {
-        return Some(UpdateNotice::Installed { version: latest });
+    let yanked =
+        state.yanked.as_deref() == Some(plan.current.as_str()) && newer(&plan.current, &latest);
+    if yanked {
+        // 别的进程（或手动）已经换回去了。
+        if disk_version(&plan.install_dir).is_some_and(|v| !newer(&v, &latest)) {
+            return Some(UpdateNotice::RolledBack { version: latest });
+        }
+    } else {
+        if !newer(&latest, &plan.current) {
+            return None;
+        }
+        // 用户亲手退掉的版本不自动装回。
+        if state.skipped.as_deref().is_some_and(|s| !newer(&latest, s)) {
+            return None;
+        }
+        if disk_version(&plan.install_dir).is_some_and(|v| !newer(&latest, &v)) {
+            return Some(UpdateNotice::Installed { version: latest });
+        }
     }
     let backoff = state.failed_version.as_deref() == Some(latest.as_str())
         && state.failed_ms <= now
@@ -239,7 +374,11 @@ pub fn run_once(plan: &UpdatePlan, home: &Path, now: u64) -> Option<UpdateNotice
                 state.failed_version = None;
                 state.failed_ms = 0;
                 let _ = write_state(home, &state);
-                return Some(UpdateNotice::Installed { version: latest });
+                return Some(if yanked {
+                    UpdateNotice::RolledBack { version: latest }
+                } else {
+                    UpdateNotice::Installed { version: latest }
+                });
             }
             Err(e) => {
                 state.error = Some(e.to_string());
@@ -254,9 +393,16 @@ pub fn run_once(plan: &UpdatePlan, home: &Path, now: u64) -> Option<UpdateNotice
     } else {
         None
     };
-    Some(UpdateNotice::Available {
-        version: latest,
-        error,
+    Some(if yanked {
+        UpdateNotice::Yanked {
+            version: latest,
+            error,
+        }
+    } else {
+        UpdateNotice::Available {
+            version: latest,
+            error,
+        }
     })
 }
 
@@ -436,6 +582,13 @@ mod tests {
                     version: version.into(),
                     error: None,
                 },
+                UpdateNotice::RolledBack {
+                    version: version.into(),
+                },
+                UpdateNotice::Yanked {
+                    version: version.into(),
+                    error: None,
+                },
             ] {
                 let text = notice.item().text;
                 assert!(width(&text) <= 20, "{text} 占 {} 列", width(&text));
@@ -570,6 +723,159 @@ mod tests {
             Some(UpdateNotice::Installed {
                 version: "0.4.1".into()
             })
+        );
+    }
+
+    #[test]
+    fn a_withdrawn_version_is_swapped_back_to_the_latest_release() {
+        let rig = rig("0.4.2");
+        fake_release(&rig.release, "0.4.1");
+        let _env = test_env::scoped()
+            .set("DOCK_UPGRADE_REMOTE_VERSION", "0.4.1")
+            .set("DOCK_UPGRADE_YANKED", "0.4.2")
+            .set("DOCK_BASE_URL", format!("file://{}", rig.release.display()))
+            .remove("DOCK_CHANNEL");
+        let p = plan(&rig, UpdateMode::Install, "0.4.2");
+        assert_eq!(
+            run_once(&p, &rig.home, 1_000),
+            Some(UpdateNotice::RolledBack {
+                version: "0.4.1".into()
+            })
+        );
+        assert_eq!(disk_version(&rig.bin).as_deref(), Some("0.4.1"));
+        // 撤回的那版留作上一版，还能手动换回去。
+        assert_eq!(
+            binary_version(&rig.bin.join(crate::setup::upgrade::PREVIOUS)).as_deref(),
+            Some("0.4.2")
+        );
+        assert_eq!(read_state(&rig.home).yanked.as_deref(), Some("0.4.2"));
+        // 同一个进程下一轮：已经换好了，只提示重启，不再下载。
+        fs::remove_dir_all(&rig.release).unwrap();
+        assert_eq!(
+            run_once(&p, &rig.home, 2_000),
+            Some(UpdateNotice::RolledBack {
+                version: "0.4.1".into()
+            })
+        );
+    }
+
+    #[test]
+    fn notify_mode_only_says_the_version_was_withdrawn() {
+        let rig = rig("0.4.2");
+        let _env = test_env::scoped()
+            .set("DOCK_UPGRADE_REMOTE_VERSION", "0.4.1")
+            .set("DOCK_UPGRADE_YANKED", "0.4.2")
+            .remove("DOCK_CHANNEL");
+        let p = plan(&rig, UpdateMode::Notify, "0.4.2");
+        assert_eq!(
+            run_once(&p, &rig.home, 1_000),
+            Some(UpdateNotice::Yanked {
+                version: "0.4.1".into(),
+                error: None
+            })
+        );
+        assert_eq!(disk_version(&rig.bin).as_deref(), Some("0.4.2"));
+    }
+
+    #[test]
+    fn an_older_remote_alone_does_not_downgrade() {
+        // 本机编的、还没发布的新版：远端比它旧，但它没被撤回。
+        let rig = rig("0.4.2");
+        fake_release(&rig.release, "0.4.1");
+        let _env = test_env::scoped()
+            .set("DOCK_UPGRADE_REMOTE_VERSION", "0.4.1")
+            .set("DOCK_UPGRADE_YANKED", "")
+            .set("DOCK_BASE_URL", format!("file://{}", rig.release.display()))
+            .remove("DOCK_CHANNEL");
+        let p = plan(&rig, UpdateMode::Install, "0.4.2");
+        assert_eq!(run_once(&p, &rig.home, 1_000), None);
+        assert_eq!(disk_version(&rig.bin).as_deref(), Some("0.4.2"));
+        // 预发布谈不上撤回，也不去问。
+        let pre = super::tests::rig("0.5.0-rc.1");
+        std::env::set_var("DOCK_UPGRADE_YANKED", "0.5.0-rc.1");
+        let p = plan(&pre, UpdateMode::Install, "0.5.0-rc.1");
+        assert_eq!(run_once(&p, &pre.home, 1_000), None);
+    }
+
+    #[test]
+    fn a_version_rolled_back_by_hand_is_not_reinstalled() {
+        let rig = rig("0.4.1");
+        fake_release(&rig.release, "0.4.2");
+        let _env = test_env::scoped()
+            .set("DOCK_UPGRADE_REMOTE_VERSION", "0.4.2")
+            .set("DOCK_BASE_URL", format!("file://{}", rig.release.display()))
+            .remove("DOCK_CHANNEL");
+        run_once(&plan(&rig, UpdateMode::Install, "0.4.1"), &rig.home, 1_000);
+        assert_eq!(disk_version(&rig.bin).as_deref(), Some("0.4.2"));
+
+        // dock upgrade --rollback
+        let (from, to) = crate::setup::upgrade::rollback_in(&rig.bin).unwrap();
+        assert_eq!((from.as_deref(), to.as_str()), (Some("0.4.2"), "0.4.1"));
+        assert_eq!(
+            record_rollback(&rig.home, from.as_deref(), &to).as_deref(),
+            Some("0.4.2")
+        );
+        assert_eq!(disk_version(&rig.bin).as_deref(), Some("0.4.1"));
+
+        // 重启后跑的是 0.4.1，远端还是 0.4.2：不装回去，也不提示。
+        let p = plan(&rig, UpdateMode::Install, "0.4.1");
+        let later = 1_000 + CHECK_EVERY.as_millis() as u64;
+        assert_eq!(run_once(&p, &rig.home, later), None);
+        assert_eq!(disk_version(&rig.bin).as_deref(), Some("0.4.1"));
+
+        // 出了更新的版本才升级。
+        fake_release(&rig.release, "0.4.3");
+        std::env::set_var("DOCK_UPGRADE_REMOTE_VERSION", "0.4.3");
+        assert_eq!(
+            run_once(&p, &rig.home, later * 2),
+            Some(UpdateNotice::Installed {
+                version: "0.4.3".into()
+            })
+        );
+    }
+
+    #[test]
+    fn rolling_forward_again_clears_the_skip() {
+        let rig = rig("0.4.2");
+        assert_eq!(
+            record_rollback(&rig.home, Some("0.4.2"), "0.4.1").as_deref(),
+            Some("0.4.2")
+        );
+        assert_eq!(record_rollback(&rig.home, Some("0.4.1"), "0.4.2"), None);
+        assert_eq!(read_state(&rig.home).skipped, None);
+    }
+
+    #[test]
+    fn doctor_says_why_it_is_off_and_what_it_last_saw() {
+        let rig = rig("0.4.2");
+        let (ok, line) = doctor_line(Err("debug 构建不自动升级"), &rig.home, 0);
+        assert!(ok);
+        assert_eq!(line, "不跑：debug 构建不自动升级");
+
+        let p = plan(&rig, UpdateMode::Install, "0.4.2");
+        let (ok, line) = doctor_line(Ok(&p), &rig.home, 0);
+        assert!(ok);
+        assert_eq!(line, "自动安装；还没查过");
+
+        fake_dock(&rig.bin.join(crate::setup::upgrade::PREVIOUS), "0.4.1");
+        write_state(
+            &rig.home,
+            &UpdateState {
+                checked_ms: 1_000,
+                latest: Some("0.4.3".into()),
+                error: Some("下载失败".into()),
+                failed_version: Some("0.4.3".into()),
+                skipped: Some("0.4.2".into()),
+                ..UpdateState::default()
+            },
+        )
+        .unwrap();
+        let (ok, line) = doctor_line(Ok(&p), &rig.home, 1_000 + 3 * 3_600_000);
+        assert!(!ok);
+        assert_eq!(
+            line,
+            "自动安装；3 小时前查过，远端最新 v0.4.3；跳过 v0.4.2（--rollback 退掉的）；\
+             上一版 v0.4.1 还在，可 dock upgrade --rollback；装 v0.4.3 失败：下载失败"
         );
     }
 

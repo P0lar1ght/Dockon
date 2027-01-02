@@ -13,7 +13,8 @@
 // 自动升级（src-tauri/src/updater.rs）：release 打包顺带出签过名的 Dock_<架构>.app.tar.gz 和 latest.json，
 // 放在 bundle/updater/。私钥默认读 ~/.tauri/dock-updater.key（DOCK_UPDATER_KEY 换路径，或直接给
 // TAURI_SIGNING_PRIVATE_KEY）；没有私钥就不出更新包，只打 App / dmg。
-//   npm run bundle -- --upload  # 打完把 dmg、更新包、latest.json 传到 v<版本> 那个 Release（gh，覆盖同名）
+//   npm run bundle -- --upload  # 打完把 dmg、更新包、latest.json 传到 v<版本> 那个 Release（gh，覆盖同名），
+//                               # 再给终端版的安装包签名（scripts/sign-cli.mjs）
 // 其余参数原样交给 tauri build（如 --bundles app、--target）。
 
 import { execFileSync } from "node:child_process";
@@ -21,6 +22,8 @@ import { copyFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSy
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { releaseNotes } from "./release-notes.mjs";
+import { hasSigningKey, signCliRelease } from "./sign-cli.mjs";
 
 const gui = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repo = resolve(gui, "..");
@@ -122,10 +125,20 @@ const first = [...dmgs, ...packages];
 if (upload) {
   if (first.length) run("gh", ["release", "upload", tag, ...first, "--clobber", "--repo", REPO], gui);
   if (manifest) run("gh", ["release", "upload", tag, manifest, "--clobber", "--repo", REPO], gui);
+  // 终端版的安装包也签上（dock 0.4.2 起装之前验签，预发布也一样）。按有没有私钥判断，不看 latest.json：
+  // 预发布不出 latest.json，但它的终端版照样要签。
+  if (debug) {
+    // 自测包不上传终端版签名。
+  } else if (hasSigningKey()) {
+    signCliRelease(tag);
+  } else {
+    console.warn(`没有签名私钥：终端版安装包没签，0.4.2 起的 dock 装不上 ${tag}。到有私钥的机器上跑 node scripts/sign-cli.mjs ${tag}。`);
+  }
 } else if (first.length) {
   console.log(`\n传到 Release（先包后 latest.json）：`);
   console.log(`  gh release upload ${tag} ${first.join(" ")} --clobber --repo ${REPO}`);
   if (manifest) console.log(`  gh release upload ${tag} ${manifest} --clobber --repo ${REPO}`);
+  console.log(`  node scripts/sign-cli.mjs ${tag}   # 给终端版安装包签名`);
   console.log(`或重跑时加 --upload。`);
 }
 
@@ -150,7 +163,8 @@ function writeUpdaterManifest() {
   copyFileSync(join(macos, `${tarball}.sig`), join(out, `${name}.sig`));
   const manifest = {
     version,
-    notes: `https://github.com/${REPO}/releases/tag/${tag}`,
+    // App 的「重启更新」和空闲弹窗里显示；完整的说明 App 里链到 Release 页。
+    notes: releaseNotes(readFileSync(join(gui, "..", "CHANGELOG.md"), "utf8"), version) ?? "",
     pub_date: new Date().toISOString(),
     platforms: {
       [`darwin-${arch}`]: {

@@ -36,6 +36,7 @@ enum Mode {
     Init,
     Doctor,
     Upgrade(dock_cli::UpgradeArgs),
+    Uninstall(dock_cli::UninstallArgs),
 }
 
 enum DeviceCmd {
@@ -85,10 +86,12 @@ fn parse_args() -> (Mode, ResumeArg) {
         let cmd = args.next().unwrap();
         let mut check = false;
         let mut force = false;
+        let mut rollback = false;
         for arg in args.by_ref() {
             match arg.as_str() {
                 "--check" => check = true,
                 "--force" => force = true,
+                "--rollback" => rollback = true,
                 "-h" | "--help" => {
                     print_help();
                     std::process::exit(0);
@@ -100,12 +103,38 @@ fn parse_args() -> (Mode, ResumeArg) {
         if cmd == "update" && force {
             usage_error("dock update 只检查版本，不用 --force；要升级请用 dock upgrade [--force]");
         }
-        let mode = if cmd == "update" || check {
+        if rollback && (cmd == "update" || check) {
+            usage_error("--rollback 会换掉二进制，不能和 --check / dock update 一起用");
+        }
+        let mode = if rollback {
+            dock_cli::UpgradeMode::Rollback
+        } else if cmd == "update" || check {
             dock_cli::UpgradeMode::Check
         } else {
             dock_cli::UpgradeMode::Install
         };
         return (Mode::Upgrade(dock_cli::UpgradeArgs { mode, force }), resume);
+    }
+    if args.peek().is_some_and(|a| a == "uninstall") {
+        args.next();
+        let mut un = dock_cli::UninstallArgs {
+            all: false,
+            yes: false,
+            force: false,
+        };
+        for arg in args.by_ref() {
+            match arg.as_str() {
+                "--all" => un.all = true,
+                "--yes" | "-y" => un.yes = true,
+                "--force" => un.force = true,
+                "-h" | "--help" => {
+                    print_help();
+                    std::process::exit(0);
+                }
+                other => usage_error(&format!("dock uninstall 不认识参数 {other}")),
+            }
+        }
+        return (Mode::Uninstall(un), resume);
     }
     if args.peek().is_some_and(|a| a == "mcp") {
         args.next();
@@ -350,7 +379,8 @@ Usage:
   dock [options]
   dock init
   dock doctor
-  dock upgrade [--check] [--force]
+  dock upgrade [--check | --rollback] [--force]
+  dock uninstall [--all] [--yes] [--force]
   dock update --check
   dock serve --origin <origin> [--application <id>] [--bind <addr>] [options]
   dock serve --remote [--bind <addr>] [options]
@@ -376,11 +406,20 @@ glibc hints, and --version. Exit 0 only when every check passes; problems → no
 upgrade: download the release binary (sha256 → staged .new → mv → --version), same
 atomic replace as install.sh. Refuses if another dock process or a *.lock under
 $DOCK_HOME is currently held (no session mtime heuristic), unless --force. --check only
-reports versions.
+reports versions. Each upgrade keeps the replaced binary as .dock.previous next to it;
+--rollback swaps the two back (run it again to undo) and auto-update skips the version
+you left until a newer one ships. A release marked prerelease on GitHub after shipping
+counts as withdrawn: upgrade / auto-update move you back to the latest release.
   DOCK_CHANNEL=stable|pre   stable=latest; pre requires a GitHub prerelease (no fallback)
   DOCK_VERSION / DOCK_BASE_URL / DOCK_INSTALL_DIR   same knobs as install.sh
 
 update: always --check only (never installs). Use dock upgrade to install.
+
+uninstall: remove what install.sh / dock upgrade put down: the dock binary (and the
+kept previous one) in the install dir, and the PATH lines install.sh added to your shell
+config (only the marked lines). $DOCK_HOME (sessions, config, secrets, memory) stays
+unless --all, which asks you to type yes first (--yes skips the question). The desktop App is
+not touched: drag it to the Trash.
 
 check: validate a plugin / workflow / Agent preset with Dock's own rules, without a
 session (offline tree: real tool table and plugin host, no MCP, no disk plugins).
@@ -489,6 +528,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 std::process::exit(1);
             }
         }
+    }
+    if let Mode::Uninstall(args) = &mode {
+        if let Err(e) = dock_cli::run_uninstall(args) {
+            eprintln!("dock: {e}");
+            std::process::exit(1);
+        }
+        return Ok(());
     }
     if let Mode::McpBrowser = mode {
         // stdout 是协议通道：这里什么都不能往 stdout 打。
@@ -651,7 +697,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         | Mode::Check(_)
         | Mode::Init
         | Mode::Doctor
-        | Mode::Upgrade(_) => {
+        | Mode::Upgrade(_)
+        | Mode::Uninstall(_) => {
             unreachable!("handled before install_app")
         }
     }

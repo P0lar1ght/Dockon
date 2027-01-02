@@ -829,7 +829,7 @@ dependencies = [
 
 [[package]]
 name = "dock-gui"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "keyring",
  "objc2",
@@ -838,6 +838,7 @@ dependencies = [
  "portable-pty",
  "security-framework 3.7.0",
  "security-framework-sys",
+ "semver",
  "serde",
  "serde_json",
  "tauri",

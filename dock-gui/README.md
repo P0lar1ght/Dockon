@@ -67,6 +67,12 @@ npm run bundle -- --debug --bundles app  # 快速自测
   （`DOCK_UPDATER_KEY` 换路径），没有就只打 App / dmg、不出更新包。**私钥丢了已装的 App 就收不到更新了**，要备份。
 - 产物在 `src-tauri/target/release/bundle/updater/`：`Dock_aarch64.app.tar.gz`、`.sig`、`latest.json`。上传时先包后 `latest.json`。
 - debug 构建和 `DOCK_DISABLE_AUTOUPDATE=1` 不跑。
+- 更新内容：`latest.json` 的 `notes` 是打包时从 `CHANGELOG.md` 这一版提炼的几行（`scripts/release-notes.mjs`：每条新增的
+  粗体标题，最多 6 条，修复、变更只报个数），显示在空闲弹窗、「重启更新」的悬停说明和「关于」页；完整的链到 Release 页。
+- 撤回：正在跑的版本在 GitHub 上被改成了预发布（见 `docs/DEVELOPMENT.md`「撤回一个版本」），远端 `latest.json` 退回上一版。
+  查到远端比自己旧时，用系统的 curl 问一句 GitHub 自己那版是不是预发布（测试可设 `DOCK_UPGRADE_YANKED=0.4.2`），
+  是就放行装旧版（`version_comparator`），照常下载、落盘（`pending.json` 记 `downgrade`，重开也认得），
+  侧栏变成「重启换回」。这是唯一会装旧版的情况。
 
 ## 环境变量
 
