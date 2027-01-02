@@ -173,6 +173,16 @@ pub fn run_uninstall(args: &UninstallArgs) -> Result<(), String> {
             return Ok(());
         }
     }
+    // 文件删掉之后就取不到规范路径了：先记下正在跑的这份是不是安装目录里那份。
+    let running = std::env::current_exe()
+        .and_then(fs::canonicalize)
+        .ok()
+        .filter(|exe| {
+            fs::canonicalize(paths.install_dir.join("dock"))
+                .ok()
+                .as_ref()
+                != Some(exe)
+        });
     let report = uninstall_in(&paths, args.all).map_err(|e| format!("卸载没做完：{e}"))?;
     for p in &report.removed {
         println!("已删除 {}", tilde(p));
@@ -186,15 +196,9 @@ pub fn run_uninstall(args: &UninstallArgs) -> Result<(), String> {
     if report.removed.is_empty() && report.cleaned.is_empty() {
         println!("{} 下没有 Dock 装的东西。", tilde(&paths.install_dir));
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if !report
-            .removed
-            .iter()
-            .any(|p| fs::canonicalize(p).ok() == fs::canonicalize(&exe).ok())
-            && exe.exists()
-        {
-            println!("正在跑的 {} 不是 install.sh 装的，没动它。", tilde(&exe));
-        }
+    // 删之前记下的：正在跑的这份不在安装目录里（cargo 编的、别处拷的），卸载管不到它。
+    if let Some(exe) = running.filter(|exe| exe.exists()) {
+        println!("正在跑的 {} 不是 install.sh 装的，没动它。", tilde(&exe));
     }
     if !args.all && paths.dock_home.is_dir() {
         println!(

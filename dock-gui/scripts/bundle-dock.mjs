@@ -23,7 +23,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { releaseNotes } from "./release-notes.mjs";
-import { signCliRelease } from "./sign-cli.mjs";
+import { hasSigningKey, signCliRelease } from "./sign-cli.mjs";
 
 const gui = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repo = resolve(gui, "..");
@@ -125,8 +125,15 @@ const first = [...dmgs, ...packages];
 if (upload) {
   if (first.length) run("gh", ["release", "upload", tag, ...first, "--clobber", "--repo", REPO], gui);
   if (manifest) run("gh", ["release", "upload", tag, manifest, "--clobber", "--repo", REPO], gui);
-  // 终端版的安装包也签上（dock 0.4.2 起装之前验签）。
-  if (!debug) signCliRelease(tag);
+  // 终端版的安装包也签上（dock 0.4.2 起装之前验签，预发布也一样）。按有没有私钥判断，不看 latest.json：
+  // 预发布不出 latest.json，但它的终端版照样要签。
+  if (debug) {
+    // 自测包不上传终端版签名。
+  } else if (hasSigningKey()) {
+    signCliRelease(tag);
+  } else {
+    console.warn(`没有签名私钥：终端版安装包没签，0.4.2 起的 dock 装不上 ${tag}。到有私钥的机器上跑 node scripts/sign-cli.mjs ${tag}。`);
+  }
 } else if (first.length) {
   console.log(`\n传到 Release（先包后 latest.json）：`);
   console.log(`  gh release upload ${tag} ${first.join(" ")} --clobber --repo ${REPO}`);

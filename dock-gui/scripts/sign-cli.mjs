@@ -43,6 +43,11 @@ export function signCliRelease(tag) {
   }
 }
 
+/** 本机有没有签名私钥（没有就签不了，要到有私钥的机器上补签）。 */
+export function hasSigningKey() {
+  return Boolean(process.env.TAURI_SIGNING_PRIVATE_KEY) || existsSync(process.env.DOCK_UPDATER_KEY ?? join(homedir(), ".tauri", "dock-updater.key"));
+}
+
 function privateKeyFile(work) {
   if (process.env.TAURI_SIGNING_PRIVATE_KEY) {
     const file = join(work, "key");

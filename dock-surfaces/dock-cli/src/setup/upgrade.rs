@@ -119,7 +119,8 @@ pub fn run_upgrade(args: &UpgradeArgs) -> Result<(), UpgradeError> {
         return Ok(());
     }
 
-    refuse_if_busy(args.force, "升级")?;
+    let what = if yanked { "换回" } else { "升级" };
+    refuse_if_busy(args.force, what)?;
 
     let install_dir = install_dir()?;
     println!("下载 {}", asset_name(&detect_target()?));
@@ -130,7 +131,11 @@ pub fn run_upgrade(args: &UpgradeArgs) -> Result<(), UpgradeError> {
     crate::auto_update::clear_skip(&dock_base::config::dock_home());
     println!("已安装 {text} → {}", final_path.display());
     warn_if_not_running_binary(&final_path);
-    println!("升级完成。上一版留着，出问题可以 dock upgrade --rollback 换回。");
+    if yanked {
+        println!("已换回 v{remote_pretty}。正在跑的 dock 重启后生效。");
+    } else {
+        println!("升级完成。上一版留着，出问题可以 dock upgrade --rollback 换回。");
+    }
     Ok(())
 }
 
