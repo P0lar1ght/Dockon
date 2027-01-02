@@ -8,6 +8,8 @@
 
 ## [Unreleased]
 
+## [0.4.2] - 2027-01-02
+
 ### 新增
 
 - **出问题能换回上一版**：`dock upgrade` 和后台自动升级会把换下来的旧版留着，`dock upgrade --rollback` 一下换回去，
