@@ -216,11 +216,14 @@ curl -fsSL https://raw.githubusercontent.com/P0lar1ght/Dockon/main/install.sh | 
 
 脚本从 [GitHub Release](https://github.com/P0lar1ght/Dockon/releases) 取对应平台的
 `dock-<target>.tar.gz`，校验 sha256 后装进 `~/.local/bin`（不写系统目录、不需要 sudo）。
+`~/.local/bin` 不在 PATH 里时，脚本把它写进你的 shell 配置（zsh 的 `~/.zshrc`、bash 的 `~/.bashrc`
+和登录时读的那个、fish 的 `conf.d/dock.fish`），新开一个终端就能直接敲 `dock`。
 
 | 变量 | 作用 |
 |---|---|
 | `DOCK_VERSION` | 指定版本，如 `v0.1.0`；默认 latest |
 | `DOCK_INSTALL_DIR` | 安装目录，默认 `~/.local/bin` |
+| `DOCK_NO_MODIFY_PATH` | 设为 `1` 时不改 shell 配置，只打印要加的那一行 |
 
 变量要写在 `sh` 前面，写在 `curl` 前面只会传给 `curl`、脚本收不到：
 

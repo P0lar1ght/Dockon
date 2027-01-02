@@ -233,7 +233,7 @@ pub fn run_once(plan: &UpdatePlan, home: &Path, now: u64) -> Option<UpdateNotice
         && state.failed_ms <= now
         && now - state.failed_ms < every;
     if held && plan.mode == UpdateMode::Install && !backoff {
-        match install_release(&normalize_tag(&latest), &plan.install_dir) {
+        match install_release(&normalize_tag(&latest), &plan.install_dir, false) {
             Ok(_) => {
                 state.error = None;
                 state.failed_version = None;

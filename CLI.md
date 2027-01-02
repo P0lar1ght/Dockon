@@ -35,6 +35,7 @@
 | `DOCK_UPGRADE_REMOTE_VERSION` | 调试用：短路远端版本（测试 `--check`） |
 | `DOCK_UPGRADE_RELEASES_JSON` | 调试用：代替 GitHub releases 列表 JSON（测 `DOCK_CHANNEL=pre`） |
 | `DOCK_SKIP_INIT` | `install.sh` 设为 `1` 时跳过装完后的 `dock init` |
+| `DOCK_NO_MODIFY_PATH` | `install.sh` 设为 `1` 时不改 shell 配置文件（默认安装目录不在 PATH 里就写进去） |
 | `DOCK_DISABLE_AUTOUPDATE` | `1` 时 TUI / `serve --remote` 不自动查、不自动装（桌面 App 同样认它） |
 
 **架构师拍板（进行中 / 通道 / update）：**
@@ -43,7 +44,7 @@
 2. `DOCK_CHANNEL=pre` 且 GitHub 无可用 prerelease → **硬失败**，不回落 latest。
 3. `dock update` 无参只做 `--check`；升级只用 `dock upgrade`。
 
-一键安装脚本 `install.sh` 分三阶段输出进度（下载 / 安装 / 初始化）；TTY 下有阶段标题与 ✓/✗，下载时显示进度条、速度与剩余时间（还没收到数据时显示「连接中… Ns」）；管道非 TTY 降级为朴素行，下载完只打一行大小与平均速度。装完默认调用 `dock init`。
+一键安装脚本 `install.sh` 分三阶段输出进度（下载 / 安装 / 初始化）；TTY 下有阶段标题与 ✓/✗，下载时显示进度条、速度与剩余时间（还没收到数据时显示「连接中… Ns」）；管道非 TTY 降级为朴素行，下载完只打一行大小与平均速度。安装目录不在 PATH 里时写进当前 shell 的配置（zsh：`${ZDOTDIR:-~}/.zshrc`；bash：`~/.bashrc` 加登录 shell 读的 `.bash_profile` / `.bash_login` / `.profile` 里已有的第一个，没有就 `.profile`，不新建 `.bash_profile`；fish：`conf.d/dock.fish`；其它：`~/.profile`），带标记只写一次，那一行自己判断在不在 PATH 里、被读两遍也不叠；`DOCK_NO_MODIFY_PATH=1` 不写。装完默认调用 `dock init`。`dock upgrade` 在终端里手动跑时下载同样画进度条（后台自动升级不画）。
 
 ---
 

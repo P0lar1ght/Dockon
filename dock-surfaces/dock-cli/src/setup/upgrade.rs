@@ -1,7 +1,7 @@
 //! `dock upgrade` / `dock update --check`：复用 install.sh 的原子替换路径。
 
 use std::fs;
-use std::io;
+use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -126,7 +126,9 @@ pub fn run_upgrade(args: &UpgradeArgs) -> Result<(), UpgradeError> {
 
     let install_dir = install_dir()?;
     println!("下载 {}", asset_name(&detect_target()?));
-    let (final_path, text) = install_release(&normalize_tag(&remote), &install_dir)?;
+    // 在终端里手动跑才画进度条；管道、脚本里照旧安静。
+    let progress = std::io::stderr().is_terminal();
+    let (final_path, text) = install_release(&normalize_tag(&remote), &install_dir, progress)?;
     println!("已安装 {text} → {}", final_path.display());
     warn_if_not_running_binary(&final_path);
     println!("升级完成。");
@@ -134,13 +136,14 @@ pub fn run_upgrade(args: &UpgradeArgs) -> Result<(), UpgradeError> {
 }
 
 /// 下载、校验、原子替换 `install_dir/dock`，回装好的路径和它 `--version` 的输出。
-/// 不打印：后台自动升级也走这里。
+/// `progress` 为假时不打印：后台自动升级也走这里。
 pub(crate) fn install_release(
     tag: &str,
     install_dir: &Path,
+    progress: bool,
 ) -> Result<(PathBuf, String), UpgradeError> {
     let target = detect_target()?;
-    atomic_install(tag, &target, install_dir)
+    atomic_install(tag, &target, install_dir, progress)
 }
 
 fn asset_name(target: &str) -> String {
@@ -337,6 +340,7 @@ fn atomic_install(
     tag: &str,
     target: &str,
     install_dir: &Path,
+    progress: bool,
 ) -> Result<(PathBuf, String), UpgradeError> {
     let file = asset_name(target);
     let base = release_base(tag);
@@ -347,7 +351,13 @@ fn atomic_install(
     let archive = tmp.join(&file);
     let checksum = tmp.join(format!("{file}.sha256"));
 
-    download(&format!("{base}/{file}"), &archive)?;
+    let url = format!("{base}/{file}");
+    if progress && !url.starts_with("file://") {
+        super::progress::download_with_bar(&url, &archive, &CURL_LIMITS)
+            .map_err(UpgradeError::Message)?;
+    } else {
+        download(&url, &archive)?;
+    }
     download(&format!("{base}/{file}.sha256"), &checksum)?;
 
     let expected = fs::read_to_string(&checksum)
@@ -567,7 +577,7 @@ mod tests {
         fs::write(install.path().join(ASSET), "old").unwrap();
         let _env = dock_base::test_env::scoped().set("DOCK_BASE_URL", &base);
 
-        atomic_install("v9.9.9", "t", install.path()).unwrap();
+        atomic_install("v9.9.9", "t", install.path(), false).unwrap();
 
         let out = Command::new(install.path().join(ASSET))
             .arg("--version")
@@ -595,7 +605,7 @@ mod tests {
         fs::write(install.path().join(ASSET), "old").unwrap();
         let _env = dock_base::test_env::scoped().set("DOCK_BASE_URL", &base);
 
-        let err = atomic_install("v9.9.9", "t", install.path()).unwrap_err();
+        let err = atomic_install("v9.9.9", "t", install.path(), false).unwrap_err();
 
         assert!(err.to_string().contains("校验失败"), "{err}");
         assert_eq!(

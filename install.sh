@@ -10,6 +10,7 @@
 #   DOCK_CHANNEL=stable|pre 预留通道（脚本本身仍走 latest / DOCK_VERSION；
 #                           升级请用 dock upgrade，它会读 DOCK_CHANNEL）
 #   DOCK_SKIP_INIT=1        装完不跑 dock init
+#   DOCK_NO_MODIFY_PATH=1   不改 shell 配置文件（默认安装目录不在 PATH 里就写进去）
 #
 # 支持：macOS aarch64 / x86_64，Linux aarch64 / x86_64。
 # Windows 没有预编译产物（未做适配验证），脚本会明确拒绝而不是装个跑不起来的壳。
@@ -224,6 +225,103 @@ cleanup() {
     rm -rf "$tmp"
 }
 
+# —— PATH：装完新开一个终端就能直接敲 dock ——————————————————————
+# 安装目录不在 PATH 里就写进当前 shell 的配置文件（rustup / bun 的做法）。写进去的那一行
+# 自己判断在不在 PATH 里：被读两遍（.bash_profile 又 source .bashrc）也不会叠。
+# 不写的话常见的坑：Ubuntu 的 ~/.profile 只在登录那一刻、~/.local/bin 已经存在时才把它
+# 加进 PATH，第一次装时目录是刚建的，新开的终端也找不到 dock，得重新登录。
+# DOCK_NO_MODIFY_PATH=1 不动任何文件，只打印要加的那一行。
+PATH_MARK="# 由 Dock 的 install.sh 添加：把 dock 的安装目录加进 PATH"
+
+_path_expr() {
+    # 写进配置文件的路径：在 $HOME 下就写成 $HOME/…，换了用户名 / 家目录也对。
+    case "$1" in
+        "$HOME"/*)
+            # shellcheck disable=SC2016 # 就是要字面量 $HOME
+            printf '$HOME%s' "${1#"$HOME"}"
+            ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+_tilde() {
+    case "$1" in
+        "$HOME"/*) printf '~%s' "${1#"$HOME"}" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+_write_path_rc() {
+    # _write_path_rc <配置文件> <sh|fish> <目录表达式>：写过（有标记）就不再写。
+    if [ -f "$1" ] && grep -qF "$PATH_MARK" "$1"; then
+        return 0
+    fi
+    mkdir -p "$(dirname "$1")" 2>/dev/null || return 1
+    if [ "$2" = fish ]; then
+        _line="contains -- \"$3\" \$PATH; or set -gx PATH \"$3\" \$PATH"
+    else
+        _line="case \":\$PATH:\" in *\":$3:\"*) ;; *) export PATH=\"$3:\$PATH\" ;; esac"
+    fi
+    printf '\n%s\n%s\n' "$PATH_MARK" "$_line" >>"$1" 2>/dev/null
+}
+
+_bash_login_rc() {
+    # 登录 shell（macOS「终端」默认就是）只读 .bash_profile / .bash_login / .profile 里先找到的
+    # 那一个。不能新建 .bash_profile：有了它 bash 就不再读用户原来的 ~/.profile。
+    if [ -f "$HOME/.bash_profile" ]; then
+        echo "$HOME/.bash_profile"
+    elif [ -f "$HOME/.bash_login" ]; then
+        echo "$HOME/.bash_login"
+    else
+        echo "$HOME/.profile"
+    fi
+}
+
+ensure_path() {
+    # ensure_path <安装目录>
+    case ":$PATH:" in
+        *":$1:"*) return 0 ;;
+    esac
+    if [ "${DOCK_NO_MODIFY_PATH:-}" = "1" ]; then
+        warn "$1 不在 PATH 里（设了 DOCK_NO_MODIFY_PATH=1，没改配置文件），把下面一行加进 shell 配置："
+        # shellcheck disable=SC2016
+        printf '    export PATH="%s:$PATH"\n' "$1"
+        return 0
+    fi
+    _expr=$(_path_expr "$1")
+    _written=""
+    _shell=$(basename "${SHELL:-sh}")
+    case "$_shell" in
+        zsh) _rcs="${ZDOTDIR:-$HOME}/.zshrc" _kind=sh ;;
+        bash) _rcs="$HOME/.bashrc
+$(_bash_login_rc)" _kind=sh ;;
+        fish) _rcs="${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/dock.fish" _kind=fish ;;
+        *) _rcs="$HOME/.profile" _kind=sh ;;
+    esac
+    # 一行一个文件（家目录里有空格也不拆错）。
+    _old_ifs=$IFS
+    IFS='
+'
+    for _rc in $_rcs; do
+        if _write_path_rc "$_rc" "$_kind" "$_expr"; then
+            _written="$_written $(_tilde "$_rc")"
+        fi
+    done
+    IFS=$_old_ifs
+    if [ -z "$_written" ]; then
+        warn "$1 不在 PATH 里，也没能写进 shell 配置文件，把下面一行加进去："
+        # shellcheck disable=SC2016
+        printf '    export PATH="%s:$PATH"\n' "$1"
+        return 0
+    fi
+    ok "已把 $(_tilde "$1") 加进 PATH（写在${_written}）：新开的终端直接能用 dock"
+    if [ "$_kind" = fish ]; then
+        step "这个终端里要先执行一次：set -gx PATH \"$1\" \$PATH"
+    else
+        step "这个终端里要先执行一次：export PATH=\"$1:\$PATH\""
+    fi
+}
+
 sha256_of() {
     if need sha256sum; then
         sha256sum "$1" | awk '{print $1}'
@@ -343,16 +441,7 @@ main() {
         printf '    xattr -d com.apple.quarantine "%s"\n' "$install_dir/$ASSET"
     fi
 
-    case ":$PATH:" in
-        *":$install_dir:"*) ;;
-        *)
-            # 提示里的 $PATH 是要给用户复制粘贴的字面量。
-            # shellcheck disable=SC2016
-            warn "$install_dir 不在 PATH 里，把下面一行加进 shell 配置："
-            # shellcheck disable=SC2016
-            printf '    export PATH="%s:$PATH"\n' "$install_dir"
-            ;;
-    esac
+    ensure_path "$install_dir"
 
     # —— 3/3 初始化 ————————————————————————————————
     phase 3 "初始化"
