@@ -10,26 +10,33 @@
 // 图标 icons/Dock.icon 经 actool 编成 Assets.car 一起放进去（要 Xcode 26+），白天 / 夜间自动换。
 // 打了 dmg 的话往里补 scripts/dmg/ 下的文件（去掉隔离标记的脚本 + 安装说明）：还没签名，
 // 用户第一次打开会被 Gatekeeper 拦。Tauri 打 dmg 不能加文件，所以转成可写镜像补进去再压回去。
+// 自动升级（src-tauri/src/updater.rs）：release 打包顺带出签过名的 Dock_<架构>.app.tar.gz 和 latest.json，
+// 放在 bundle/updater/。私钥默认读 ~/.tauri/dock-updater.key（DOCK_UPDATER_KEY 换路径，或直接给
+// TAURI_SIGNING_PRIVATE_KEY）；没有私钥就不出更新包，只打 App / dmg。
+//   npm run bundle -- --upload  # 打完把 dmg、更新包、latest.json 传到 v<版本> 那个 Release（gh，覆盖同名）
 // 其余参数原样交给 tauri build（如 --bundles app、--target）。
 
 import { execFileSync } from "node:child_process";
-import { copyFileSync, chmodSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { copyFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const gui = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repo = resolve(gui, "..");
-const args = process.argv.slice(2);
+const upload = process.argv.includes("--upload");
+const args = process.argv.slice(2).filter((a) => a !== "--upload");
 const debug = args.includes("--debug");
+const REPO = "P0lar1ght/Dockon";
 const targetIdx = args.indexOf("--target");
 const target =
   targetIdx >= 0
     ? args[targetIdx + 1]
     : /host: (\S+)/.exec(execFileSync("rustc", ["-vV"], { encoding: "utf8" }))[1];
 
-const run = (cmd, argv, cwd) => {
+const run = (cmd, argv, cwd, env = process.env) => {
   console.log(`$ ${cmd} ${argv.join(" ")}`);
-  execFileSync(cmd, argv, { cwd, stdio: "inherit" });
+  execFileSync(cmd, argv, { cwd, stdio: "inherit", env });
 };
 
 const cargoArgs = ["build", "-p", "dock-cli"];
@@ -69,13 +76,85 @@ run(
 );
 copyFileSync(join(icons, "Assets.car"), join(gui, "src-tauri", "binaries", "Assets.car"));
 
-run("npx", ["tauri", "build", "--config", "src-tauri/tauri.bundle.conf.json", ...args], gui);
+// ---- 自动升级的签名 ----
+// debug 自测包不出更新包；release 没私钥也只打 App / dmg（说一声）。
+const buildEnv = { ...process.env };
+let updater = !debug;
+if (updater && !buildEnv.TAURI_SIGNING_PRIVATE_KEY) {
+  const keyPath = process.env.DOCK_UPDATER_KEY ?? join(homedir(), ".tauri", "dock-updater.key");
+  if (existsSync(keyPath)) {
+    buildEnv.TAURI_SIGNING_PRIVATE_KEY = readFileSync(keyPath, "utf8").trim();
+    buildEnv.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ??= "";
+  } else {
+    console.warn(`没找到更新签名私钥 ${keyPath}：这次不出自动升级的包（装了的 App 收不到这一版）。`);
+    updater = false;
+  }
+}
+const tauriArgs = ["tauri", "build", "--config", "src-tauri/tauri.bundle.conf.json"];
+if (!updater) tauriArgs.push("--config", JSON.stringify({ bundle: { createUpdaterArtifacts: false } }));
+run("npx", [...tauriArgs, ...args], gui, buildEnv);
+
+const bundleDir = join(gui, "src-tauri", "target", ...(targetIdx >= 0 ? [target] : []), debug ? "debug" : "release", "bundle");
+const version = JSON.parse(readFileSync(join(gui, "src-tauri", "tauri.conf.json"), "utf8")).version;
+const tag = `v${version}`;
+const updaterFiles = updater ? writeUpdaterManifest() : [];
 
 // ---- dmg 补文件 ----
-const dmgDir = join(gui, "src-tauri", "target", ...(targetIdx >= 0 ? [target] : []), debug ? "debug" : "release", "bundle", "dmg");
+const dmgDir = join(bundleDir, "dmg");
 const extras = join(gui, "scripts", "dmg");
 if (existsSync(dmgDir)) {
   for (const name of readdirSync(dmgDir).filter((n) => n.endsWith(".dmg"))) addToDmg(join(dmgDir, name), extras);
+}
+
+// ---- 上传 ----
+const dmgs = existsSync(dmgDir) ? readdirSync(dmgDir).filter((n) => n.endsWith(".dmg")).map((n) => join(dmgDir, n)) : [];
+// latest.json 最后传：它一出现，装了的 App 就会去下它指的包，包得先在。
+const [manifest, ...packages] = updaterFiles;
+const first = [...dmgs, ...packages];
+if (upload) {
+  if (first.length) run("gh", ["release", "upload", tag, ...first, "--clobber", "--repo", REPO], gui);
+  if (manifest) run("gh", ["release", "upload", tag, manifest, "--clobber", "--repo", REPO], gui);
+} else if (first.length) {
+  console.log(`\n传到 Release（先包后 latest.json）：`);
+  console.log(`  gh release upload ${tag} ${first.join(" ")} --clobber --repo ${REPO}`);
+  if (manifest) console.log(`  gh release upload ${tag} ${manifest} --clobber --repo ${REPO}`);
+  console.log(`或重跑时加 --upload。`);
+}
+
+/**
+ * 自动升级的清单：把 bundle/macos 里签好名的 Dock.app.tar.gz 改名成 Dock_<架构>.app.tar.gz，
+ * 和 latest.json 一起放进 bundle/updater/。回 [latest.json, 包, 签名]。
+ * latest.json 传到 Release 上，App 从 releases/latest/download/latest.json 取（tauri.conf.json 的 plugins.updater）。
+ */
+function writeUpdaterManifest() {
+  const macos = join(bundleDir, "macos");
+  const tarball = existsSync(macos) && readdirSync(macos).find((n) => n.endsWith(".app.tar.gz"));
+  if (!tarball || !existsSync(join(macos, `${tarball}.sig`))) {
+    throw new Error(`${macos} 里没有签过名的 .app.tar.gz（createUpdaterArtifacts 没生效？）`);
+  }
+  const arch = target.startsWith("aarch64") ? "aarch64" : target.startsWith("x86_64") ? "x86_64" : null;
+  if (!arch || !target.includes("apple-darwin")) throw new Error(`自动升级的清单只支持 macOS：${target}`);
+  const out = join(bundleDir, "updater");
+  rmSync(out, { recursive: true, force: true });
+  mkdirSync(out, { recursive: true });
+  const name = `Dock_${arch}.app.tar.gz`;
+  copyFileSync(join(macos, tarball), join(out, name));
+  copyFileSync(join(macos, `${tarball}.sig`), join(out, `${name}.sig`));
+  const manifest = {
+    version,
+    notes: `https://github.com/${REPO}/releases/tag/${tag}`,
+    pub_date: new Date().toISOString(),
+    platforms: {
+      [`darwin-${arch}`]: {
+        signature: readFileSync(join(out, `${name}.sig`), "utf8").trim(),
+        url: `https://github.com/${REPO}/releases/download/${tag}/${name}`,
+      },
+    },
+  };
+  const manifestPath = join(out, "latest.json");
+  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+  console.log(`自动升级：${out}（${name} + latest.json，${tag}）`);
+  return [manifestPath, join(out, name), join(out, `${name}.sig`)];
 }
 
 function addToDmg(dmg, dir) {

@@ -497,6 +497,54 @@ struct FileConfig {
     /// `[approval]` — 智能授权。
     #[serde(default)]
     approval: ApprovalSection,
+    /// `[update]` — 自动升级。
+    #[serde(default)]
+    update: UpdateSection,
+}
+
+/// `[update]`：自动升级。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+struct UpdateSection {
+    /// `install`（默认）/ `notify` / `off`。
+    mode: Option<String>,
+}
+
+/// 自动升级怎么做（`[update] mode`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UpdateMode {
+    /// 后台查到新版就装好，下次启动生效（默认）。
+    #[default]
+    Install,
+    /// 只查、只提示，装要自己跑 `dock upgrade`。
+    Notify,
+    /// 不查。
+    Off,
+}
+
+/// 现读 `[update] mode`。**只认用户级** `~/.dock/config.toml`：换不换本机的 dock
+/// 是用户的事，克隆来的仓库不能替你关掉或打开。认不出的写法按默认（`install`），
+/// 第二个值是给日志的说明。
+pub fn load_update_mode() -> (UpdateMode, Option<String>) {
+    load_update_mode_from(&dock_home().join("config.toml"))
+}
+
+pub fn load_update_mode_from(path: &Path) -> (UpdateMode, Option<String>) {
+    let raw = read_file(path).and_then(|f| f.update.mode);
+    match raw.as_deref().map(|m| m.trim().to_ascii_lowercase()) {
+        None => (UpdateMode::Install, None),
+        Some(m) => match m.as_str() {
+            "" | "install" | "auto" => (UpdateMode::Install, None),
+            "notify" | "check" => (UpdateMode::Notify, None),
+            "off" | "never" | "false" => (UpdateMode::Off, None),
+            other => (
+                UpdateMode::Install,
+                Some(format!(
+                    "[update] mode = \"{other}\" 认不出来（可选 install / notify / off），按 install"
+                )),
+            ),
+        },
+    }
 }
 
 /// `[approval]`：智能授权。
@@ -3109,6 +3157,25 @@ fn inherit_provider(choice: &mut ModelChoice, ov: &ModelOverride, row: &Provider
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_mode_defaults_to_install_and_reads_the_section() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        assert_eq!(load_update_mode_from(&path), (UpdateMode::Install, None));
+        for (raw, want) in [
+            ("install", UpdateMode::Install),
+            ("Notify", UpdateMode::Notify),
+            (" off ", UpdateMode::Off),
+        ] {
+            std::fs::write(&path, format!("[update]\nmode = \"{raw}\"\n")).unwrap();
+            assert_eq!(load_update_mode_from(&path), (want, None), "{raw}");
+        }
+        std::fs::write(&path, "[update]\nmode = \"sometimes\"\n").unwrap();
+        let (mode, warning) = load_update_mode_from(&path);
+        assert_eq!(mode, UpdateMode::Install);
+        assert!(warning.unwrap().contains("sometimes"));
+    }
 
     #[test]
     fn models_inherit_connection_from_their_provider() {

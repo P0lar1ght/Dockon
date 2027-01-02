@@ -242,6 +242,10 @@ dock upgrade --check # 是否有新版本（不安装）
 # dock upgrade       # 原子升级；有进行中会话需 --force
 ```
 
+之后 Dock 会在后台自己升级：查到新版就装好，底栏提示「重启生效」。只想提示不想自动装，在
+`~/.dock/config.toml` 写 `[update] mode = "notify"`（`"off"` 整个关掉）。桌面 App 同样后台下好新版，
+侧栏出「重启更新」。
+
 Linux 产物动态链系统库，要求 **glibc ≥ 2.39** 与 **OpenSSL 3**（约等于 Ubuntu 24.04+ /
 Debian 13+ / Fedora 40+）；更老的发行版与 Windows 暂无可用产物，请见下方「快速开始」从源码构建。
 

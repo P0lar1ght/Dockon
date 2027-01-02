@@ -36,6 +36,7 @@ import { matches } from "./dock/shortcuts";
 import { pairingAccept } from "./dock/settingsApi";
 import { MASTER_PRESET, presetsFor, type SessionSummary } from "./model";
 import { LaunchSplash } from "./components/LaunchSplash";
+import { IdleUpdatePrompt } from "./components/AppUpdate";
 import { PresetsPage, type PresetPageIntent } from "./components/preset/PresetsPage";
 import { PluginsPage } from "./components/plugins/PluginsPage";
 import { Settings, type SettingsSection } from "./components/settings/index";
@@ -886,6 +887,8 @@ export default function App() {
       {sidebarCollapsed && !WorkspaceMode && <FloatingWindowControls {...sidebarProps} />}
       {/* 第一次连 Dock 慢时盖住整窗；本机一般连得快，根本不出现。 */}
       <LaunchSplash app={dock} />
+      {/* 新版下好后空闲一阵，问要不要退出并安装（只在主窗口问）。 */}
+      <IdleUpdatePrompt />
       {creatingProject && (
         <CreateProject
           presets={projectPresets}
