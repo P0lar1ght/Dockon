@@ -96,6 +96,7 @@ fn install_script_runs_three_phases_and_inits() {
     let home = tempfile::tempdir().unwrap();
     fake_release(release.path());
 
+    let user_home = tempfile::tempdir().unwrap();
     let out = Command::new("sh")
         .arg(install_sh())
         .env(
@@ -104,6 +105,9 @@ fn install_script_runs_three_phases_and_inits() {
         )
         .env("DOCK_INSTALL_DIR", install.path())
         .env("DOCK_HOME", home.path())
+        // 安装目录不在 PATH 里时脚本会写 shell 配置：HOME 必须是临时目录，别改到跑测试的人的 ~/.zshrc。
+        .env("HOME", user_home.path())
+        .env("SHELL", "/bin/zsh")
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -133,4 +137,150 @@ fn install_script_runs_three_phases_and_inits() {
         vec![std::ffi::OsString::from("dock")],
         "暂存文件没清掉"
     );
+}
+
+/// 跑一遍 install.sh：家目录、shell、PATH 都由测试给（PATH 里只有系统目录，不含安装目录）。
+#[cfg(unix)]
+fn run_install(home: &Path, install: &Path, shell: &str, extra: &[(&str, &str)]) -> String {
+    let release = tempfile::tempdir().unwrap();
+    let dock_home = tempfile::tempdir().unwrap();
+    fake_release(release.path());
+    let mut cmd = Command::new("sh");
+    cmd.arg(install_sh())
+        .env(
+            "DOCK_BASE_URL",
+            format!("file://{}", release.path().display()),
+        )
+        .env("DOCK_INSTALL_DIR", install)
+        .env("DOCK_HOME", dock_home.path())
+        .env("DOCK_SKIP_INIT", "1")
+        .env("HOME", home)
+        .env("SHELL", shell)
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env_remove("ZDOTDIR")
+        .env_remove("XDG_CONFIG_HOME");
+    for (k, v) in extra {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    format!("{stdout}{stderr}")
+}
+
+/// 照着配置文件里写的那行，在一个干净的 sh 里看 PATH 变成什么。
+#[cfg(unix)]
+fn path_after_sourcing(home: &Path, rc: &Path) -> String {
+    let out = Command::new("sh")
+        .arg("-c")
+        .arg(". \"$1\"; . \"$1\"; printf %s \"$PATH\"")
+        .arg("sh")
+        .arg(rc)
+        .env("HOME", home)
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[cfg(unix)]
+#[test]
+fn install_puts_the_install_dir_on_path_for_new_zsh_terminals() {
+    let home = tempfile::tempdir().unwrap();
+    let install = home.path().join(".local/bin");
+    let log = run_install(home.path(), &install, "/bin/zsh", &[]);
+    let rc = home.path().join(".zshrc");
+    let text = fs::read_to_string(&rc).unwrap_or_default();
+    // 写成 $HOME/…：换了家目录也对。
+    assert!(text.contains("$HOME/.local/bin"), "{text}");
+    assert!(log.contains("加进 PATH"), "{log}");
+    // source 两遍也只加一次。
+    let path = path_after_sourcing(home.path(), &rc);
+    let want = install.display().to_string();
+    assert_eq!(path.split(':').filter(|p| *p == want).count(), 1, "{path}");
+    // 再装一遍不重复写。
+    run_install(home.path(), &install, "/bin/zsh", &[]);
+    let again = fs::read_to_string(&rc).unwrap();
+    assert_eq!(
+        again.matches("由 Dock 的 install.sh 添加").count(),
+        1,
+        "{again}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn bash_gets_bashrc_and_the_login_file_it_already_reads() {
+    // 没有 .bash_profile：写 .bashrc 和 .profile，不新建 .bash_profile（会让 bash 不再读 .profile）。
+    let home = tempfile::tempdir().unwrap();
+    let install = home.path().join(".local/bin");
+    run_install(home.path(), &install, "/bin/bash", &[]);
+    for rc in [".bashrc", ".profile"] {
+        let text = fs::read_to_string(home.path().join(rc)).unwrap_or_default();
+        assert!(text.contains("$HOME/.local/bin"), "{rc}: {text}");
+    }
+    assert!(!home.path().join(".bash_profile").exists());
+
+    // 已有 .bash_profile：写它，不碰 .profile。
+    let home = tempfile::tempdir().unwrap();
+    fs::write(home.path().join(".bash_profile"), "# mine\n").unwrap();
+    run_install(home.path(), &install_dir(&home), "/bin/bash", &[]);
+    let text = fs::read_to_string(home.path().join(".bash_profile")).unwrap();
+    assert!(
+        text.starts_with("# mine\n") && text.contains("export PATH="),
+        "{text}"
+    );
+    assert!(!home.path().join(".profile").exists());
+}
+
+#[cfg(unix)]
+fn install_dir(home: &tempfile::TempDir) -> PathBuf {
+    home.path().join(".local/bin")
+}
+
+#[cfg(unix)]
+#[test]
+fn fish_gets_its_own_conf_d_file() {
+    let home = tempfile::tempdir().unwrap();
+    run_install(
+        home.path(),
+        &install_dir(&home),
+        "/opt/homebrew/bin/fish",
+        &[],
+    );
+    let text = fs::read_to_string(home.path().join(".config/fish/conf.d/dock.fish")).unwrap();
+    assert!(
+        text.contains("set -gx PATH \"$HOME/.local/bin\" $PATH"),
+        "{text}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn path_is_left_alone_when_asked_or_already_there() {
+    let home = tempfile::tempdir().unwrap();
+    let log = run_install(
+        home.path(),
+        &install_dir(&home),
+        "/bin/zsh",
+        &[("DOCK_NO_MODIFY_PATH", "1")],
+    );
+    assert!(!home.path().join(".zshrc").exists());
+    assert!(
+        log.contains("export PATH="),
+        "要把手动加的那行打出来：{log}"
+    );
+
+    // 已经在 PATH 里：什么都不写。
+    let home = tempfile::tempdir().unwrap();
+    let install = install_dir(&home);
+    let path = format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", install.display());
+    run_install(home.path(), &install, "/bin/zsh", &[("PATH", &path)]);
+    assert!(!home.path().join(".zshrc").exists());
 }

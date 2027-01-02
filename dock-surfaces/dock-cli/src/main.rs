@@ -586,6 +586,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             root.plugin(gateway(), ())?.wait().await?;
             mount_gateway_features(&root).await?;
             root.plugin(cron_driver(), ())?.wait().await?;
+            // 后台查新版、装好，底栏提示重启生效（只管 ~/.local/bin 里那份 dock）。
+            root.plugin(dock_cli::auto_update(), ())?.wait().await?;
             // 分页服务要在 TUI 之前挂上：事件循环第一帧就会问它当前是哪一页。
             root.plugin(tabs(), tab_mount())?.wait().await?;
             // 第 1 页的视图件挂在根上（第 2 页起由 `tab_mount` 按页挂），再起事件循环。
@@ -627,6 +629,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             root.plugin(gateway_remote(bind), ())?.wait().await?;
             mount_gateway_features(&root).await?;
             root.plugin(cron_driver(), ())?.wait().await?;
+            // 常驻的远程网关也自动升级：装好后重启服务生效，状态项经网关推给客户端。
+            root.plugin(dock_cli::auto_update(), ())?.wait().await?;
             root.plugin(tabs(), tab_mount_headless())?.wait().await?;
             let addr = root.require::<GatewayRef>(GATEWAY)?.local_addr();
             eprintln!("dock serve --remote：监听 ws://{addr}/api/ws（只绑回环）");

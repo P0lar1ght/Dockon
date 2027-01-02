@@ -1,11 +1,15 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
-    "externalBin": ["binaries/dock-cli", "binaries/dock-dictation"],
+    "externalBin": [
+      "binaries/dock-cli",
+      "binaries/dock-dictation"
+    ],
     "macOS": {
       "files": {
         "Resources/Assets.car": "binaries/Assets.car"
       }
-    }
+    },
+    "createUpdaterArtifacts": true
   }
 }

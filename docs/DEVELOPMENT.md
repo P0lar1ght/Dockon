@@ -260,6 +260,13 @@ TLS 全走 rustls（`dock-base` 的 `tls.rs`，证书交给系统判断），产
 3. `git tag v0.x.y && git push origin v0.x.y`，剩下的交给 workflow。
    预发布同理：`version = "0.3.0-rc.1"` + `git tag v0.3.0-rc.1`；转正时版本改成 `0.3.0`
    再打 `v0.3.0`。
+4. 正式版等 workflow 建好 Release 后，本机打桌面 App 并上传：`cd dock-gui && npm run bundle -- --upload`。
+   它用 `~/.tauri/dock-updater.key` 给更新包签名，把 dmg、`Dock_aarch64.app.tar.gz` 和最后的
+   `latest.json` 传到 `v<版本>`；装了的 App 从 `releases/latest/download/latest.json` 发现新版。
+   **私钥丢了已装的 App 就再也收不到更新**（公钥编在 App 里），要备份；它不进仓库、不进 CI。
+   预发布不传 `latest.json`（`latest` 指不到预发布，App 只跟正式版）。
+
+终端版 dock 的自动升级（`auto-update` 插件，见 `CLI.md`）直接读同一批 `dock-<target>.tar.gz`，发版不用多做。
 
 本地校验与干跑：
 

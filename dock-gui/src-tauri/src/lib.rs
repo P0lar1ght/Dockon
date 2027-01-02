@@ -10,6 +10,7 @@ mod pty;
 mod remote;
 mod secrets;
 mod tunnel;
+mod updater;
 #[cfg(target_os = "macos")]
 mod webkit;
 
@@ -874,10 +875,12 @@ pub fn run() {
     let terms = Terminals::default();
     let dictation = Dictation::default();
     let tunnels = Tunnels::default();
+    let updater = updater::AppUpdater::default();
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(dock.clone())
         .manage(terms.clone())
         .manage(dictation.clone())
@@ -901,6 +904,7 @@ pub fn run() {
         .manage(dock_app::Sites::default())
         .register_uri_scheme_protocol(dock_app::SCHEME, dock_app::protocol)
         .manage(tunnels.clone())
+        .manage(updater.clone())
         .setup(|app| {
             // 主窗口照 tauri.conf.json 的那份配置建（"create": false），macOS 上带 webkit.rs 的配置：
             // 60 帧封顶的开关只能在建 webview 前关。
@@ -928,6 +932,9 @@ pub fn run() {
             remotes.init(app.handle());
             // 本机 Dock 跟 GUI 同寿命。看远程的时候它也留着，上面的回合不会被停掉。
             app.state::<DockProcess>().spawn(app.handle().clone());
+            // 后台查新版、下好放着，重启或退出时装（updater.rs）。
+            app.state::<updater::AppUpdater>()
+                .start(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -964,7 +971,11 @@ pub fn run() {
             dictation_cancel,
             dock_app::dock_app_put,
             dock_app::dock_app_open,
-            mcp_app::mcp_app_doc
+            mcp_app::mcp_app_doc,
+            updater::app_update_status,
+            updater::app_update_check,
+            updater::app_update_restart,
+            updater::app_update_quit
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -983,6 +994,8 @@ pub fn run() {
                 terms.kill_all();
                 dictation.kill_current();
                 tunnels.stop_all();
+                // Dock 进程收掉之后再换 .app：下好的新版在这里装上，下次打开就是它。
+                updater.install_staged();
             }
             _ => {}
         });

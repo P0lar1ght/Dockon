@@ -1,6 +1,6 @@
 [package]
 name = "dock-gui"
-version = "0.4.0"
+version = "0.4.1"
 description = "Dock 桌面 GUI（Tauri 2 外壳，经 dock.1 连本地 Dock）"
 authors = ["P0lar1ght"]
 license = "Apache-2.0"
@@ -36,6 +36,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 portable-pty = "0.9.0"
 keyring = { version = "3", features = ["apple-native"] }
+# 自动升级（src/updater.rs）：查 GitHub Release 的 latest.json、校验签名、换掉整个 .app。
+tauri-plugin-updater = "2"
+# updater.rs 定时查用的 sleep；tauri 已经在用的版本。
+tokio = { version = "1", features = ["time"] }
 
 # webkit.rs：建 webview 前关掉 60 帧封顶。三个都是 tauri / wry 已经在用的版本。
 # security-framework(-sys)：直接调钥匙串（secrets.rs）。只有读密码要授权，写 / 删 / 查在不在都不读密码，
@@ -55,3 +59,6 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+[dev-dependencies]
+tempfile = "3"

@@ -313,3 +313,8 @@ prompt_cache = true
 # [[sandbox.rules]]
 # command = "git push*"
 # action = "ask"
+
+# 自动升级（只认这份用户级配置，项目里的 .dock/config.toml 改不了）：
+#   install（默认）后台查到新版就装好，下次启动生效；notify 只在底栏提示，装用 dock upgrade；off 不查。
+# [update]
+# mode = "notify"

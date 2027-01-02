@@ -216,11 +216,14 @@ curl -fsSL https://raw.githubusercontent.com/P0lar1ght/Dockon/main/install.sh | 
 
 脚本从 [GitHub Release](https://github.com/P0lar1ght/Dockon/releases) 取对应平台的
 `dock-<target>.tar.gz`，校验 sha256 后装进 `~/.local/bin`（不写系统目录、不需要 sudo）。
+`~/.local/bin` 不在 PATH 里时，脚本把它写进你的 shell 配置（zsh 的 `~/.zshrc`、bash 的 `~/.bashrc`
+和登录时读的那个、fish 的 `conf.d/dock.fish`），新开一个终端就能直接敲 `dock`。
 
 | 变量 | 作用 |
 |---|---|
 | `DOCK_VERSION` | 指定版本，如 `v0.1.0`；默认 latest |
 | `DOCK_INSTALL_DIR` | 安装目录，默认 `~/.local/bin` |
+| `DOCK_NO_MODIFY_PATH` | 设为 `1` 时不改 shell 配置，只打印要加的那一行 |
 
 变量要写在 `sh` 前面，写在 `curl` 前面只会传给 `curl`、脚本收不到：
 
@@ -241,6 +244,10 @@ dock doctor          # PATH / 配置 / 模型目录 / quarantine·glibc
 dock upgrade --check # 是否有新版本（不安装）
 # dock upgrade       # 原子升级；有进行中会话需 --force
 ```
+
+之后 Dock 会在后台自己升级：查到新版就装好，底栏提示「vX 待重启」。只想提示不想自动装，在
+`~/.dock/config.toml` 写 `[update] mode = "notify"`（`"off"` 整个关掉）。桌面 App 同样后台下好新版，
+侧栏出「重启更新」。
 
 Linux 产物动态链系统库，要求 **glibc ≥ 2.39** 与 **OpenSSL 3**（约等于 Ubuntu 24.04+ /
 Debian 13+ / Fedora 40+）；更老的发行版与 Windows 暂无可用产物，请见下方「快速开始」从源码构建。

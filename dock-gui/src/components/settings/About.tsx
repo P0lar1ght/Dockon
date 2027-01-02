@@ -8,6 +8,7 @@ import { configStatus } from "../../dock/settingsApi";
 import { useApp } from "../../dock/store";
 import { remoteWhere } from "../../dock/remote";
 import { Card, Page, useLoad } from "./ui";
+import { AppUpdateRow } from "../AppUpdate";
 
 function PathValue({ path, local = true }: { path: string; local?: boolean }) {
   return (
@@ -36,6 +37,8 @@ export function AboutPane({ version }: { version?: string }) {
   const config = status.data;
   const rows: [string, ReactNode][] = [
     ["Dock 版本", version ? `v${version}` : "—"],
+    // App 自己的更新（换整个 .app，里面的 dock 跟着换）；连远程时远端那台由它自己升级。
+    ["App 更新", <AppUpdateRow />],
     ["协议", "dock.1"],
     remote
       ? ["远程地址", <span className="break-all font-mono text-xs text-ink-2">{remoteWhere(remote)}</span>]

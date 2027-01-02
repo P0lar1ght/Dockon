@@ -5,7 +5,8 @@
 mod busy;
 mod doctor;
 mod init;
-mod upgrade;
+mod progress;
+pub(crate) mod upgrade;
 
 pub use doctor::{print_doctor_report, run_doctor, DoctorReport};
 pub use init::{print_init_report, run_init, InitOutcome};

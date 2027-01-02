@@ -31,6 +31,7 @@ import { groupsForPreset, mergeProjects, recentSessions, type DirProject } from 
 import { lineageTree, recentOutside } from "../dock/lineage";
 import { COMING_SOON, IconButton, TrafficLights, WaitingBadge } from "./chrome";
 import { HelpButton, ProfileButton } from "./ProfileMenu";
+import { UpdateButton } from "./AppUpdate";
 import { SessionWithSubagents, type SubagentTarget } from "./SubagentRows";
 import { MenuButton } from "./Popover";
 import { presetIcon } from "./presetIcon";
@@ -457,6 +458,7 @@ export function Sidebar(props: SidebarProps) {
 
       <div className="mt-auto flex h-10 shrink-0 items-center gap-1">
         <ProfileButton />
+        <UpdateButton />
         <div className="flex items-center gap-0.5">
           <IconButton icon={Settings} label="设置 ⌘," size={15} onClick={props.onOpenSettings} className="size-6 text-ink-4" />
           <HelpButton className="size-6" />

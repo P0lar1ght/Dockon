@@ -1,7 +1,7 @@
 //! `dock upgrade` / `dock update --check`：复用 install.sh 的原子替换路径。
 
 use std::fs;
-use std::io;
+use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -124,21 +124,35 @@ pub fn run_upgrade(args: &UpgradeArgs) -> Result<(), UpgradeError> {
         }
     }
 
-    let target = detect_target()?;
     let install_dir = install_dir()?;
-    let tag = if remote.starts_with('v') {
-        remote.clone()
-    } else {
-        format!("v{remote}")
-    };
-    atomic_install(&tag, &target, &install_dir)?;
+    println!("下载 {}", asset_name(&detect_target()?));
+    // 在终端里手动跑才画进度条；管道、脚本里照旧安静。
+    let progress = std::io::stderr().is_terminal();
+    let (final_path, text) = install_release(&normalize_tag(&remote), &install_dir, progress)?;
+    println!("已安装 {text} → {}", final_path.display());
+    warn_if_not_running_binary(&final_path);
     println!("升级完成。");
     Ok(())
 }
 
+/// 下载、校验、原子替换 `install_dir/dock`，回装好的路径和它 `--version` 的输出。
+/// `progress` 为假时不打印：后台自动升级也走这里。
+pub(crate) fn install_release(
+    tag: &str,
+    install_dir: &Path,
+    progress: bool,
+) -> Result<(PathBuf, String), UpgradeError> {
+    let target = detect_target()?;
+    atomic_install(tag, &target, install_dir, progress)
+}
+
+fn asset_name(target: &str) -> String {
+    format!("{ASSET}-{target}.tar.gz")
+}
+
 /// 按 semver 优先级比较（同一 X.Y.Z 下正式版高于预发布；build 元数据不参与）。
 /// 版本号解析不了就报错，不猜：猜错的代价是装上一个不该装的包。
-fn is_remote_newer(current: &str, remote: &str) -> Result<bool, UpgradeError> {
+pub(crate) fn is_remote_newer(current: &str, remote: &str) -> Result<bool, UpgradeError> {
     let parse = |v: &str| {
         Version::parse(v.trim().trim_start_matches('v'))
             .map_err(|e| UpgradeError::Message(format!("版本号无法解析：{v}（{e}）")))
@@ -152,7 +166,7 @@ fn is_remote_newer(current: &str, remote: &str) -> Result<bool, UpgradeError> {
 /// 3. GitHub API（stable=latest；pre=必须有 prerelease，否则硬失败，不回落正式版）
 ///
 /// 测试可设 `DOCK_UPGRADE_RELEASES_JSON` 代替 releases 列表响应（仅 `pre` 通道）。
-fn resolve_remote_version(channel: Channel) -> Result<String, UpgradeError> {
+pub(crate) fn resolve_remote_version(channel: Channel) -> Result<String, UpgradeError> {
     if let Ok(v) = std::env::var("DOCK_UPGRADE_REMOTE_VERSION") {
         let v = v.trim();
         if !v.is_empty() {
@@ -168,7 +182,7 @@ fn resolve_remote_version(channel: Channel) -> Result<String, UpgradeError> {
     fetch_github_version(channel)
 }
 
-fn normalize_tag(v: &str) -> String {
+pub(crate) fn normalize_tag(v: &str) -> String {
     if v.starts_with('v') {
         v.to_string()
     } else {
@@ -237,11 +251,25 @@ fn releases_list_body() -> Result<String, UpgradeError> {
     ))
 }
 
+/// curl 的兜底：连不上、或下着下着卡住（一分钟一个字节都没来）就放弃。后台自动升级拿着
+/// `update.lock` 在跑，网络挂死不能一直占着锁和线程；慢但在动的下载不掐。
+const CURL_LIMITS: [&str; 6] = [
+    "--connect-timeout",
+    "20",
+    "--speed-limit",
+    "1",
+    "--speed-time",
+    "60",
+];
+
 fn http_get(url: &str) -> Result<String, UpgradeError> {
     // 与 install.sh 一致：走 curl，不给 dock-cli 再挂一套 HTTP 客户端。
     let output = Command::new("curl")
+        .args(["-fsSL"])
+        .args(CURL_LIMITS)
+        // 只是一小段 JSON：一分钟还没拿到就算失败。
+        .args(["--max-time", "60"])
         .args([
-            "-fsSL",
             "-H",
             "Accept: application/vnd.github+json",
             "-H",
@@ -287,7 +315,7 @@ fn detect_target() -> Result<String, UpgradeError> {
     Ok(target.into())
 }
 
-fn install_dir() -> Result<PathBuf, UpgradeError> {
+pub(crate) fn install_dir() -> Result<PathBuf, UpgradeError> {
     if let Ok(d) = std::env::var("DOCK_INSTALL_DIR") {
         let d = d.trim();
         if !d.is_empty() {
@@ -308,8 +336,13 @@ fn release_base(tag: &str) -> String {
     format!("https://github.com/{REPO}/releases/download/{tag}")
 }
 
-fn atomic_install(tag: &str, target: &str, install_dir: &Path) -> Result<(), UpgradeError> {
-    let file = format!("{ASSET}-{target}.tar.gz");
+fn atomic_install(
+    tag: &str,
+    target: &str,
+    install_dir: &Path,
+    progress: bool,
+) -> Result<(PathBuf, String), UpgradeError> {
+    let file = asset_name(target);
     let base = release_base(tag);
     // 私有临时目录（随机名、0700、drop 即清理）：共享 /tmp 里没人能抢先占位，
     // 再在校验与解包之间换包；出错路径也不留残留。
@@ -318,8 +351,13 @@ fn atomic_install(tag: &str, target: &str, install_dir: &Path) -> Result<(), Upg
     let archive = tmp.join(&file);
     let checksum = tmp.join(format!("{file}.sha256"));
 
-    println!("下载 {file}");
-    download(&format!("{base}/{file}"), &archive)?;
+    let url = format!("{base}/{file}");
+    if progress && !url.starts_with("file://") {
+        super::progress::download_with_bar(&url, &archive, &CURL_LIMITS)
+            .map_err(UpgradeError::Message)?;
+    } else {
+        download(&url, &archive)?;
+    }
     download(&format!("{base}/{file}.sha256"), &checksum)?;
 
     let expected = fs::read_to_string(&checksum)
@@ -377,9 +415,7 @@ fn atomic_install(tag: &str, target: &str, install_dir: &Path) -> Result<(), Upg
         )));
     }
     let text = String::from_utf8_lossy(&ver.stdout).trim().to_string();
-    println!("已安装 {text} → {}", final_path.display());
-    warn_if_not_running_binary(&final_path);
-    Ok(())
+    Ok((final_path, text))
 }
 
 /// 装到的不是当前在跑的这份（比如 cargo install 到 ~/.cargo/bin）：「升级完成」之后
@@ -406,13 +442,19 @@ fn download(url: &str, dest: &Path) -> Result<(), UpgradeError> {
             .map_err(|e| UpgradeError::Message(format!("复制本地产物失败：{rest}：{e}")))?;
         return Ok(());
     }
-    let status = Command::new("curl")
-        .args(["-fsSL", url, "-o"])
+    // 收下 curl 的输出，不直接继承：后台自动升级时终端正被 TUI 占着，一行报错就会把画面弄花。
+    let output = Command::new("curl")
+        .args(["-fsSL"])
+        .args(CURL_LIMITS)
+        .args([url, "-o"])
         .arg(dest)
-        .status()
+        .output()
         .map_err(|e| UpgradeError::Message(format!("需要 curl：{e}")))?;
-    if !status.success() {
-        return Err(UpgradeError::Message(format!("下载失败：{url}")));
+    if !output.status.success() {
+        return Err(UpgradeError::Message(format!(
+            "下载失败：{url}：{}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
     }
     Ok(())
 }
@@ -424,15 +466,18 @@ fn sha256_of(path: &Path) -> Result<String, UpgradeError> {
 }
 
 fn extract_tar_gz(archive: &Path, dest: &Path) -> Result<(), UpgradeError> {
-    let status = Command::new("tar")
+    let output = Command::new("tar")
         .args(["-xzf"])
         .arg(archive)
         .arg("-C")
         .arg(dest)
-        .status()
+        .output()
         .map_err(|e| UpgradeError::Message(format!("tar 失败：{e}")))?;
-    if !status.success() {
-        return Err(UpgradeError::Message("解包失败".into()));
+    if !output.status.success() {
+        return Err(UpgradeError::Message(format!(
+            "解包失败：{}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
     }
     Ok(())
 }
@@ -532,7 +577,7 @@ mod tests {
         fs::write(install.path().join(ASSET), "old").unwrap();
         let _env = dock_base::test_env::scoped().set("DOCK_BASE_URL", &base);
 
-        atomic_install("v9.9.9", "t", install.path()).unwrap();
+        atomic_install("v9.9.9", "t", install.path(), false).unwrap();
 
         let out = Command::new(install.path().join(ASSET))
             .arg("--version")
@@ -560,7 +605,7 @@ mod tests {
         fs::write(install.path().join(ASSET), "old").unwrap();
         let _env = dock_base::test_env::scoped().set("DOCK_BASE_URL", &base);
 
-        let err = atomic_install("v9.9.9", "t", install.path()).unwrap_err();
+        let err = atomic_install("v9.9.9", "t", install.path(), false).unwrap_err();
 
         assert!(err.to_string().contains("校验失败"), "{err}");
         assert_eq!(
