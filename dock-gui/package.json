@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "test": "node --test test/*.test.ts",
     "tauri": "tauri",
-    "bundle": "node scripts/bundle-dock.mjs"
+    "bundle": "node scripts/bundle-dock.mjs",
+    "release": "node scripts/release.mjs"
   },
   "dependencies": {
     "@codemirror/language-data": "^6.5.2",

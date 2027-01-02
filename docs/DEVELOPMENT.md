@@ -253,22 +253,28 @@ TLS 全走 rustls（`dock-base` 的 `tls.rs`，证书交给系统判断），产
 
 发版步骤：
 
-1. 改根 `Cargo.toml` 的 `[workspace.package].version` —— 第一方 crate 全是
-   `version.workspace = true`，一处生效。正式版同步 `CHANGELOG.md`（把 `[Unreleased]` 归档
-   成新版本一节）。
-2. 本地跑默认回归集合与格式门禁。
-3. `git tag v0.x.y && git push origin v0.x.y`，剩下的交给 workflow。
-   预发布同理：`version = "0.3.0-rc.1"` + `git tag v0.3.0-rc.1`；转正时版本改成 `0.3.0`
-   再打 `v0.3.0`。
-4. 正式版等 workflow 建好 Release 后，本机打桌面 App 并上传：`cd dock-gui && npm run bundle -- --upload`。
-   它用 `~/.tauri/dock-updater.key` 给更新包签名，把 dmg、`Dock_aarch64.app.tar.gz` 和最后的
-   `latest.json` 传到 `v<版本>`；装了的 App 从 `releases/latest/download/latest.json` 发现新版。
-   **私钥丢了已装的 App 就再也收不到更新**（公钥编在 App 里），要备份；它不进仓库、不进 CI。
-   预发布不传 `latest.json`（`latest` 指不到预发布，App 只跟正式版）。
-   传完 App 它接着给终端版签名（`dock-gui/scripts/sign-cli.mjs`）：下载 workflow 传的
-   `dock-<target>.tar.gz.sha256`，用同一把私钥签好（绑定版本号）传成 `.sha256.sig`。
-   **0.4.2 起的 dock 装之前验这个签名**，没签好之前 `dock upgrade` 和自动升级都装不上新版，
-   所以 workflow 一跑完就做这一步；只签终端版：`cd dock-gui && node scripts/sign-cli.mjs v0.x.y`。
+1. 开一个版本 PR：改根 `Cargo.toml` 的 `[workspace.package].version`（第一方 crate 全是
+   `version.workspace = true`，一处生效），同步 `dock-gui/package.json`（含 lock）、
+   `dock-gui/src-tauri/Cargo.toml`（含 lock）、`tauri.conf.json`；正式版把 `CHANGELOG.md` 的
+   `[Unreleased]` 归档成新版本一节。预发布：`0.3.0-rc.1`，转正时改成 `0.3.0`。
+2. 本地跑默认回归集合与格式门禁，PR 合进 main。
+3. 在 main 上（拉到最新）跑一条命令，剩下的它做完：
+
+   ```bash
+   cd dock-gui && npm run release        # 打 tag 前会问一句；--yes 不问
+   ```
+
+   `scripts/release.mjs`：核对三处版本号和 CHANGELOG → 打 tag 并推送 → 等 release 工作流出终端版
+   三个平台的包（约半小时）→ 打桌面 App、传 dmg / 更新包 / 最后的 `latest.json`、给终端版签名
+   （`bundle-dock.mjs --upload`）→ 从 CHANGELOG 写发布说明 → 核对 `releases/latest`、`latest.json`、
+   签名都对。中途失败就停在那一步，修好重跑，做过的会跳过。
+   **要在自己的终端里跑**：打 dmg 时要让 Finder 摆图标，没有「自动化」权限的进程会报 -1743。
+
+   - 签名用 `~/.tauri/dock-updater.key`（`DOCK_UPDATER_KEY` 换路径）。**私钥丢了已装的 App 就再也收不到
+     更新、终端版也装不上新版**（公钥编在两边的二进制里），要备份；它不进仓库、不进 CI。
+   - 终端版：0.4.2 起的 dock 装之前验 `dock-<target>.tar.gz.sha256.sig`，签好之前 `dock upgrade` 和自动升级
+     都装不上新版，所以工作流一跑完就签。只补签终端版：`cd dock-gui && node scripts/sign-cli.mjs v0.x.y`。
+   - 预发布不传 `latest.json`（`latest` 指不到预发布，App 只跟正式版），终端版照样签。
 
 终端版 dock 的自动升级（`auto-update` 插件，见 `CLI.md`）直接读同一批 `dock-<target>.tar.gz` 和签名。
 
