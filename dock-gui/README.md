@@ -51,6 +51,7 @@ npm run bundle -- --debug --bundles app  # 快速自测
   （开发版用）和 `icon.icns` 等（`ictool … --rendition Default|Dark`，再 `npx tauri icon`）。
 - 还没签名公证：别的机器上打开会被 Gatekeeper 拦（右键「打开」或 `xattr -dr com.apple.quarantine`）。
 - `npm run bundle -- --upload`：打完把 dmg 和自动升级的包传到 `v<版本>` 那个 Release（见下节）。
+- `npm run release`：一条命令发版（打 tag → 等工作流 → 打包上传 → 签终端版 → 写发布说明 → 核对），见 `docs/DEVELOPMENT.md`「版本号」。
 
 ## 自动升级
 
